@@ -18,6 +18,7 @@ use gpui_kit::{
     WindowOptions,
 };
 
+use crate::config::{PersistenceError, ProfileMonitor, ReloadResult};
 use crate::session::protocol::SessionCommand;
 
 use super::pages::{
@@ -414,27 +415,63 @@ const STATUS_TTL: std::time::Duration = std::time::Duration::from_secs(6);
 /// How long the fade out takes.
 const STATUS_FADE: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// Save failures outlive the transient status line. The message comes only from
-/// `ConfigStore::persistence_error`, which returns fixed, sanitized guidance,
-/// never raw database errors, paths, or session details. The store owns when a
-/// successful save clears it.
+/// Save failures outlive the transient status line. The view translates only
+/// typed outcomes, never raw database errors, paths or session details.
 #[derive(Default)]
 struct PersistenceWarning {
-    message: Option<String>,
+    message: Option<PersistenceError>,
+    reload: ReloadState,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ReloadState {
+    #[default]
+    Idle,
+    Detected,
+    Loading,
+    PendingEdits,
+    Failed,
 }
 
 impl PersistenceWarning {
     /// Returns whether the window needs repainting. Repeated failed polls must
     /// neither dismiss the warning nor request a new frame every second.
-    fn refresh(&mut self, error: Option<String>) -> bool {
+    fn refresh(&mut self, error: Option<PersistenceError>) -> bool {
         let changed = self.message != error;
         self.message = error;
+        if changed
+            && error == Some(PersistenceError::Conflict)
+            && self.reload != ReloadState::Loading
+        {
+            self.reload = ReloadState::Detected;
+        }
+        if changed && error.is_none() && self.reload != ReloadState::Loading {
+            self.reload = ReloadState::Idle;
+        }
         changed
     }
 
-    fn render(&self, cx: &gpui_kit::App) -> Option<impl IntoElement> {
-        self.message.as_ref().map(|message| {
-            div()
+    fn render(
+        &self,
+        cx: &gpui_kit::App,
+        reload_button: impl IntoElement,
+    ) -> Option<impl IntoElement> {
+        use crate::i18n::t;
+        let recovery = self.message == Some(PersistenceError::CredentialRecovery);
+        let message = if recovery {
+            t("无法确认凭据恢复结果。请保留修改，重新打开 XenTerm 并检查已保存的凭据。", "Credential recovery could not be verified. Keep your edits, reopen XenTerm and check your saved credentials.")
+        } else {
+            match (self.reload, self.message) {
+                (ReloadState::Failed, _) => t("无法读取最新配置。当前配置和未保存的修改已保留。", "Could not reload the configuration. Your current configuration and edits are still available."),
+                (ReloadState::PendingEdits, _) => t("有未保存的修改。重新加载前可以选择保留或放弃这些修改。", "You have unsaved changes. Reload to choose whether to keep or discard them."),
+                // A detected commit and an in-flight refresh need no user action.
+                (ReloadState::Detected | ReloadState::Loading, _) => return None,
+                (_, Some(PersistenceError::Storage)) => t("配置保存失败。请保留修改，待存储可用后重试。", "Could not save the configuration. Keep your edits and retry when storage is available."),
+                _ => return None,
+            }
+        };
+        Some(
+            h_flex()
                 .id("configuration-save-warning")
                 .debug_selector(|| "configuration-save-warning".to_string())
                 .w_full()
@@ -444,13 +481,17 @@ impl PersistenceWarning {
                 .py_2()
                 .border_t_1()
                 .border_color(cx.theme().warning)
-                .bg(cx.theme().warning)
-                .text_color(cx.theme().warning_foreground)
+                .bg(cx.theme().sidebar)
+                .text_color(cx.theme().foreground)
                 .text_sm()
+                .gap_2()
                 // Let the recovery advice wrap, rather than truncating the
                 // part that tells the user to preserve their pending edits.
-                .child(SharedString::from(message.clone()))
-        })
+                .child(div().flex_1().min_w_0().child(message))
+                .when(!recovery && self.reload != ReloadState::Loading, |bar| {
+                    bar.child(reload_button)
+                }),
+        )
     }
 }
 
@@ -522,16 +563,37 @@ pub(crate) struct Shell {
 /// Kept separate from rendering so an idle window observes background saves.
 fn poll_persistence_feedback<T: 'static>(
     cx: &mut Context<T>,
-    refresh: impl Fn(&mut T, &mut Context<T>) -> bool + 'static,
+    path: std::path::PathBuf,
+    refresh: impl Fn(&mut T, Option<[u8; 32]>, &mut Context<T>) -> bool + 'static,
 ) -> gpui_kit::Task<()> {
-    cx.spawn(async move |this, cx| loop {
-        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-        if this.update(cx, |view, cx| {
-            if refresh(view, cx) {
-                cx.notify();
+    cx.spawn(async move |this, cx| {
+        let mut monitor = ProfileMonitor::default();
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let db = path.clone();
+            let (next, fingerprint) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = monitor.poll(&db);
+                    if result.is_err() {
+                        monitor = ProfileMonitor::default();
+                    }
+                    (monitor, result.ok().flatten())
+                })
+                .await;
+            monitor = next;
+            if this
+                .update(cx, |view, cx| {
+                    if refresh(view, fingerprint, cx) {
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                break;
             }
-        }).is_err() {
-            break;
         }
     })
 }
@@ -656,8 +718,8 @@ mod persistence_warning_tests {
     use super::*;
     use gpui_kit::gpui::TestAppContext;
 
-    const CONFLICT: &str = "Configuration changed elsewhere. Your changes were not saved. Keep pending edits, then reopen XenTerm to reload.";
-    const STORAGE_FAILURE: &str = "Configuration could not be saved. Keep pending edits before closing XenTerm.";
+    const CONFLICT: PersistenceError = PersistenceError::Conflict;
+    const STORAGE_FAILURE: PersistenceError = PersistenceError::Storage;
 
     /// A minimal host exercises the shell's actual banner without starting
     /// terminals, resource samplers, or database workers.
@@ -667,14 +729,14 @@ mod persistence_warning_tests {
 
     impl Render for WarningHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().children(self.warning.render(cx))
+            div().size_full().children(self.warning.render(cx, div()))
         }
     }
 
     #[gpui_kit::gpui::test]
     fn background_feedback_poll_notifies_without_any_render_or_input(cx: &mut TestAppContext) {
         struct Feedback {
-            source: Rc<std::cell::RefCell<Option<String>>>,
+            source: Rc<std::cell::RefCell<Option<PersistenceError>>>,
             warning: PersistenceWarning,
             _poll: Option<gpui_kit::Task<()>>,
         }
@@ -685,9 +747,11 @@ mod persistence_warning_tests {
                 warning: PersistenceWarning::default(),
                 _poll: None,
             };
-            view._poll = Some(poll_persistence_feedback(cx, |view: &mut Feedback, _| {
-                view.warning.refresh(view.source.borrow().clone())
-            }));
+            view._poll = Some(poll_persistence_feedback(
+                cx,
+                Default::default(),
+                |view: &mut Feedback, _, _| view.warning.refresh(*view.source.borrow()),
+            ));
             view
         });
         let notifications = Rc::new(Cell::new(0));
@@ -696,11 +760,11 @@ mod persistence_warning_tests {
             count.set(count.get() + 1);
         }));
         cx.run_until_parked();
-        *source.borrow_mut() = Some(CONFLICT.into());
+        *source.borrow_mut() = Some(CONFLICT);
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(notifications.get(), 1);
-        assert_eq!(view.read_with(cx, |view, _| view.warning.message.clone()), Some(CONFLICT.into()));
+        assert_eq!(view.read_with(cx, |view, _| view.warning.message), Some(CONFLICT));
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(notifications.get(), 1, "unchanged outcomes must not repaint");
@@ -715,10 +779,10 @@ mod persistence_warning_tests {
     fn only_changed_save_feedback_requests_a_repaint() {
         let mut warning = PersistenceWarning::default();
         assert!(!warning.refresh(None));
-        assert!(warning.refresh(Some(CONFLICT.into())));
-        assert!(!warning.refresh(Some(CONFLICT.into())));
-        assert_eq!(warning.message.as_deref(), Some(CONFLICT));
-        assert!(warning.refresh(Some(STORAGE_FAILURE.into())));
+        assert!(warning.refresh(Some(CONFLICT)));
+        assert!(!warning.refresh(Some(CONFLICT)));
+        assert_eq!(warning.message, Some(CONFLICT));
+        assert!(warning.refresh(Some(STORAGE_FAILURE)));
         assert!(warning.refresh(None));
         assert!(!warning.refresh(None));
     }
@@ -734,9 +798,13 @@ mod persistence_warning_tests {
         });
         assert!(cx.debug_bounds("configuration-save-warning").is_none());
 
-        for message in [CONFLICT, CONFLICT, STORAGE_FAILURE] {
+        for message in [
+            STORAGE_FAILURE,
+            STORAGE_FAILURE,
+            PersistenceError::CredentialRecovery,
+        ] {
             view.update(cx, |host, cx| {
-                if host.warning.refresh(Some(message.into())) {
+                if host.warning.refresh(Some(message)) {
                     cx.notify();
                 }
             });
@@ -745,7 +813,7 @@ mod persistence_warning_tests {
             });
             assert!(cx.debug_bounds("configuration-save-warning").is_some());
             view.read_with(cx, |host, _| {
-                assert_eq!(host.warning.message.as_deref(), Some(message));
+                assert_eq!(host.warning.message, Some(message));
             });
         }
 
@@ -794,9 +862,14 @@ impl Render for Shell {
         self.drain_editor(window, cx);
         self.drain_group_manager(window, cx);
         self.drain_rule_editor(window, cx);
-        // A synchronous save can fail during a drain. Display it in this frame
-        // without closing or recreating the editor that still owns the draft.
+        // Resolve stale saves and external commits through the same path.
+        // Only an actual edit conflict requires a user's decision.
         self.refresh_persistence_warning();
+        if self.persistence_warning.reload == ReloadState::Detected
+            && self.can_reload_with_overlay()
+        {
+            self.load_profile(false, window, cx);
+        }
 
         let background = cx.theme().background;
 
@@ -830,11 +903,24 @@ impl Render for Shell {
             .flex_col()
             .bg(background)
             .child(body_element)
-            .children(self.persistence_warning.render(cx))
+            .children(
+                self.persistence_warning.render(
+                    cx,
+                    gpui_kit::component::button::Button::new("reload-configuration")
+                        .debug_selector(|| "reload-configuration".into())
+                        .label(crate::i18n::t("重新加载配置", "Reload configuration"))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.request_profile_reload(window, cx)
+                        })),
+                ),
+            )
             .children(update_notice)
             .child(status_bar)
     }
 }
+
+#[path = "shell_profile_reload.rs"]
+mod profile_reload;
 
 impl Shell {
     fn refresh_persistence_warning(&mut self) -> bool {
@@ -843,11 +929,13 @@ impl Shell {
     }
 
     /// Background saves can finish while the window is idle. Observe their
-    /// sanitized outcome once per second and repaint only when it changes.
-    /// This timer does not scan files or make approval/permission decisions.
+    /// outcome and the SQLite change counter once per second. Disk I/O runs
+    /// off the UI thread; an unchanged profile does not request a frame.
     fn start_persistence_poll(&mut self, cx: &mut Context<Self>) {
         let last_layout = Cell::new(None);
-        self.persistence_poll = Some(poll_persistence_feedback(cx, move |view: &mut Self, cx| {
+        let last_disk = Cell::new(None);
+        let path = self.state.store.borrow().path.clone();
+        self.persistence_poll = Some(poll_persistence_feedback(cx, path, move |view: &mut Self, disk, cx| {
             let layout = {
                 let store = view.state.store.borrow();
                 (store.navigation_icon_gap(), store.sessions_sidebar_width())
@@ -860,7 +948,24 @@ impl Shell {
                     page.update(cx, |_, cx| cx.notify());
                 }
             }
-            view.refresh_persistence_warning() || changed
+            let warning_changed = view.refresh_persistence_warning();
+            let new_commit = last_disk.replace(disk) != disk;
+            let retry = match view.persistence_warning.reload {
+                ReloadState::Idle | ReloadState::Failed => true,
+                ReloadState::PendingEdits => new_commit,
+                ReloadState::Detected | ReloadState::Loading => false,
+            };
+            if retry
+                && view.persistence_warning.message != Some(PersistenceError::CredentialRecovery)
+                && disk.is_some_and(|fingerprint| {
+                    view.persistence_warning.reload == ReloadState::Failed
+                        || !view.state.store.borrow().matches_disk(fingerprint)
+                })
+            {
+                view.persistence_warning.reload = ReloadState::Detected;
+                return true;
+            }
+            warning_changed || changed
         }));
     }
 
@@ -1584,6 +1689,7 @@ impl Shell {
                 // The connections page's two actions: the same doors the session list's
                 // menu used to hold, now reached from Settings.
                 SettingsAction::ImportSshConfig => self.import_ssh_config(cx),
+                SettingsAction::ReloadProfile => self.request_profile_reload(window, cx),
                 SettingsAction::ExportSessions => self.export_sessions(cx),
                 // The third way in: a list someone pasted. The shell does the adding for
                 // the same reason it does the other two — it owns the store and the status
@@ -2588,8 +2694,24 @@ impl Shell {
         };
         let outcome = editor.update(cx, |editor, _| editor.take_outcome());
         let Some(outcome) = outcome else {
+            if self.dialog_dismissed(window, cx) {
+                // Native dismissal does not emit an EditorOutcome. Release
+                // the hidden editor and any in-flight test as well.
+                self.overlay = Overlay::None;
+            }
             return;
         };
+        if outcome == EditorOutcome::ReloadProfile {
+            self.request_profile_reload(window, cx);
+            return;
+        }
+        if outcome == EditorOutcome::UseLatest {
+            if let Some(latest) = editor.read(cx).latest_session() {
+                editor.update(cx, |editor, cx| editor.clear_sensitive_inputs(window, cx));
+                self.open_editor(Some(latest), window, cx);
+            }
+            return;
+        }
         self.overlay = Overlay::None;
         // Both, and in this order: the state is what the shell drains, the dialog is what
         // the user sees. Clearing one without the other leaves either an empty card or a
@@ -2731,7 +2853,21 @@ impl Shell {
             if answer.await != Ok(0) {
                 return;
             }
-            this.update_in(cx, |shell, _, cx| shell.remove_session(&id, cx))
+            this.update_in(cx, |shell, _, cx| {
+                // A live refresh may have replaced the record while the
+                // confirmation was open. Consent covers only the named version.
+                if shell.state.store.borrow().get(&id) == Some(&session) {
+                    shell.remove_session(&id, cx);
+                } else {
+                    shell.say(
+                        crate::i18n::t(
+                            "会话已更改，本次未删除。",
+                            "Session changed. Nothing was deleted.",
+                        ),
+                        cx,
+                    );
+                }
+            })
                 .ok();
         })
         .detach();
@@ -2743,9 +2879,16 @@ impl Shell {
     /// left here is the window the deletion is visible in — the tab, if one is open, and
     /// the session list.
     fn remove_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        {
+        let deleted = {
             let mut store = self.state.store.borrow_mut();
-            crate::app::session_models::delete_session(&mut store, id);
+            crate::app::session_models::delete_session(&mut store, id)
+        };
+        if !deleted {
+            self.say(
+                crate::i18n::t("会话未删除，请重试。", "Session not deleted. Try again."),
+                cx,
+            );
+            return;
         }
         // The tab, if one is open, ends with its session — through the page, which
         // owns the strip and the pane tree.
@@ -2779,9 +2922,12 @@ impl Shell {
             .as_ref()
             .map(|s| s.group.clone())
             .unwrap_or_default();
-        let editor = cx.new(|_| match session {
-            Some(session) => SessionEditor::edit(store, session),
-            None => SessionEditor::new_session(store, group),
+        let editor = cx.new(|_| {
+            let editor = match session {
+                Some(session) => SessionEditor::edit(store, session),
+                None => SessionEditor::new_session(store, group),
+            };
+            editor.with_runtime(self.state.runtime_handle())
         });
         // Kept as state as well as shown, because the outcome is polled from here and a
         // dialog's own closure is not a place anything can be read back from.

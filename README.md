@@ -89,7 +89,9 @@ panels, so they stay attached to the window whose sessions they belong to.
 - **Four session types** — SSH, local shell, Telnet and serial, in the same tabbed UI.
 - **Local shells out of the box** — PowerShell, `cmd.exe` and every configured WSL
   distribution on Windows; `$SHELL` elsewhere. Windows shells start in UTF-8.
-- **Ordered SSH bastions** — add saved SSH sessions on the session editor’s SSH bastions page, move any hop earlier/later, or remove it. The displayed order is outermost first; each hop uses its own credentials. Existing `jump_session_id` configurations still work, including nested legacy routes.
+- **Test connection** — check a new or edited session before saving. SSH verifies the host key and authenticates through the configured proxy and bastions without opening a shell or activating forwards. Verify a new host's fingerprint before choosing **Trust once**. This keeps the known hosts file unchanged. Telnet checks port reachability. Serial opens and closes the configured device. You can cancel the test, save or close the editor at any time.
+- **Ordered SSH bastions** — the add and replace menus follow the sidebar’s folder and session order. Use **All groups** to filter the choices, including sessions in collapsed folders. Manage hops in connection order, outermost first. Each hop uses its own credentials. Existing `jump_session_id` configurations still work, including nested legacy routes.
+- **Live configuration updates** — GPUI refreshes groups and sessions in the background when another window or process updates the same profile. Open terminals and session drafts stay in place. If the same session changed, review your draft before selecting **Load latest session**. See [profile consistency and recovery](docs/profile-consistency.md).
 - **SSH authentication** — password, private key, passphrase-protected key, and
   keyboard-interactive for 2FA / OTP prompts.
 - **Import SSH keys** — drop a private-key file or paste its contents in the

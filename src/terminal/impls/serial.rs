@@ -82,11 +82,12 @@ fn parse_flow(s: &str) -> FlowControl {
     }
 }
 
-async fn run_serial(
-    session: Session,
-    mut commands: UnboundedReceiver<SessionCommand>,
-    events: UnboundedSender<SessionEvent>,
-) -> Result<()> {
+/// Open with the configured framing. A connection test drops this handle
+/// immediately, before creating any reader, writer or command pump.
+pub(crate) async fn open_serial(
+    session: &Session,
+    events: &UnboundedSender<SessionEvent>,
+) -> Result<Box<dyn serialport::SerialPort>> {
     let port_name = session.serial_port.trim().to_string();
     if port_name.is_empty() {
         return Err(anyhow::anyhow!(t("串口号为空", "serial port is empty")));
@@ -132,6 +133,16 @@ async fn run_serial(
             port_name
         )
     })?;
+    Ok(port)
+}
+
+async fn run_serial(
+    session: Session,
+    mut commands: UnboundedReceiver<SessionCommand>,
+    events: UnboundedSender<SessionEvent>,
+) -> Result<()> {
+    let port = open_serial(&session, &events).await?;
+    let port_name = session.serial_port.trim().to_string();
 
     // A second handle for writing so the reader thread can own the read side.
     let writer = port

@@ -109,13 +109,11 @@ fn naws_subneg(cols: u32, rows: u32) -> Vec<u8> {
     v
 }
 
-async fn run_telnet(
-    session: Session,
-    mut commands: UnboundedReceiver<SessionCommand>,
-    events: UnboundedSender<SessionEvent>,
-    initial_cols: u32,
-    initial_rows: u32,
-) -> Result<()> {
+/// Open the transport without negotiating a terminal or sending any data.
+pub(crate) async fn connect_telnet(
+    session: &Session,
+    events: &UnboundedSender<SessionEvent>,
+) -> Result<TcpStream> {
     let host = session.host.trim().to_string();
     let port = if session.port == 0 { 23 } else { session.port };
     let addr = format!("{host}:{port}");
@@ -139,11 +137,27 @@ async fn run_telnet(
                 .await
                 .with_context(|| format!("proxy connect to {addr} failed"))?
         }
-        None => TcpStream::connect(&addr)
+        None => TcpStream::connect((host.as_str(), port))
             .await
             .with_context(|| format!("connect {addr} failed"))?,
     };
     let _ = stream.set_nodelay(true);
+    Ok(stream)
+}
+
+async fn run_telnet(
+    session: Session,
+    mut commands: UnboundedReceiver<SessionCommand>,
+    events: UnboundedSender<SessionEvent>,
+    initial_cols: u32,
+    initial_rows: u32,
+) -> Result<()> {
+    let stream = connect_telnet(&session, &events).await?;
+    let addr = format!(
+        "{}:{}",
+        session.host.trim(),
+        if session.port == 0 { 23 } else { session.port }
+    );
 
     let _ = events.send(SessionEvent::Connected);
     let _ = events.send(SessionEvent::Status(format!(

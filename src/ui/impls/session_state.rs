@@ -127,6 +127,10 @@ pub(crate) struct OpenedFile {
 }
 
 impl SessionState {
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
     /// Assemble the state for one window.
     ///
     /// `runtime` is the shell's, not a new one — `ConnectCtx` hands it to the SFTP

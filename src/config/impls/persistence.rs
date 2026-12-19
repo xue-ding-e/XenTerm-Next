@@ -76,20 +76,19 @@ impl ConfigStore {
             saved.credentials_uncertain = true;
         }
         saved.error = Some(if saved.credentials_uncertain {
-            "Could not confirm configuration save or credential recovery. Keep pending edits, reopen XenTerm to attempt recovery, and check saved credentials before retrying.".into()
-        } else if error.downcast_ref::<ConfigurationChanged>().is_some() {
-            "Configuration changed elsewhere. Your changes were not saved. Keep pending edits, then reopen XenTerm to reload.".into()
+            PersistenceError::CredentialRecovery
+        } else if error.is::<ConfigurationChanged>() {
+            PersistenceError::Conflict
         } else {
-            "Configuration could not be saved. Your changes remain in memory; keep pending edits before closing XenTerm and retry when storage is available.".into()
+            PersistenceError::Storage
         });
     }
 
-    pub fn persistence_error(&self) -> Option<String> {
+    pub(crate) fn persistence_error(&self) -> Option<PersistenceError> {
         self.saved_state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .error
-            .clone()
     }
 
     /// One consistent load, including keyring reads. BEGIN IMMEDIATE keeps a
@@ -108,11 +107,19 @@ impl ConfigStore {
         key: &[u8; 32],
         io: &profile_io::ProfileIoGuard,
     ) -> Result<(ConfigFile, Option<[u8; 32]>)> {
-        let mut conn = if path.exists() {
+        let conn = if path.exists() {
             Self::open_existing_db(path)?
         } else {
             Self::open_db(path)?
         };
+        Self::read_cache_from_connection(conn, key, io)
+    }
+
+    pub(super) fn read_cache_from_connection(
+        mut conn: rusqlite::Connection,
+        key: &[u8; 32],
+        io: &profile_io::ProfileIoGuard,
+    ) -> Result<(ConfigFile, Option<[u8; 32]>)> {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         io.recover(&tx, key)?;
         let fingerprint = Self::disk_fingerprint(&tx)?;
@@ -278,10 +285,17 @@ impl ConfigStore {
         keyring_enabled: bool,
     ) {
         let _ordered = Self::save_lock().lock().unwrap_or_else(|p| p.into_inner());
-        let mut saved = shared.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if sequence <= saved.attempted {
-            return;
-        }
+        let mut saved = {
+            let mut current = shared.lock().unwrap_or_else(|p| p.into_inner());
+            if sequence <= current.attempted {
+                return;
+            }
+            let snapshot = current.clone();
+            // Publishing this worker's snapshot clears the flag on either
+            // outcome. A live reload must not install a baseline in between.
+            current.background_active = true;
+            snapshot
+        };
         saved.attempted = sequence;
         if let Err(error) = Self::persist_snapshot(
             &cache,

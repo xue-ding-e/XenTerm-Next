@@ -27,9 +27,19 @@ pub(crate) struct SavedState {
     /// Submission order is separate from OS thread scheduling order.
     pub(crate) submitted: u64,
     pub(crate) attempted: u64,
-    pub(crate) error: Option<String>,
+    /// A worker owns a snapshot that it can still commit or publish.
+    pub(crate) background_active: bool,
+    pub(crate) error: Option<PersistenceError>,
     /// Incomplete credential compensation needs a fresh load/recovery.
     pub(crate) credentials_uncertain: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub(crate) enum PersistenceError {
+    Conflict,
+    Storage,
+    CredentialRecovery,
 }
 
 impl SavedState {

@@ -45,6 +45,8 @@ use crate::core::{SessionDraft, SessionDraftError};
 mod button_tests;
 #[path = "session_editor_key_import.rs"]
 mod key_import;
+#[path = "session_editor_connection_test.rs"]
+mod connection_test;
 
 /// An editor-only action must activate its focused button, not the surrounding
 /// Dialog's default Confirm (which closes the editor and clears its secrets).
@@ -79,13 +81,17 @@ fn editor_action_button(
         )
 }
 
-/// What the editor asks the shell to do when it closes.
+/// Actions the session editor delegates to its owning shell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditorOutcome {
     /// The user cancelled; nothing changed.
     Cancelled,
     /// The user saved; the session is already written and persisted.
     Saved,
+    /// Keep this form open while the shell refreshes the shared profile.
+    ReloadProfile,
+    /// The user confirmed replacing this draft with the current saved session.
+    UseLatest,
 }
 
 /// The session editor.
@@ -100,6 +106,11 @@ pub(crate) struct SessionEditor {
     outcome: Option<EditorOutcome>,
     /// A failed save leaves the form open and explains how to recover safely.
     save_error: Option<&'static str>,
+    original_changed: bool,
+    /// A duplicate inherits secrets from an unsaved copy, so absence from
+    /// the next disk snapshot is expected until the first successful save.
+    original_saved: bool,
+    connection_test: Rc<RefCell<connection_test::ConnectionTest>>,
     /// The port-forwarding rows. Their text fields are entities and so cannot be rebuilt
     /// every frame the way the settings fields are; the rows are kept here instead, and
     /// copied into the draft when the form is saved — the only moment they are read.
@@ -127,6 +138,7 @@ pub(crate) struct SessionEditor {
 
 impl Drop for SessionEditor {
     fn drop(&mut self) {
+        self.connection_test.borrow_mut().reset();
         let mut draft = self.draft.borrow_mut();
         draft.password.zeroize();
         draft.private_key_inline.zeroize();
@@ -293,6 +305,9 @@ impl SessionEditor {
             store,
             outcome: None,
             save_error: None,
+            original_changed: false,
+            original_saved: false,
+            connection_test: Default::default(),
             forwards: Rc::new(RefCell::new(Vec::new())),
             next_forward_id: 1,
             triggers: Rc::new(RefCell::new(Vec::new())),
@@ -307,12 +322,16 @@ impl SessionEditor {
 
     /// An editor for an existing session.
     pub(crate) fn edit(store: Rc<RefCell<ConfigStore>>, session: Session) -> Self {
+        let original_saved = store.borrow().get(&session.id).is_some();
         Self {
             draft: Rc::new(RefCell::new(SessionDraft::from_session(&session))),
             original: Some(session),
             store,
             outcome: None,
             save_error: None,
+            original_changed: false,
+            original_saved,
+            connection_test: Default::default(),
             forwards: Rc::new(RefCell::new(Vec::new())),
             next_forward_id: 1,
             triggers: Rc::new(RefCell::new(Vec::new())),
@@ -328,6 +347,82 @@ impl SessionEditor {
     /// Take the outcome, if the editor has finished.
     pub(crate) fn take_outcome(&mut self) -> Option<EditorOutcome> {
         self.outcome.take()
+    }
+
+    /// Compare the tested route across the instant the profile is swapped.
+    /// An unrelated command-history write should not cancel a slow SSH test.
+    pub(crate) fn tested_jumps(&self) -> Option<Vec<Session>> {
+        let draft = self.draft.borrow();
+        if !self.connection_test.borrow().has_feedback()
+            || (draft.jump_session_ids.is_empty() && draft.jump_session_id.is_empty())
+        {
+            return None;
+        }
+        self.store
+            .borrow()
+            .resolve_jump_chain(&draft.to_session(None))
+            .ok()
+    }
+
+    pub(crate) fn profile_reloaded(
+        &mut self,
+        previous_jumps: Option<Vec<Session>>,
+        cx: &mut Context<Self>,
+    ) {
+        let was_changed = self.original_changed;
+        let store = self.store.borrow();
+        let draft = self.draft.borrow();
+        let current = store.get(&draft.id);
+        self.original_changed = current != self.original.as_ref().filter(|_| self.original_saved);
+        if self.original_changed || previous_jumps != self.tested_jumps() {
+            self.connection_test.borrow_mut().reset();
+        }
+        if self.original_changed {
+            self.reset_previews = true;
+            self.save_error = Some(if current.is_some() {
+                crate::i18n::t(
+                    "此会话已在别处修改。草稿已保留，可复制需要的修改，再载入最新会话。",
+                    "This session changed elsewhere. Your draft is kept. Copy any edits you need before loading the latest session.",
+                )
+            } else {
+                crate::i18n::t(
+                    "此会话已在别处删除。草稿仍在此处，可复制需要保留的内容。",
+                    "This session was deleted elsewhere. You can still copy the entries you want to keep from this draft.",
+                )
+            });
+        } else if was_changed || self.save_error == Some(profile_conflict_message()) {
+            self.save_error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn latest_session(&self) -> Option<Session> {
+        self.store.borrow().get(&self.draft.borrow().id).cloned()
+    }
+
+    fn confirm_replace_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui_kit::PromptLevel::Warning,
+            crate::i18n::t(
+                "用最新会话替换当前草稿？",
+                "Replace this draft with the latest session?",
+            ),
+            None,
+            &[
+                crate::i18n::t("替换草稿", "Replace draft"),
+                crate::i18n::t("保留草稿", "Keep draft"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |editor, cx| {
+            if answer.await == Ok(0) {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.outcome = Some(EditorOutcome::UseLatest);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The port-forwarding rows, created on the first frame.
@@ -408,9 +503,23 @@ impl SessionEditor {
         }
     }
 
+    /// Buttons keep focus. Flush committed IME text before taking either a
+    /// connection-test snapshot or the final saved session.
+    fn flush_text_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fields: Vec<_> = self
+            .text_fields
+            .borrow()
+            .values()
+            .filter_map(|field| field.upgrade())
+            .collect();
+        fields
+            .iter()
+            .all(|field| field.update(cx, |field, cx| field.flush(window, cx)))
+    }
+
     /// Only finish the dialog after the store has accepted the change on disk.
     fn save(&mut self, cx: &Context<Self>) {
-        if self.key_import.busy() {
+        if self.key_import.busy() || self.original_changed {
             return;
         }
         // The forwarding rows hold their own text, so it is copied into the draft first:
@@ -436,10 +545,7 @@ impl SessionEditor {
             draft.to_session(self.original.as_ref())
         };
         if self.store.borrow().resolve_jump_chain(&session).is_err() {
-            self.save_error = Some(crate::i18n::t(
-                "跳板链路无效，请在“多级跳板”页检查缺失会话、重复、循环或过多层级。",
-                "Invalid SSH route. Check missing sessions, duplicates, cycles or too many hops on the SSH bastions page.",
-            ));
+            self.save_error = Some(invalid_route_message());
             self.outcome = None;
             return;
         }
@@ -448,6 +554,7 @@ impl SessionEditor {
             Ok(()) => {
                 self.save_error = None;
                 self.outcome = Some(EditorOutcome::Saved);
+                self.original_saved = true;
                 self.original = Some(session);
             }
             Err(error) => {
@@ -465,6 +572,7 @@ impl SessionEditor {
     /// text storage is not zeroizable, so do not claim that this erases every heap copy.
     /// No clipboard write occurs: copying a revealed selection is a separate user action.
     pub(crate) fn clear_sensitive_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.connection_test.borrow_mut().reset();
         self.key_import.cancel();
         self.clear_secret_previews(window, cx);
         if let Some(input) = self.password.take() {
@@ -513,7 +621,7 @@ impl SessionEditor {
     }
 
     fn toggle_secret_preview(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.draft.borrow().allow_secret_reveal {
+        if self.original_changed || !self.draft.borrow().allow_secret_reveal {
             self.clear_secret_previews(window, cx);
             return;
         }
@@ -544,7 +652,7 @@ impl SessionEditor {
 
     fn saved_secret_field(&self, index: usize, cx: &Context<Self>) -> SettingField<SharedString> {
         let editor = cx.entity().downgrade();
-        let allowed = self.draft.borrow().allow_secret_reveal;
+        let allowed = !self.original_changed && self.draft.borrow().allow_secret_reveal;
         let preview = self.secret_previews[index].clone();
         let available = self.original.as_ref().is_some_and(|session| {
             let secret = if index == 0 {
@@ -626,7 +734,9 @@ impl SessionEditor {
     /// original password — `to_session` decides that, unchanged.
     fn sync_password(&self, cx: &Context<Self>) {
         if let Some(input) = self.password.as_ref() {
-            self.draft.borrow_mut().password = input.read(cx).value().to_string();
+            let mut draft = self.draft.borrow_mut();
+            draft.password.zeroize();
+            draft.password = input.read(cx).value().to_string();
         }
     }
 
@@ -637,7 +747,7 @@ impl SessionEditor {
             return;
         }
         let initial = self.draft.borrow().password.clone();
-        self.password = Some(cx.new(|cx| {
+        let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder(crate::i18n::t(
@@ -645,7 +755,21 @@ impl SessionEditor {
                     "Leave empty to keep the saved password",
                 ))
                 .default_value(initial)
-        }));
+        });
+        // set_value intentionally suppresses InputEvent::Change. Watch the
+        // actual value so both typing and a programmatic replacement retire
+        // a previous result, while cursor movement leaves a running test alone.
+        cx.observe(&input, |editor, input, cx| {
+            let mut test = editor.connection_test.borrow_mut();
+            if test.has_feedback()
+                && input.read(cx).value().as_ref() != editor.draft.borrow().password
+            {
+                test.reset();
+                cx.notify();
+            }
+        })
+        .detach();
+        self.password = Some(input);
     }
 
     /// One text field bound to a draft field without reconciling away IME preedit.
@@ -657,6 +781,7 @@ impl SessionEditor {
     ) -> SettingField<SharedString> {
         let draft = self.draft.clone();
         let fields = self.text_fields.clone();
+        let connection_test = self.connection_test.clone();
         let set = Rc::new(set);
         SettingField::element(
             move |options: &gpui_kit::component::setting::RenderOptions,
@@ -668,8 +793,12 @@ impl SessionEditor {
                         cx.new(|cx| InputState::new(window, cx).default_value(value.clone()));
                     let draft = draft.clone();
                     let set = set.clone();
+                    let connection_test = connection_test.clone();
                     let write: Rc<dyn Fn(SharedString)> = Rc::new(move |value| {
                         set(&mut draft.borrow_mut(), value.to_string());
+                        if !matches!(id, "name" | "group" | "note") {
+                            connection_test.borrow_mut().reset();
+                        }
                     });
                     let subscription = cx.subscribe_in(
                         &input,
@@ -756,6 +885,7 @@ impl SessionEditor {
                     editor.update(cx, |editor, cx| {
                         // Changing transport/auth must not restore a previously visible secret.
                         editor.reset_previews = true;
+                        editor.connection_test.borrow_mut().reset();
                         if editor.key_import.busy() {
                             editor.key_import.cancel();
                         }
@@ -805,6 +935,20 @@ fn draft_validation_message(error: SessionDraftError) -> &'static str {
     }
 }
 
+fn invalid_route_message() -> &'static str {
+    crate::i18n::t(
+        "跳板链路无效，请在“多级跳板”页检查缺失会话、重复、循环或过多层级。",
+        "Invalid SSH route. Check missing sessions, duplicates, cycles or too many hops on the SSH bastions page.",
+    )
+}
+
+fn profile_conflict_message() -> &'static str {
+    crate::i18n::t(
+        "配置已在别处更改，正在自动刷新。输入已保留，刷新后请再次保存。",
+        "Configuration changed elsewhere and is refreshing automatically. Your entries are kept. Save again after the refresh.",
+    )
+}
+
 /// Actionable persistence errors without interpolating a session or raw error text.
 fn save_failure_message(error: &anyhow::Error) -> &'static str {
     if error.is::<crate::config::SessionCredentialRollbackFailed>() {
@@ -814,10 +958,7 @@ fn save_failure_message(error: &anyhow::Error) -> &'static str {
         );
     }
     if error.is::<crate::config::ConfigurationChanged>() {
-        return crate::i18n::t(
-            "配置已在其他窗口或进程中更改，本次编辑未保存。输入仍保留在此处；请先复制待保存的修改，再重新打开 XenTerm 以重新加载配置，然后再保存。",
-            "Configuration changed elsewhere, so your changes were not saved. Your entries are kept here; copy pending edits, then reopen XenTerm to reload before saving.",
-        );
+        return profile_conflict_message();
     }
     if let Some(rusqlite::Error::SqliteFailure(failure, _)) = error.downcast_ref() {
         match failure.code {
@@ -1638,22 +1779,10 @@ impl Render for SessionEditor {
             .debug_selector(|| "editor-save".to_string())
             .icon(IconName::Check)
             .label(crate::i18n::t("保存", "Save"))
-            .disabled(self.key_import.busy())
+            .disabled(self.key_import.busy() || self.original_changed)
             .primary()
             .on_click(cx.listener(|this, _, window, cx| {
-                // Buttons deliberately keep the input focused, so Blur is not a
-                // commit boundary. Flush accepted text even if unmark_text emitted
-                // no Change, and keep the dialog open for an unfinished candidate.
-                let fields: Vec<_> = this
-                    .text_fields
-                    .borrow()
-                    .values()
-                    .filter_map(|field| field.upgrade())
-                    .collect();
-                if fields
-                    .iter()
-                    .any(|field| !field.update(cx, |field, cx| field.flush(window, cx)))
-                {
+                if !this.flush_text_fields(window, cx) {
                     this.outcome = None;
                     this.save_error = Some(crate::i18n::t(
                         "请先确认或取消输入法候选，再保存。",
@@ -1718,6 +1847,7 @@ impl Render for SessionEditor {
                     .py_2()
                     .border_t_1()
                     .border_color(theme.border)
+                    .children(self.connection_test_prompt(cx))
                     .when_some(self.save_error, |footer, error| {
                         footer.child(
                             div()
@@ -1731,8 +1861,50 @@ impl Render for SessionEditor {
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .justify_end()
                             .gap_2()
+                            .child(self.connection_test_button(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .children(self.connection_test_feedback(cx)),
+                            )
+                            .when(
+                                self.original_changed
+                                    && self.store.borrow().get(&self.draft.borrow().id).is_some(),
+                                |row| {
+                                    row.child(
+                                        Button::new("editor-use-latest")
+                                            .debug_selector(|| "editor-use-latest".into())
+                                            .label(crate::i18n::t(
+                                                "载入最新会话",
+                                                "Load latest session",
+                                            ))
+                                            .on_click(cx.listener(|editor, _, window, cx| {
+                                                editor.confirm_replace_draft(window, cx)
+                                            })),
+                                    )
+                                },
+                            )
+                            .when(
+                                self.store.borrow().persistence_error()
+                                    == Some(crate::config::PersistenceError::Conflict),
+                                |row| {
+                                    row.child(
+                                        Button::new("editor-reload-profile")
+                                            .label(crate::i18n::t(
+                                                "重新加载配置",
+                                                "Reload configuration",
+                                            ))
+                                            .on_click(cx.listener(|editor, _, _, cx| {
+                                                editor.outcome = Some(EditorOutcome::ReloadProfile);
+                                                cx.notify();
+                                            })),
+                                    )
+                                },
+                            )
                             .child(cancel)
                             .child(save),
                     ),
@@ -1802,6 +1974,19 @@ mod tests {
                 .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
                 .collect()
         }
+
+        fn other_window(&self) -> ConfigStore {
+            let store = self.store.borrow();
+            let saved = store.saved_state.lock().unwrap().clone();
+            ConfigStore {
+                path: store.path.clone(),
+                backup_dir: None,
+                cache: store.cache.clone(),
+                key: store.key,
+                keyring_enabled: false,
+                saved_state: std::sync::Mutex::new(saved).into(),
+            }
+        }
     }
 
     impl Drop for StoreFixture {
@@ -1827,6 +2012,30 @@ mod tests {
             div()
                 .size_full()
         }
+    }
+
+    #[gpui_kit::gpui::test]
+    fn connection_test_rejects_invalid_draft_without_saving_or_closing(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let fixture = StoreFixture::new();
+        let (view, cx) = cx.add_window_view(|_, _| {
+            SessionEditor::new_session(fixture.store.clone(), String::new())
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let test = cx.debug_bounds("editor-test-connection").unwrap();
+        cx.simulate_click(test.center(), Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("editor-test-error").is_some());
+        view.update(cx, |editor, _| {
+            assert!(editor.draft.borrow().id.is_empty());
+            assert!(editor.take_outcome().is_none());
+        });
+        assert!(!fixture.store.borrow().path.exists());
+        let cancel = cx.debug_bounds("editor-cancel").unwrap();
+        cx.simulate_click(cancel.center(), Default::default());
+        view.update(cx, |editor, _| {
+            assert_eq!(editor.take_outcome(), Some(EditorOutcome::Cancelled));
+        });
     }
 
     #[gpui_kit::gpui::test]
@@ -2866,18 +3075,7 @@ mod tests {
 
         // Another window starts from the same loaded snapshot, but its save
         // bookkeeping is independent of the editor's stale in-memory store.
-        let mut other_window = {
-            let store = fixture.store.borrow();
-            let saved = store.saved_state.lock().unwrap().clone();
-            ConfigStore {
-                path: store.path.clone(),
-                backup_dir: None,
-                cache: store.cache.clone(),
-                key: store.key,
-                keyring_enabled: false,
-                saved_state: std::sync::Mutex::new(saved).into(),
-            }
-        };
+        let mut other_window = fixture.other_window();
         let (view, cx) = cx.add_window_view({
             let store = fixture.store.clone();
             let original = original.clone();
@@ -2927,13 +3125,79 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("editor-save-error").is_some());
+        let snapshot = fixture.store.borrow().prepare_reload(false)().unwrap();
+        assert_eq!(
+            fixture.store.borrow_mut().apply_reload(snapshot),
+            crate::config::ReloadResult::Applied
+        );
+        view.update(cx, |editor, cx| {
+            editor.profile_reloaded(None, cx);
+            assert!(editor.original_changed);
+            assert_eq!(editor.draft.borrow().host, "pending.example");
+            editor.save(cx);
+            assert!(editor.take_outcome().is_none());
+        });
+        assert_eq!(fixture.disk_sessions()[0].host, "external.example");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let latest = cx.debug_bounds("editor-use-latest").unwrap();
+        cx.simulate_click(latest.center(), Default::default());
+        cx.simulate_prompt_answer(crate::i18n::t("保留草稿", "Keep draft"));
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
+            assert!(editor.take_outcome().is_none());
+            assert_eq!(editor.draft.borrow().host, "pending.example");
+        });
+        cx.simulate_click(latest.center(), Default::default());
+        cx.simulate_prompt_answer(crate::i18n::t("替换草稿", "Replace draft"));
+        cx.run_until_parked();
+        view.update(cx, |editor, _| {
+            assert_eq!(editor.take_outcome(), Some(EditorOutcome::UseLatest));
+            assert_eq!(editor.latest_session().unwrap().host, "external.example");
+        });
+    }
+
+    #[gpui_kit::gpui::test]
+    fn live_profile_reload_keeps_draft_saveable_after_an_unrelated_edit(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let fixture = StoreFixture::new();
+        let mut original = SessionDraft::new_ssh();
+        original.id = "edited-session".into();
+        original.host = "original.example".into();
+        let original = original.to_session(None);
+        fixture
+            .store
+            .borrow_mut()
+            .upsert_and_save(original.clone())
+            .unwrap();
+        let mut other = fixture.other_window();
+        let (view, cx) =
+            cx.add_window_view(|_, _| SessionEditor::edit(fixture.store.clone(), original));
+        view.update(cx, |editor, _| {
+            editor.draft.borrow_mut().host = "edited.example".into()
+        });
+        other.set_download_dir("externally changed".into());
+        other.save().unwrap();
+        let snapshot = fixture.store.borrow().prepare_reload(false)().unwrap();
+        assert_eq!(
+            fixture.store.borrow_mut().apply_reload(snapshot),
+            crate::config::ReloadResult::Applied
+        );
+        view.update(cx, |editor, cx| {
+            editor.profile_reloaded(None, cx);
+            editor.save(cx);
+            assert_eq!(editor.take_outcome(), Some(EditorOutcome::Saved));
+        });
+        assert_eq!(fixture.disk_sessions()[0].host, "edited.example");
+        assert_eq!(fixture.store.borrow().download_dir(), "externally changed");
     }
 
     #[test]
     fn configuration_conflict_guidance_requires_the_typed_error() {
         let expected = crate::i18n::t(
-            "配置已在其他窗口或进程中更改，本次编辑未保存。输入仍保留在此处；请先复制待保存的修改，再重新打开 XenTerm 以重新加载配置，然后再保存。",
-            "Configuration changed elsewhere, so your changes were not saved. Your entries are kept here; copy pending edits, then reopen XenTerm to reload before saving.",
+            "配置已在别处更改，正在自动刷新。输入已保留，刷新后请再次保存。",
+            "Configuration changed elsewhere and is refreshing automatically. Your entries are kept. Save again after the refresh.",
         );
         let conflict = anyhow::Error::new(crate::config::ConfigurationChanged);
         assert_eq!(save_failure_message(&conflict), expected);

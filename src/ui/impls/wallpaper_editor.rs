@@ -156,9 +156,14 @@ struct NumericInput {
     _subscription: Subscription,
 }
 
+fn wallpaper_conflict() -> &'static str {
+    crate::i18n::t("壁纸设置已在别处更改。当前预览已保留，点击“取消更改”可载入最新设置。", "Wallpaper settings changed elsewhere. Your preview is kept. Choose Cancel changes to load the latest settings.")
+}
+
 pub(crate) struct WallpaperEditor {
     store: Rc<RefCell<ConfigStore>>,
     draft: WallpaperSettings,
+    baseline: WallpaperSettings,
     preview: Entity<WallpaperLayer>,
     fields: Vec<NumericInput>,
     error: Option<String>,
@@ -205,6 +210,7 @@ impl WallpaperEditor {
             .collect();
         Self {
             store,
+            baseline: draft.clone(),
             draft,
             preview,
             fields,
@@ -216,6 +222,20 @@ impl WallpaperEditor {
             _preview_subscription: subscription,
         }
     }
+    pub(crate) fn profile_reloaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.store.borrow().wallpaper_settings();
+        if self.baseline == saved {
+            return;
+        }
+        if !self.import_busy && !self.invalid_fields && self.draft == self.baseline {
+            self.baseline = saved.clone();
+            self.replace_draft(saved, window, cx);
+        } else {
+            self.error = Some(wallpaper_conflict().into());
+            cx.notify();
+        }
+    }
+
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
         let mut settings = self.draft.clone();
         // This sample represents one complete canvas, even when the saved mode
@@ -362,6 +382,11 @@ impl WallpaperEditor {
         self.read_fields(cx);
     }
     fn apply(&mut self, cx: &mut Context<Self>) {
+        if self.baseline != self.store.borrow().wallpaper_settings() {
+            self.error = Some(wallpaper_conflict().into());
+            cx.notify();
+            return;
+        }
         if self.import_busy || !self.read_fields(cx) {
             return;
         }
@@ -393,6 +418,7 @@ impl WallpaperEditor {
             .save_wallpaper_settings(self.draft.normalized());
         match result {
             Ok(()) => {
+                self.baseline = self.store.borrow().wallpaper_settings();
                 self.error = None;
                 self.status = Some(crate::i18n::t("已应用。", "Applied."));
                 cx.refresh_windows();
@@ -584,7 +610,7 @@ impl Render for WallpaperEditor {
             .when_some(self.status,|this,status|this.child(div().text_sm().child(status)))
             .child(h_flex().gap_2().flex_wrap()
                 .child(Button::new("wallpaper-apply").debug_selector(||"wallpaper-apply".into()).primary().label(t("应用", "Apply")).disabled(self.import_busy || loading || self.invalid_fields).on_click(cx.listener(|view,_,_,cx|view.apply(cx))))
-                .child(Button::new("wallpaper-cancel").debug_selector(||"wallpaper-cancel".into()).label(t("取消更改", "Cancel changes")).on_click(cx.listener(|view,_,window,cx|{let saved=view.store.borrow().wallpaper_settings();view.replace_draft(saved,window,cx);})))
+                .child(Button::new("wallpaper-cancel").debug_selector(||"wallpaper-cancel".into()).label(t("取消更改", "Cancel changes")).on_click(cx.listener(|view,_,window,cx|{let saved=view.store.borrow().wallpaper_settings();view.baseline=saved.clone();view.replace_draft(saved,window,cx);})))
                 .child(Button::new("wallpaper-reset").debug_selector(||"wallpaper-reset".into()).label(t("恢复默认预览", "Reset draft to defaults")).on_click(cx.listener(|view,_,window,cx|view.replace_draft(WallpaperSettings::default(),window,cx)))))
     }
 }

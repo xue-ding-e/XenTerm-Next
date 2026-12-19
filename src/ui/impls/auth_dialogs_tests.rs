@@ -2,6 +2,7 @@
 //! No SSH connection, profile, keyring, known_hosts file or external clipboard is used.
 
 use super::*;
+use crate::session::protocol::HostKeyDecision;
 use gpui_kit::{
     component::Root,
     gpui::{KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext},
@@ -41,7 +42,7 @@ fn open_prompt(
     host: &str,
     fingerprint: &str,
     changed: bool,
-) -> oneshot::Receiver<bool> {
+) -> oneshot::Receiver<HostKeyDecision> {
     let (tx, rx) = oneshot::channel();
     cx.update(|window, cx| {
         show_host_key(
@@ -118,7 +119,7 @@ fn press_key(cx: &mut VisualTestContext, key: &str) {
     draw(cx);
 }
 
-fn assert_pending(cx: &mut VisualTestContext, rx: &mut oneshot::Receiver<bool>) {
+fn assert_pending(cx: &mut VisualTestContext, rx: &mut oneshot::Receiver<HostKeyDecision>) {
     assert_eq!(
         rx.try_recv(),
         Err(TryRecvError::Empty),
@@ -163,7 +164,7 @@ fn copy_and_cancel(cx: &mut TestAppContext, host: &str, changed: bool) {
     }
 
     click(cx, "dialog-cancel");
-    assert_eq!(rx.try_recv(), Ok(false));
+    assert_eq!(rx.try_recv(), Ok(HostKeyDecision::Reject));
     assert!(host_key_prompt(WINDOW_ID).is_none());
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 
@@ -173,7 +174,7 @@ fn copy_and_cancel(cx: &mut TestAppContext, host: &str, changed: bool) {
     settle_dialog(cx);
     assert!(cx.debug_bounds("host-key-copy-ready").is_some());
     click(cx, "dialog-cancel");
-    assert_eq!(again.try_recv(), Ok(false));
+    assert_eq!(again.try_recv(), Ok(HostKeyDecision::Reject));
 }
 
 #[gpui_kit::gpui::test]
@@ -197,8 +198,8 @@ fn copying_keeps_escape_available_and_does_not_answer_merged_responders(cx: &mut
     assert_pending(cx, &mut merged);
     cx.simulate_keystrokes("escape");
     draw(cx);
-    assert_eq!(first.try_recv(), Ok(false));
-    assert_eq!(merged.try_recv(), Ok(false));
+    assert_eq!(first.try_recv(), Ok(HostKeyDecision::Reject));
+    assert_eq!(merged.try_recv(), Ok(HostKeyDecision::Reject));
     assert!(host_key_prompt(WINDOW_ID).is_none());
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 }
@@ -212,7 +213,7 @@ fn copying_only_accepts_after_the_explicit_trust_button(cx: &mut TestAppContext)
     click(cx, "host-key-copy-details");
     assert_pending(cx, &mut rx);
     click(cx, "dialog-confirm");
-    assert_eq!(rx.try_recv(), Ok(true));
+    assert_eq!(rx.try_recv(), Ok(HostKeyDecision::Remember));
     assert!(host_key_prompt(WINDOW_ID).is_none());
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 }
@@ -249,7 +250,7 @@ fn enter_on_a_focused_copy_button_copies_without_trusting(cx: &mut TestAppContex
     assert_pending(cx, &mut rx);
     cx.simulate_keystrokes("escape");
     draw(cx);
-    assert_eq!(rx.try_recv(), Ok(false));
+    assert_eq!(rx.try_recv(), Ok(HostKeyDecision::Reject));
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 }
 
@@ -264,7 +265,7 @@ fn queued_host_copies_its_own_key_after_cancelling_the_previous_prompt(cx: &mut 
     assert_pending(cx, &mut first);
     assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
     click(cx, "dialog-cancel");
-    assert_eq!(first.try_recv(), Ok(false));
+    assert_eq!(first.try_recv(), Ok(HostKeyDecision::Reject));
 
     click(cx, "host-key-copy-fingerprint");
     assert_eq!(clipboard(cx).as_deref(), Some(second_fingerprint));
@@ -278,7 +279,7 @@ fn queued_host_copies_its_own_key_after_cancelling_the_previous_prompt(cx: &mut 
     );
     assert_pending(cx, &mut second);
     click(cx, "dialog-cancel");
-    assert_eq!(second.try_recv(), Ok(false));
+    assert_eq!(second.try_recv(), Ok(HostKeyDecision::Reject));
     assert!(host_key_prompt(WINDOW_ID).is_none());
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 }

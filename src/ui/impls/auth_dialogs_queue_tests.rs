@@ -2,6 +2,7 @@
 //! This probe can run against the baseline with only test wiring/debug selectors.
 
 use super::*;
+use crate::session::protocol::HostKeyDecision;
 use gpui_kit::{
     component::Root,
     gpui::{Modifiers, TestAppContext, VisualTestContext},
@@ -80,7 +81,7 @@ fn cancelling_unknown_host_shows_the_next_changed_host_dialog(cx: &mut TestAppCo
     let cancel = cx.debug_bounds("dialog-cancel").unwrap();
     cx.simulate_click(cancel.center(), Modifiers::default());
     settle(cx);
-    assert_eq!(first_rx.try_recv(), Ok(false));
+    assert_eq!(first_rx.try_recv(), Ok(HostKeyDecision::Reject));
     assert_eq!(next_rx.try_recv(), Err(TryRecvError::Empty));
     let next = host_key_prompt(WINDOW_ID).expect("second prompt remains pending");
     assert_eq!(next.host, "198.51.100.70");
@@ -93,7 +94,7 @@ fn cancelling_unknown_host_shows_the_next_changed_host_dialog(cx: &mut TestAppCo
     let cancel = cx.debug_bounds("dialog-cancel").unwrap();
     cx.simulate_click(cancel.center(), Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(next_rx.try_recv(), Ok(false));
+    assert_eq!(next_rx.try_recv(), Ok(HostKeyDecision::Reject));
     assert!(host_key_prompt(WINDOW_ID).is_none());
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
 }

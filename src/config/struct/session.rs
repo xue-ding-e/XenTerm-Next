@@ -92,7 +92,7 @@ impl AuthMethod {
 }
 
 /// A single saved SSH target.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub name: String,
@@ -195,7 +195,7 @@ pub struct Session {
 /// One SSH tunnel (#56). `kind` is "local" (-L), "remote" (-R) or
 /// "dynamic" (-D / SOCKS5). For local/remote, `host:host_port` is the target;
 /// for dynamic it is ignored (the SOCKS client picks the destination).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PortForward {
     pub kind: String,
     /// Optional label to tell rules apart (#100). Empty = unnamed.
@@ -213,7 +213,7 @@ pub struct PortForward {
 }
 
 /// Automatically send a response when literal terminal output is observed.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionTrigger {
     pub expect: String,
     #[serde(default)]

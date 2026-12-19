@@ -544,9 +544,10 @@ pub(crate) fn abort_window(window_id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::protocol::HostKeyDecision;
     use tokio::sync::oneshot;
 
-    fn host_key(host: &str, window_id: u64) -> (PromptOutcome, oneshot::Receiver<bool>) {
+    fn host_key(host: &str, window_id: u64) -> (PromptOutcome, oneshot::Receiver<HostKeyDecision>) {
         let (tx, rx) = oneshot::channel();
         let outcome = enqueue_host_key(
             window_id,
@@ -598,8 +599,12 @@ mod tests {
         assert_eq!(second, PromptOutcome::Showing, "no second dialog");
 
         assert!(!resolve_host_key(101, true), "nothing left queued");
-        assert!(rx1.blocking_recv().unwrap());
-        assert!(rx2.blocking_recv().unwrap(), "both responders answered");
+        assert_eq!(rx1.blocking_recv().unwrap(), HostKeyDecision::Remember);
+        assert_eq!(
+            rx2.blocking_recv().unwrap(),
+            HostKeyDecision::Remember,
+            "both responders answered"
+        );
     }
 
     #[test]
@@ -607,7 +612,7 @@ mod tests {
         let (outcome, rx) = host_key("known.example", 102);
         assert!(outcome.should_show());
         resolve_host_key(102, true);
-        assert!(rx.blocking_recv().unwrap());
+        assert_eq!(rx.blocking_recv().unwrap(), HostKeyDecision::Remember);
 
         let (tx2, rx2) = oneshot::channel();
         let again = enqueue_host_key(
@@ -620,7 +625,11 @@ mod tests {
             HostKeyResponder::new(tx2),
         );
         assert_eq!(again, PromptOutcome::AlreadyDecided);
-        assert!(rx2.blocking_recv().unwrap(), "answered from the memory");
+        assert_eq!(
+            rx2.blocking_recv().unwrap(),
+            HostKeyDecision::Remember,
+            "answered from the memory"
+        );
     }
 
     #[test]
@@ -631,7 +640,7 @@ mod tests {
         let (outcome, rx) = host_key("swap.example", 112);
         assert!(outcome.should_show());
         resolve_host_key(112, true);
-        assert!(rx.blocking_recv().unwrap());
+        assert_eq!(rx.blocking_recv().unwrap(), HostKeyDecision::Remember);
 
         let (tx2, rx2) = oneshot::channel();
         let other = enqueue_host_key(
@@ -648,7 +657,11 @@ mod tests {
             "a different key at the same address must be asked about"
         );
         drain(112);
-        assert!(!rx2.blocking_recv().unwrap(), "drained as a rejection");
+        assert_eq!(
+            rx2.blocking_recv().unwrap(),
+            HostKeyDecision::Reject,
+            "drained as a rejection"
+        );
     }
 
     #[test]
@@ -670,7 +683,7 @@ mod tests {
         );
         assert!(unknown.should_show());
         resolve_host_key(113, true);
-        assert!(rx1.blocking_recv().unwrap());
+        assert_eq!(rx1.blocking_recv().unwrap(), HostKeyDecision::Remember);
 
         let (tx2, rx2) = oneshot::channel();
         let changed = enqueue_host_key(
@@ -693,7 +706,7 @@ mod tests {
             "and the dialog must show the key that is actually being offered"
         );
         resolve_host_key(113, false);
-        assert!(!rx2.blocking_recv().unwrap());
+        assert_eq!(rx2.blocking_recv().unwrap(), HostKeyDecision::Reject);
 
         // Accepting a changed key must not license a silent third one either: the
         // cache stays empty for it.
@@ -709,7 +722,7 @@ mod tests {
         );
         assert!(again.should_show(), "still asked, not replayed");
         resolve_host_key(113, true);
-        assert!(rx3.blocking_recv().unwrap());
+        assert_eq!(rx3.blocking_recv().unwrap(), HostKeyDecision::Remember);
 
         let (tx4, rx4) = oneshot::channel();
         let fourth = enqueue_host_key(
@@ -726,8 +739,9 @@ mod tests {
             "accepting a changed key is not a standing licence for that key"
         );
         drain(113);
-        assert!(
-            !rx4.blocking_recv().unwrap(),
+        assert_eq!(
+            rx4.blocking_recv().unwrap(),
+            HostKeyDecision::Reject,
             "and it was answered, not left hanging"
         );
     }
@@ -739,7 +753,7 @@ mod tests {
         let (outcome, rx) = host_key("rejected.example", 103);
         assert!(outcome.should_show());
         resolve_host_key(103, false);
-        assert!(!rx.blocking_recv().unwrap());
+        assert_eq!(rx.blocking_recv().unwrap(), HostKeyDecision::Reject);
 
         let (tx2, _rx2) = oneshot::channel();
         let again = enqueue_host_key(
@@ -892,7 +906,11 @@ mod tests {
 
         abort_window(107);
 
-        assert!(!hrx.blocking_recv().unwrap(), "host key rejected on abort");
+        assert_eq!(
+            hrx.blocking_recv().unwrap(),
+            HostKeyDecision::Reject,
+            "host key rejected on abort"
+        );
         assert!(
             crx.blocking_recv().unwrap().is_none(),
             "credential cancelled"

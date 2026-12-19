@@ -172,11 +172,12 @@ pub(crate) async fn disconnect_ssh<H: Handler>(handle: &Handle<H>, reason: &str)
     .await;
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0} timed out after {1} seconds")]
+pub(crate) struct NetworkStageTimeout(String, u64);
+
 fn stage_timeout(label: &str) -> anyhow::Error {
-    anyhow!(
-        "{label} timed out after {} seconds",
-        SSH_NETWORK_TIMEOUT.as_secs()
-    )
+    NetworkStageTimeout(label.to_owned(), SSH_NETWORK_TIMEOUT.as_secs()).into()
 }
 
 #[derive(Clone)]
@@ -513,16 +514,20 @@ mod automation_cancellation_tests {
 
     #[tokio::test]
     async fn late_spawn_inherits_already_cancelled_group() {
-        let child = with_automation_cancellation(async {
-            inherit_automation_cancellation(async {
+        // Capture the transport scope now but spawn only after cancellation.
+        // Awaiting the child inside the scope would test the opposite order.
+        let mut deferred = None;
+        with_automation_cancellation(async {
+            deferred = Some(inherit_automation_cancellation(async {
                 let (transport, _peer) = tokio::io::duplex(8);
                 let (mut stream, mut handshake_guard) = CancelStream::new(transport);
                 handshake_guard.0 = None;
                 stream.write_all(b"no").await
-            })
+            }));
         })
         .await;
-        assert!(child.await.is_err());
+        let child = tokio::spawn(deferred.expect("child captured the original scope"));
+        assert!(child.await.unwrap().is_err());
     }
 }
 

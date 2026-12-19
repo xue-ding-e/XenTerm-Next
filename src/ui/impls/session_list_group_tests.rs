@@ -286,6 +286,41 @@ fn full_empty_group_is_one_real_header_and_never_a_connectable_placeholder(
 }
 
 #[gpui_kit::gpui::test]
+fn first_fold_after_external_commit_still_updates_the_list(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (_, cx) = open_fixture(cx, &fixture, false);
+    let mut other = {
+        let store = fixture.store.borrow();
+        let baseline = store.saved_state.lock().unwrap().clone();
+        ConfigStore {
+            path: store.path.clone(),
+            backup_dir: None,
+            cache: store.cache.clone(),
+            key: store.key,
+            keyring_enabled: false,
+            saved_state: std::sync::Mutex::new(baseline).into(),
+        }
+    };
+    other.set_session_group_collapsed("z", true);
+    other.set_download_dir("external".into());
+    other.save().unwrap();
+
+    // An external write can land after the last poll and before the click.
+    click_header("ops", cx);
+    assert!(cx.debug_bounds("row-menu-alpha").is_none());
+    let snapshot = fixture.store.borrow().prepare_reload(false)().unwrap();
+    let mut store = fixture.store.borrow_mut();
+    assert_eq!(
+        store.apply_reload(snapshot),
+        crate::config::ReloadResult::ReplayedPreferences
+    );
+    assert_eq!(store.download_dir(), "external");
+    assert_eq!(store.collapsed_session_groups().unwrap(), ["ops", "z"]);
+    store.save().unwrap();
+    assert_eq!(fixture.saved_groups().unwrap(), ["ops", "z"]);
+}
+
+#[gpui_kit::gpui::test]
 fn full_failed_fold_save_restores_view_and_reports_persistence_error(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let (view, cx) = open_fixture(cx, &fixture, false);

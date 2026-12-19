@@ -570,6 +570,50 @@ fn inline_rename_enter_rejects_blank_duplicate_and_reserved_names_without_losing
 }
 
 #[gpui_kit::gpui::test]
+fn live_refresh_keeps_both_drafts_when_the_group_is_renamed_elsewhere(cx: &mut TestAppContext) {
+    let (shell, directory, cx) = fixture(cx);
+    seed_rename_groups(&shell, cx);
+    let mut other = shell.update(cx, |shell, cx| {
+        shell.start_persistence_poll(cx);
+        let store = shell.state.store.borrow();
+        let baseline = store.saved_state.lock().unwrap().clone();
+        crate::config::ConfigStore {
+            path: store.path.clone(),
+            backup_dir: None,
+            cache: store.cache.clone(),
+            key: store.key,
+            keyring_enabled: false,
+            saved_state: Mutex::new(baseline).into(),
+        }
+    });
+    let manager = begin_enter_rename(&shell, cx);
+    let input = focused_group_input(cx);
+    replace_focused_draft("QA-Local", cx);
+    other.rename_group("QA-Enter-A", "QA-Remote".into());
+    other.save().unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    draw(cx);
+    assert_same_group_dialog(&shell, manager, cx);
+    assert_eq!(
+        input.read_with(cx, |input, _| input.value().to_string()),
+        "QA-Local"
+    );
+    assert!(cx.debug_bounds("group-rename-error").is_some());
+    assert!(cx.debug_bounds("configuration-save-warning").is_none());
+    let external = group_disk(&directory);
+    click("group-save-QA-Enter-A", cx);
+    draw(cx);
+    assert_eq!(group_disk(&directory), external);
+    assert_eq!(group_cache(&shell, cx)["groups"], external["groups"]);
+    click("group-cancel-QA-Enter-A", cx);
+    focus_input_before("group-add", "QA-Preserved-Draft", cx);
+    click("group-edit-QA-Remote", cx);
+    focus_input_before("group-save-QA-Remote", "QA-Remote", cx);
+}
+
+#[gpui_kit::gpui::test]
 fn inline_rename_enter_save_failure_restores_all_group_links_and_can_retry(
     cx: &mut TestAppContext,
 ) {

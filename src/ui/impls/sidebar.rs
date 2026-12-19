@@ -44,6 +44,7 @@ use gpui_kit::{
         h_flex,
         popover::Popover,
         progress::Progress,
+        tooltip::Tooltip,
         v_flex, ActiveTheme as _, Icon, Sizable as _, Theme,
     },
     div,
@@ -424,6 +425,22 @@ impl SidebarView {
     /// per session for the life of the window (#127).
     pub(crate) fn is_collapsed(&self) -> bool {
         self.collapsed
+    }
+
+    pub(crate) fn profile_reloaded(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.borrow();
+        self.width = store.sidebar_width().max(MIN_WIDTH);
+        self.collapsed = store.sidebar_collapsed().unwrap_or(false);
+        drop(store);
+        self.anim = None;
+        self.shown_width = if self.collapsed {
+            COLLAPSED_WIDTH
+        } else {
+            self.width
+        }
+        .min(self.max_width);
+        self.refresh(cx);
+        cx.notify();
     }
 
     /// Resolve everything the panel draws from the two stores.
@@ -1007,7 +1024,7 @@ impl SidebarView {
         self.shown = self.project();
     }
 
-    /// Fixed root capacity anchors above the independently scrolling mount details.
+    /// Fixed numeric anchors keep the summary aligned as samples change.
     fn storage_summary(&self, cx: &Context<Self>) -> AnyElement {
         let shown = self.shown.clone();
         let theme = cx.theme();
@@ -1098,8 +1115,7 @@ impl SidebarView {
         let theme = cx.theme();
         v_flex()
             .w_full()
-            .flex_1()
-            .min_h_0()
+            .flex_shrink_0()
             .gap_1()
             .child(
                 div()
@@ -1118,12 +1134,16 @@ impl SidebarView {
             .child(
                 v_flex()
                     .id("sidebar-disks")
+                    .debug_selector(|| "sidebar-disks".into())
                     .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
                     .gap_0p5()
-                    .children(self.shown.disks.iter().map(|disk| disk_row(disk, theme))),
+                    .children(
+                        self.shown
+                            .disks
+                            .iter()
+                            .enumerate()
+                            .map(|(index, disk)| disk_row(index, disk, theme)),
+                    ),
             )
             .into_any_element()
     }
@@ -1173,35 +1193,51 @@ impl Render for SidebarView {
 
         v_flex()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .bg(theme.sidebar)
             .border_l_1()
             .border_color(theme.border)
             .child(
-                v_flex()
+                div()
+                    .id("resource-sidebar-scroll")
+                    .debug_selector(|| "resource-sidebar-scroll".into())
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    // One step tighter than a page: this column lives beside the
-                    // work all day, and its four sections are furniture, not an
-                    // article. Half a Tailwind step less per gap is the difference
-                    // between a monitor and a poster.
-                    .gap_1p5()
-                    .p_2()
-                    .child(header)
-                    .child(divider(theme))
-                    .child(storage_summary)
-                    .child(divider(theme))
-                    .child(stats)
-                    .child(divider(theme))
-                    .child(networks)
-                    .child(divider(theme))
-                    .child(disks),
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            // One step tighter than a page: this column lives beside the
+                            // work all day, and its four sections are furniture, not an
+                            // article. Half a Tailwind step less per gap is the difference
+                            // between a monitor and a poster.
+                            .gap_1p5()
+                            .p_2()
+                            .child(header)
+                            .child(divider(theme))
+                            .child(storage_summary)
+                            .child(divider(theme))
+                            .child(stats)
+                            .child(divider(theme))
+                            .child(networks)
+                            .child(divider(theme))
+                            .child(disks),
+                    ),
             )
             .child(
                 v_flex()
+                    .debug_selector(|| "resource-sidebar-footer".into())
                     .w_full()
                     .flex_shrink_0()
-                    .pb_2()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .bg(theme.sidebar)
+                    .px_2()
+                    .py_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .text_center()
@@ -1212,7 +1248,15 @@ impl Render for SidebarView {
                             .ghost()
                             .small()
                             .w_full()
-                            .label(crate::version::VERSION)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .child(crate::version::VERSION),
+                            )
                             .icon(Icon::new(if self.version_copied {
                                 IconName::Check
                             } else {
@@ -1424,8 +1468,8 @@ fn storage_metric(
         )
 }
 
-/// One filesystem: a fill drawn behind the mount's own name.
-fn disk_row(disk: &DiskUsage, theme: &Theme) -> impl IntoElement {
+/// One filesystem's path, usage bar and capacity.
+fn disk_row(index: usize, disk: &DiskUsage, theme: &Theme) -> impl IntoElement {
     // The fill carries the same reading as the bar's length: blue while there is room,
     // yellow near full, red when there is not. Two signals for one fact, because a bar
     // that is 92% full and one that is 96% full look alike at this width.
@@ -1439,6 +1483,7 @@ fn disk_row(disk: &DiskUsage, theme: &Theme) -> impl IntoElement {
     // One anatomy for every measured row — label, bar, figures — which is what a
     // scanner's eye needs. The old row painted the fill across the row's whole
     // background, where a bar behind text reads as a selected row.
+    let path = SharedString::from(disk.path.clone());
     h_flex()
         .w_full()
         .h(px(20.))
@@ -1447,16 +1492,19 @@ fn disk_row(disk: &DiskUsage, theme: &Theme) -> impl IntoElement {
         .items_center()
         .child(
             div()
-                .w(px(46.))
-                .flex_shrink_0()
+                .id(("mount-path", index))
+                .w(relative(0.26))
+                .max_w(px(140.))
+                .min_w_0()
                 .text_xs()
                 .truncate()
-                .child(SharedString::from(disk.path.clone())),
+                .child(path.clone())
+                .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
         )
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(20.))
                 .relative()
                 .rounded(px(2.))
                 // Same reasoning as the sparkline's floor: `muted` measured

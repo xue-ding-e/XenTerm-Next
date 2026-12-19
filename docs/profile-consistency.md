@@ -2,17 +2,30 @@
 
 Current GUI, background-save, CLI and MCP import writers use the same optimistic
 commit boundary. Multiple windows or processes may read a profile, but a cached
-writer cannot overwrite a newer committed snapshot. This is conflict detection,
-not automatic merging.
+writer cannot overwrite a newer committed snapshot. The desktop can replay
+specific interface preferences after it loads a new snapshot.
 
-## When a save is rejected
+## While the desktop is running
 
-- Keep or copy your pending form edits before closing the application.
-- Reopen XenTerm to load the latest profile, inspect the changes, then reapply
-  your intended edit. Repeatedly pressing Save on the old snapshot cannot force
-  an overwrite.
-- Background failures remain visible in a persistent warning. A session editor
-  stays open with its draft after a conflict.
+- GPUI checks for SQLite commits in the background once per second. The
+  session list, group order, settings, quick commands and history update
+  without a restart. Open terminal tabs and connections stay open. Dialogs
+  that use list positions defer the refresh until they close.
+- A group click that races another write is visible immediately. The desktop
+  replays each changed fold on the new snapshot, preserving the other
+  window's changes to other groups. It also preserves compatible panel sizes,
+  layout preferences and local history changes when the saved history is
+  unchanged. The follow-up save uses the same checked transaction as any
+  other save. Ordinary refreshes do not show a warning.
+- A failed reload keeps the current configuration. The desktop checks again
+  when the database is available. An unrecoverable credential error still
+  blocks writes as described below.
+- Select **Reload configuration** in **Settings → Connections** to read the
+  saved profile manually. If conflicting local changes are pending,
+  **Keep edits** cancels the reload and **Discard and reload** loads the saved copy.
+- A session editor keeps its draft. When another writer edits that session,
+  **Load latest session** asks before replacing the open draft. If the session
+  was deleted, the draft remains available to copy.
 - CLI/MCP import returns an error rather than committing a stale batch. Reload
   by starting a new CLI command or making a new service request after reviewing
   the latest profile. Import never implicitly saves unrelated pending edits,

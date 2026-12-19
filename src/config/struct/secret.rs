@@ -6,7 +6,7 @@ use zeroize::Zeroize;
 /// turn up in core dumps, a debugger, or `/proc/<pid>/mem`.  `Clone` makes an
 /// independent copy that is likewise zeroed on its own drop, and `Debug` is
 /// redacted so a password can never be logged by accident.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Secret {
     value: String,
     // Nonserialized provenance: only raw local-profile deserialization can mark

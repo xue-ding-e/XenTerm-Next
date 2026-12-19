@@ -74,6 +74,7 @@ pub(crate) enum SettingsAction {
     /// reported — it is process-global and the page applies it where the click lands — but
     /// only the page repaints on its own, so the shell has to repaint the window.
     LanguageChanged,
+    ReloadProfile,
     /// Bring in the hosts from `~/.ssh/config`.
     ImportSshConfig,
     /// Write every saved connection to a file the user names.
@@ -354,6 +355,23 @@ impl SettingsView {
 
     pub(crate) fn show_about(&mut self, cx: &mut Context<Self>) {
         self.selected = SettingsPageId::About;
+        cx.notify();
+    }
+
+    pub(crate) fn profile_reloaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Other clean inputs already follow the store on render. Keep their
+        // focus, and leave every dirty field and the paste box with its owner.
+        if !self
+            .text_drafts
+            .get(&TextSetting::CursorColor)
+            .is_some_and(|draft| draft.dirty)
+        {
+            self.text_drafts.remove(&TextSetting::CursorColor);
+            self.color_editor = None;
+        }
+        if let Some(editor) = &self.wallpaper_editor {
+            editor.update(cx, |editor, cx| editor.profile_reloaded(window, cx));
+        }
         cx.notify();
     }
 
@@ -1922,6 +1940,28 @@ impl SettingsView {
         );
         let connections_group = SettingGroup::new()
             .title(crate::i18n::t("连接", "Connections"))
+            .item(SettingItem::new(
+                crate::i18n::t("本地配置", "Local configuration"),
+                SettingField::element(
+                    move |_: &gpui_kit::component::setting::RenderOptions,
+                          _: &mut Window,
+                          _: &mut gpui_kit::App| {
+                        let settings = this.clone();
+                        Button::new("settings-reload-profile")
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .label(crate::i18n::t("重新加载配置", "Reload configuration"))
+                            .small()
+                            .outline()
+                            .on_click(move |_, _, cx| {
+                                settings.update(cx, |view, cx| {
+                                    view.pending = Some(SettingsAction::ReloadProfile);
+                                    cx.notify();
+                                })
+                            })
+                            .into_any_element()
+                    },
+                ),
+            ))
             .item(
                 SettingItem::new(
                     crate::i18n::t("从 ~/.ssh/config 导入", "Import from ~/.ssh/config"),

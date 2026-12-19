@@ -26,6 +26,7 @@ impl KeyImportState {
 
 impl SessionEditor {
     fn accept_key_import(&mut self, result: Result<ImportedKey, ImportError>) {
+        self.connection_test.borrow_mut().reset();
         self.key_import.task = None;
         match result {
             Ok(mut key) => {
@@ -35,7 +36,7 @@ impl SessionEditor {
                 draft.private_key_inline_mode = true;
                 draft.auth = "key".into();
                 self.key_import.message = Some(if key.encrypted {
-                    crate::i18n::t("已读取加密私钥容器，尚未验证口令及私钥内容；请填写上方口令，保存后在连接时验证。仅在点击保存后加密保存。", "Encrypted key container loaded; its passphrase and private contents are not yet verified. Enter the passphrase above; verification occurs when connecting after Save. Stored encrypted only after Save.")
+                    crate::i18n::t("已读取加密私钥。请填写口令，点击“测试连接”验证。只有点击“保存”才会加密保存私钥。", "Encrypted key loaded. Enter the passphrase and use Test connection to verify it. The encrypted key is stored only when you save.")
                 } else {
                     crate::i18n::t(
                         "私钥已导入草稿；点击保存后加密保存。",
@@ -62,6 +63,7 @@ impl SessionEditor {
         operation: impl FnOnce() -> Result<ImportedKey, ImportError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.connection_test.borrow_mut().reset();
         self.key_import.cancel();
         let generation = self.key_import.generation;
         let auth = self.draft.borrow().auth.clone();
@@ -109,6 +111,7 @@ impl SessionEditor {
     }
 
     fn use_key_path(&mut self, cx: &mut Context<Self>) {
+        self.connection_test.borrow_mut().reset();
         self.key_import.cancel();
         let mut draft = self.draft.borrow_mut();
         draft.private_key_inline.zeroize();

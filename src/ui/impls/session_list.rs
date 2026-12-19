@@ -59,9 +59,9 @@ impl Render for DraggedSessionGroup {
     }
 }
 
-/// A fold is a saved preference. Keep the displayed state unchanged on a
-/// failed save; ConfigStore retains a sanitized persistence_error for the
-/// shell's existing warning channel, so no raw path or credential is logged.
+/// Keep a click that races a newer profile. The shell will replay just the
+/// changed folds over the latest snapshot. A real storage failure still
+/// rolls back the preference and is shown through the save warning.
 fn persist_group_fold(
     store: &Rc<std::cell::RefCell<ConfigStore>>,
     group: &str,
@@ -70,7 +70,17 @@ fn persist_group_fold(
     let mut store = store.borrow_mut();
     let before = store.cache.collapsed_session_groups.clone();
     store.set_session_group_collapsed(group, collapsed);
-    if store.save().is_err() {
+    if store.persistence_error() == Some(crate::config::PersistenceError::Conflict)
+        && store.path.is_file()
+    {
+        return true;
+    }
+    if let Err(error) = store.save() {
+        // The stale-writer guard also rejects a missing database. There
+        // is no newer snapshot to replay onto in that case.
+        if error.is::<crate::config::ConfigurationChanged>() && store.path.is_file() {
+            return true;
+        }
         store.cache.collapsed_session_groups = before;
         return false;
     }

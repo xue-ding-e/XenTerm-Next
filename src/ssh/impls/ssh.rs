@@ -25,7 +25,7 @@ use crate::i18n::t;
 // explicitly rather than glob-imported from a sibling, because it is no longer
 // SSH's to own: `crate::session::protocol` holds it and every layer speaks it.
 use crate::session::protocol::{
-    CredentialResponder, HostKeyResponder, MfaResponder, ProcInfo, ProcessKillResult,
+    CredentialResponder, HostKeyDecision, HostKeyResponder, MfaResponder, ProcInfo, ProcessKillResult,
     RuntimeTunnelInfo, SessionCommand, SessionEvent, SessionHandle, SystemDetails,
 };
 
@@ -1432,10 +1432,54 @@ fn ssh_client_config() -> Arc<client::Config> {
     })
 }
 
-/// Perform the same SSH handshake and authentication as a real terminal
-/// connection, but disconnect immediately after authentication succeeds.
-/// Prompt events are returned through `events` so the session dialog can reuse
-/// the normal host-key, missing-credential, and MFA UI (#276).
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginTestError {
+    Connect,
+    Authentication,
+    Timeout,
+}
+
+/// A draft test owns all transports, including any fresh handles used by
+/// keyboard-interactive fallback. Dropping the future closes stalled streams
+/// even if russh has already launched its handshake task.
+#[cfg(feature = "desktop")]
+pub(crate) async fn test_ssh_login(
+    session: &Session,
+    jump: &[Session],
+    events: &UnboundedSender<SessionEvent>,
+) -> Result<(), LoginTestError> {
+    let classify = |error: anyhow::Error, fallback| {
+        if error.is::<crate::ssh::connection::NetworkStageTimeout>() {
+            LoginTestError::Timeout
+        } else {
+            fallback
+        }
+    };
+    crate::ssh::connection::with_automation_cancellation(async {
+        let (target, route) = shell_free_route(session, jump);
+        let config = ssh_client_config();
+        let (mut handle, mut hops) = connect_ssh(&target, &route, config.clone(), events)
+            .await
+            .map_err(|error| classify(error, LoginTestError::Connect))?;
+        let result = authenticate_session(&mut handle, &mut hops, &target, &route, config, events)
+            .await
+            .map_err(|error| classify(error, LoginTestError::Authentication))?;
+        // No PTY, shell, command, file transfer or port forwarding is started.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            disconnect_ssh(&handle, "connection test complete").await;
+            for hop in hops.iter().rev() {
+                disconnect_ssh(hop, "connection test complete").await;
+            }
+        })
+        .await;
+        match result {
+            AuthResult::Success => Ok(()),
+            AuthResult::Failed | AuthResult::Cancelled => Err(LoginTestError::Authentication),
+        }
+    })
+    .await
+}
 
 /// Result of a non-interactive SSH command used by automation frontends.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3363,7 +3407,9 @@ pub(crate) async fn verify_host_key(
                 return false; // no UI to ask
             }
             match rx.await {
-                Ok(true) => {
+                #[cfg(feature = "desktop")]
+                Ok(HostKeyDecision::TrustOnce) => !changed,
+                Ok(HostKeyDecision::Remember) => {
                     if let Err(e) = crate::ssh::known_hosts::remember(host, port, key) {
                         tracing::warn!("could not save host key for {host}:{port}: {e:#}");
                     }

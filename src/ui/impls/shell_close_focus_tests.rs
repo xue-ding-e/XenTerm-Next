@@ -530,6 +530,232 @@ mod tab_cycle_tests;
 #[path = "shell_pane_cycle_tests.rs"]
 mod pane_cycle_tests;
 
+fn monitor_profile(
+    shell: &Entity<Shell>,
+    dir: &tempfile::TempDir,
+    cx: &mut VisualTestContext,
+) -> crate::config::ConfigStore {
+    let other = shell.update(cx, |shell, cx| {
+        let mut store = shell.state.store.borrow_mut();
+        store.path = dir.path().join("sessions.db");
+        store.save().unwrap();
+        let other = crate::config::ConfigStore {
+            path: store.path.clone(),
+            key: store.key,
+            keyring_enabled: false,
+            backup_dir: None,
+            cache: store.cache.clone(),
+            saved_state: Mutex::new(store.saved_state.lock().unwrap().clone()).into(),
+        };
+        drop(store);
+        shell.start_persistence_poll(cx);
+        other
+    });
+    cx.run_until_parked();
+    other
+}
+
+#[gpui_kit::gpui::test]
+fn native_dismissal_releases_the_editor_before_the_next_profile_refresh(cx: &mut TestAppContext) {
+    let (shell, cx) = fixture_without_forced_focus(cx);
+    cx.update(|window, cx| shell.update(cx, |shell, cx| shell.open_editor(None, window, cx)));
+    draw(cx);
+    let editor = shell.read_with(cx, |shell, _| match &shell.overlay {
+        Overlay::Editor(editor) => editor.downgrade(),
+        _ => panic!("missing editor"),
+    });
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    draw(cx);
+    assert!(shell.read_with(cx, |shell, _| matches!(shell.overlay, Overlay::None)));
+    assert!(editor.upgrade().is_none());
+}
+
+#[gpui_kit::gpui::test]
+fn live_profile_reload_preserves_click_and_silently_persists_on_new_snapshot(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = fixture_without_forced_focus(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let store = shell.read_with(cx, |shell, _| shell.state.store.clone());
+    let mut session = crate::config::Session::new_empty();
+    session.id = "fold-fixture".into();
+    session.group = "ops".into();
+    store.borrow_mut().upsert(session);
+    let mut other = monitor_profile(&shell, &dir, cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_page(PageId::Sessions, window, cx)
+        })
+    });
+    draw(cx);
+    let group = cx.debug_bounds("group-hdr-ops").unwrap();
+    assert!(cx.debug_bounds("row-menu-fold-fixture").is_some());
+    other.add_group("from-disk".into());
+    other.set_download_dir("new directory".into());
+    other.save().unwrap();
+    cx.simulate_click(group.center(), Default::default());
+    draw(cx);
+    assert!(cx.debug_bounds("configuration-save-warning").is_none());
+    assert!(cx.debug_bounds("row-menu-fold-fixture").is_none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    for _ in 0..3 {
+        draw(cx);
+        assert!(cx.debug_bounds("configuration-save-warning").is_none());
+    }
+    assert!(cx.debug_bounds("group-hdr-from-disk").is_some());
+    assert_eq!(store.borrow().download_dir(), "new directory");
+    assert_eq!(store.borrow().collapsed_session_groups().unwrap(), ["ops"]);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while store.borrow().has_pending_edits() {
+        assert!(
+            std::time::Instant::now() < until,
+            "fold was never committed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(store.borrow().persistence_error().is_none());
+    let snapshot = other.prepare_reload(false)().unwrap();
+    assert_eq!(other.apply_reload(snapshot), ReloadResult::Applied);
+    assert_eq!(other.collapsed_session_groups().unwrap(), ["ops"]);
+    assert_eq!(other.download_dir(), "new directory");
+    // Subsequent clicks must still work, without dismissing a warning.
+    let group = cx.debug_bounds("group-hdr-ops").unwrap();
+    cx.simulate_click(group.center(), Default::default());
+    draw(cx);
+    assert!(cx.debug_bounds("row-menu-fold-fixture").is_some());
+    assert!(store.borrow().persistence_error().is_none());
+}
+
+#[gpui_kit::gpui::test]
+fn live_profile_reload_recovers_from_a_transient_invalid_snapshot(cx: &mut TestAppContext) {
+    let (shell, cx) = fixture_without_forced_focus(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let other = monitor_profile(&shell, &dir, cx);
+    let db = rusqlite::Connection::open(&other.path).unwrap();
+    let mut settings = serde_json::to_value(&other.cache).unwrap();
+    settings["download_dir"] = "repaired".into();
+    db.execute("UPDATE meta SET value='invalid' WHERE key='settings'", [])
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    draw(cx);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.persistence_warning.reload == ReloadState::Failed);
+        assert_eq!(
+            shell.state.store.borrow().download_dir(),
+            other.download_dir()
+        );
+    });
+    db.execute(
+        "UPDATE meta SET value=?1 WHERE key='settings'",
+        [settings.to_string()],
+    )
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    draw(cx);
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.state.store.borrow().download_dir(), "repaired");
+        assert!(shell.persistence_warning.reload == ReloadState::Idle);
+    });
+    assert!(cx.debug_bounds("configuration-save-warning").is_none());
+}
+
+#[gpui_kit::gpui::test]
+fn live_profile_reload_does_not_delete_a_newer_revision_after_confirmation(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = fixture_without_forced_focus(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = crate::config::Session::new_empty();
+    session.id = "protected".into();
+    session.host = "original.invalid".into();
+    shell.read_with(cx, |shell, _| {
+        shell.state.store.borrow_mut().upsert(session.clone())
+    });
+    let mut other = monitor_profile(&shell, &dir, cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.delete_session("protected", window, cx)
+        })
+    });
+    session.host = "updated.invalid".into();
+    other.upsert_and_save(session).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    draw(cx);
+    cx.simulate_prompt_answer(crate::i18n::t("删除", "Delete"));
+    draw(cx);
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.state.store.borrow().get("protected").unwrap().host,
+            "updated.invalid"
+        );
+    });
+}
+
+#[gpui_kit::gpui::test]
+fn live_profile_reload_keeps_open_terminal_and_requires_consent_for_pending_changes(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = fixture_without_forced_focus(cx);
+    let dir = tempfile::tempdir().unwrap();
+    open_entry_tab(&shell, "in-use", cx);
+    let mut other = monitor_profile(&shell, &dir, cx);
+    let mut external = crate::config::Session::new_empty();
+    external.id = "external".into();
+    other.upsert_and_save(external).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    draw(cx);
+    shell.read_with(cx, |shell, cx| {
+        assert!(shell.state.store.borrow().get("external").is_some());
+        assert_eq!(
+            shell.pages.terminal.read(cx).active_tab_id().as_deref(),
+            Some("in-use")
+        );
+    });
+
+    other.set_download_dir("disk directory".into());
+    other.save().unwrap();
+    shell.update(cx, |shell, _| {
+        let mut store = shell.state.store.borrow_mut();
+        store.set_download_dir("pending directory".into());
+        assert!(store.save().is_err());
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    draw(cx);
+    let reload = cx.debug_bounds("reload-configuration").unwrap();
+    cx.simulate_click(reload.center(), Default::default());
+    cx.simulate_prompt_answer(crate::i18n::t("保留修改", "Keep edits"));
+    draw(cx);
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.state.store.borrow().download_dir(),
+            "pending directory"
+        )
+    });
+    cx.simulate_click(reload.center(), Default::default());
+    cx.simulate_prompt_answer(crate::i18n::t("放弃修改并加载", "Discard and reload"));
+    draw(cx);
+    draw(cx);
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.state.store.borrow().download_dir(), "disk directory");
+        assert_eq!(
+            shell.pages.terminal.read(cx).active_tab_id().as_deref(),
+            Some("in-use")
+        );
+    });
+    assert!(cx.debug_bounds("configuration-save-warning").is_none());
+}
+
 #[gpui_kit::gpui::test]
 fn idle_shell_observes_background_save_failure_and_recovery(cx: &mut TestAppContext) {
     let (shell, cx) = fixture_without_forced_focus(cx);
@@ -539,11 +765,13 @@ fn idle_shell_observes_background_save_failure_and_recovery(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     // Simulate the persistence worker, with no input or explicit shell notify.
-    saved.lock().unwrap().error = Some("Synthetic background save failure".into());
+    saved.lock().unwrap().error = Some(PersistenceError::Storage);
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(shell.read_with(cx, |shell, _| shell.persistence_warning.message.clone()),
-        Some("Synthetic background save failure".into()));
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.persistence_warning.message),
+        Some(PersistenceError::Storage)
+    );
     draw(cx);
     assert!(cx.debug_bounds("configuration-save-warning").is_some());
     cx.executor().advance_clock(std::time::Duration::from_secs(1));

@@ -2831,6 +2831,11 @@ mod import;
 mod native_sync;
 #[path = "persistence.rs"]
 mod persistence;
+#[cfg(feature = "desktop")]
+#[path = "reload.rs"]
+mod reload;
+#[cfg(feature = "desktop")]
+pub(crate) use reload::{ProfileMonitor, ReloadResult};
 #[path = "execution_log.rs"]
 mod execution_log;
 #[path = "profile_io.rs"]

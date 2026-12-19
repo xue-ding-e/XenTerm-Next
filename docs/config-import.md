@@ -26,9 +26,11 @@ Use a separate `--data-dir` for the service. All current GUI, background-save,
 CLI and MCP import writers compare their loaded snapshot and a per-commit token
 inside a SQLite write transaction. A stale writer is rejected before changing
 rows or credentials; queued background snapshots cannot overwrite newer saves.
-The GUI keeps a persistent warning on a failed save. Keep any pending edits,
-reopen XenTerm to reload the latest profile, then reapply them deliberately.
-There is no automatic merge, forced overwrite, or silent retry. See
+GPUI automatically refreshes the open profile after external commits. Open
+terminals and session drafts stay in place. A folder click that races an import
+is replayed on the latest configuration. For a manual refresh, use
+**Settings → Connections → Reload configuration**. The desktop asks before
+discarding pending edits that it cannot reconcile. See
 [profile consistency and recovery](profile-consistency.md) for the lock,
 credential-recovery and backup behavior.
 

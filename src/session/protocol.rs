@@ -253,23 +253,38 @@ impl SessionHandle {
 
 // --- Blocking prompts: how an answer gets back to a paused session ------------
 
-/// Carries the user's answer to a host-key confirmation prompt back to the
-/// blocked `check_server_key` handler. Wrapped in `Arc<Mutex<Option<…>>>` so the
-/// enclosing [`SessionEvent`] stays `Clone` (a bare `oneshot::Sender` is not);
-/// the first `respond` consumes the sender, later calls are no-ops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostKeyDecision {
+    Reject,
+    #[cfg(feature = "desktop")]
+    TrustOnce,
+    Remember,
+}
+
+type HostKeyReply = tokio::sync::oneshot::Sender<HostKeyDecision>;
+
+/// The first answer consumes the sender, even when the event was cloned.
 #[derive(Clone)]
-pub struct HostKeyResponder(Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>);
+pub struct HostKeyResponder(Arc<std::sync::Mutex<Option<HostKeyReply>>>);
 
 impl HostKeyResponder {
-    pub fn new(tx: tokio::sync::oneshot::Sender<bool>) -> Self {
+    pub(crate) fn new(tx: HostKeyReply) -> Self {
         Self(Arc::new(std::sync::Mutex::new(Some(tx))))
     }
 
     /// Deliver the user's decision (`true` = trust). Idempotent.
     pub fn respond(&self, accept: bool) {
+        self.decide(if accept {
+            HostKeyDecision::Remember
+        } else {
+            HostKeyDecision::Reject
+        });
+    }
+
+    pub(crate) fn decide(&self, decision: HostKeyDecision) {
         if let Ok(mut guard) = self.0.lock() {
             if let Some(tx) = guard.take() {
-                let _ = tx.send(accept);
+                let _ = tx.send(decision);
             }
         }
     }

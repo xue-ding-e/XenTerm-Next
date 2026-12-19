@@ -43,6 +43,14 @@ pub(crate) enum GroupManagerAction {
     Saved,
 }
 
+fn removed_group_message() -> SharedString {
+    crate::i18n::t(
+        "此分组已在别处删除或更名。输入已保留，可复制后取消。",
+        "This folder was removed or renamed elsewhere. Copy your draft before cancelling.",
+    )
+    .into()
+}
+
 /// The group manager.
 pub(crate) struct GroupManagerView {
     store: Rc<RefCell<ConfigStore>>,
@@ -194,11 +202,23 @@ impl GroupManagerView {
         }
         {
             let mut store = self.store.borrow_mut();
+            let previous = store.cache.clone();
             store.add_group(name);
             if let Err(error) = store.save() {
+                store.cache = previous;
                 tracing::warn!("could not save the session groups: {error:#}");
+                self.order_error = Some(
+                    crate::i18n::t(
+                        "分组未添加，输入已保留，请重试。",
+                        "Folder not added. Your input is kept. Try again.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
             }
         }
+        self.order_error = None;
         self.create
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.pending = Some(GroupManagerAction::Saved);
@@ -235,6 +255,11 @@ impl GroupManagerView {
         }
         {
             let mut store = self.store.borrow_mut();
+            if !store.ordered_session_groups().contains(&old) {
+                self.rename_error = Some(removed_group_message());
+                cx.notify();
+                return;
+            }
             if !name.eq_ignore_ascii_case(&old) && store.session_group_exists(&name) {
                 self.rename_error = Some(
                     crate::i18n::t("此分组名称已存在。", "This group name already exists.").into(),
@@ -291,11 +316,19 @@ impl GroupManagerView {
     fn delete(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
         {
             let mut store = self.store.borrow_mut();
+            let previous = store.cache.clone();
             store.remove_group(group);
             if let Err(error) = store.save() {
+                store.cache = previous;
                 tracing::warn!("could not save the session groups: {error:#}");
+                self.order_error = Some(
+                    crate::i18n::t("分组未删除，请重试。", "Folder not deleted. Try again.").into(),
+                );
+                cx.notify();
+                return;
             }
         }
+        self.order_error = None;
         self.pending = Some(GroupManagerAction::Saved);
         // An inline rename of the group that just went away is over.
         if self
@@ -522,6 +555,15 @@ impl Render for GroupManagerView {
         }
         for (index, (name, count)) in groups.iter().enumerate() {
             list.push(self.row(name, *count, index == 0, index + 1 == groups.len(), cx));
+        }
+        // A live update may remove the row being edited. Keep its input and
+        // focus alive until the user can copy or cancel the rename draft.
+        if let Some((name, _, _)) = &self.editing {
+            if !groups.iter().any(|(group, _)| group == name) {
+                let name = name.clone();
+                self.rename_error = Some(removed_group_message());
+                list.push(self.row(&name, 0, true, true, cx));
+            }
         }
 
         // Creation is a row of the list, not a titled card above it: the

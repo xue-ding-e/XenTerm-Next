@@ -2,7 +2,7 @@
 //! credentials; each hop continues using its saved authentication settings.
 use super::session_editor::SessionEditor;
 use crate::{
-    config::{ConfigStore, SessionKind},
+    config::{AuthMethod, ConfigStore, SessionKind},
     core::SessionDraft,
 };
 use gpui_kit::component::Disableable;
@@ -53,28 +53,189 @@ fn full_label_tooltip(label: String, window: &mut Window, cx: &mut App) -> AnyVi
     .build(window, cx)
 }
 
-fn candidate_item(id: &str, label: String, window: &Window) -> PopupMenuItem {
+fn candidate_item(candidate: &Candidate, window: &Window) -> PopupMenuItem {
     let width = (menu_width(window) - px(32.)).max(px(0.));
-    let selector = format!("jump-menu-label-{id}");
+    let selector = format!("jump-menu-label-{}", candidate.id);
+    let group_selector = format!("jump-menu-group-{}", candidate.id);
+    let group = candidate.group.clone();
+    let label = candidate.label.clone();
+    let full_label = format!("{group} / {label}");
     // A plain PopupMenuItem label is not clipped by the menu's max_w. Bound
     // the text itself; keep the menu's own click and keyboard dispatch intact.
-    PopupMenuItem::element(move |_, _| {
-        let tooltip = label.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let tooltip = full_label.clone();
         let selector = selector.clone();
-        div()
+        let group_selector = group_selector.clone();
+        h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .w(width)
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_ellipsis()
-            .aria_label(label.clone())
+            .gap_2()
+            .aria_label(full_label.clone())
             // This is read-only overflow text, not an interactive popup. Native
             // tooltips keep the normal show delay but dismiss on leave/scroll.
             .tooltip(move |window, cx| full_label_tooltip(tooltip.clone(), window, cx))
-            .child(label.clone())
+            .child(
+                h_flex()
+                    .debug_selector(move || group_selector.clone())
+                    .w((width * 0.28).min(px(144.)))
+                    .flex_shrink_0()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(gpui_kit::component::Icon::new(IconName::Folder).size_3())
+                    .child(div().flex_1().min_w_0().truncate().child(group.clone())),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
     })
+}
+
+struct Candidate {
+    id: String,
+    group: String,
+    label: String,
+}
+
+/// Mirror sidebar heading and row order, regardless of which folders happen
+/// to be collapsed. Neither a target nor a non-SSH row is a valid bastion.
+fn jump_candidates(store: &ConfigStore, target: &str) -> Vec<Candidate> {
+    let mut groups = std::collections::HashMap::<&str, Vec<Candidate>>::new();
+    for session in store.sessions() {
+        if session.kind != SessionKind::Ssh || session.id.is_empty() || session.id == target {
+            continue;
+        }
+        let group = if session.group.is_empty()
+            || crate::config::is_reserved_session_group(session.group.trim())
+        {
+            "default"
+        } else {
+            &session.group
+        };
+        let auth = match session.auth {
+            AuthMethod::Password => crate::i18n::t("密码", "Password"),
+            AuthMethod::Key => crate::i18n::t("私钥", "Private key"),
+            AuthMethod::KeyboardInteractive => crate::i18n::t("键盘交互", "Keyboard interactive"),
+        };
+        let address = if session.user.trim().is_empty() {
+            session.host.clone()
+        } else {
+            format!("{}@{}", session.user, session.host)
+        };
+        groups.entry(group).or_default().push(Candidate {
+            id: session.id.clone(),
+            group: group.to_owned(),
+            label: format!("{} · {}:{} · {}", session.name, address, session.port, auth),
+        });
+    }
+    store
+        .ordered_session_groups()
+        .into_iter()
+        .filter_map(|name| groups.remove(name.as_str()))
+        .flatten()
+        .collect()
+}
+
+fn candidate_menu(
+    menu: PopupMenu,
+    window: &Window,
+    candidates: &[Candidate],
+    selected: &[String],
+    replacing: Option<usize>,
+    choose: impl Fn(&str, &mut App) + Clone + 'static,
+) -> PopupMenu {
+    let mut menu = bounded_menu(menu, window);
+    let mut heading = None;
+    for candidate in candidates {
+        if selected
+            .iter()
+            .enumerate()
+            .any(|(i, id)| Some(i) != replacing && id == &candidate.id)
+        {
+            continue;
+        }
+        // Keep a folder column visible even when scrolled halfway through a
+        // group. GPUI selects row zero on Down/wrap, so start with a real hop.
+        if heading.is_some() && heading != Some(&candidate.group) {
+            menu = menu.separator();
+        }
+        heading = Some(&candidate.group);
+        let id = candidate.id.clone();
+        let choose = choose.clone();
+        menu =
+            menu.item(candidate_item(candidate, window).on_click(move |_, _, cx| choose(&id, cx)));
+    }
+    menu
+}
+
+/// This is only a view filter. Choosing a folder never edits a route or
+/// changes the expansion state of the main session list.
+fn group_filter(
+    candidates: &[Candidate],
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<AnyElement>, Option<String>) {
+    let mut groups: Vec<_> = candidates.iter().map(|c| c.group.clone()).collect();
+    groups.dedup();
+    if groups.len() < 2 {
+        return (None, None);
+    }
+    let selection = window.use_keyed_state("jump-filter", cx, |_, _| None::<String>);
+    let selected = selection
+        .read(cx)
+        .clone()
+        .filter(|name| groups.contains(name));
+    let all = crate::i18n::t("全部分组", "All groups");
+    let label = selected.as_deref().unwrap_or(all).to_owned();
+    let filter = Button::new("jump-group-filter")
+        .debug_selector(|| "jump-group-filter".into())
+        .icon(IconName::Folder)
+        .accessibility_label(label.clone())
+        .tooltip(label.clone())
+        .child(div().max_w(px(170.)).truncate().child(label))
+        .small()
+        .outline()
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, window, cx| {
+            let width = menu_width(window).min(px(260.));
+            let mut menu = menu
+                .min_w(width)
+                .max_w(width)
+                .max_h((window.viewport_size().height * 0.5).min(px(320.)))
+                .scrollable(true);
+            let current = selection
+                .read(cx)
+                .as_ref()
+                .filter(|name| groups.contains(name));
+            for group in std::iter::once(None).chain(groups.iter().cloned().map(Some)) {
+                let label = group.as_deref().unwrap_or(all).to_owned();
+                let checked = current == group.as_ref();
+                let selection = selection.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        let full = label.clone();
+                        div()
+                            .id(SharedString::from(format!("jump-filter-label-{full}")))
+                            .w((width - px(52.)).max(px(0.)))
+                            .truncate()
+                            .aria_label(label.clone())
+                            .tooltip(move |window, cx| full_label_tooltip(full.clone(), window, cx))
+                            .child(label.clone())
+                    })
+                    .checked(checked)
+                    .on_click(move |_, _, cx| {
+                        selection.update(cx, |selected, cx| {
+                            *selected = group.clone();
+                            cx.notify();
+                        });
+                    }),
+                );
+            }
+            menu
+        });
+    (Some(filter.into_any_element()), selected)
 }
 
 fn route(draft: &SessionDraft, store: &ConfigStore) -> anyhow::Result<Vec<String>> {
@@ -100,10 +261,20 @@ fn edit_route(
     let resolved = route(&draft.borrow(), &store.borrow());
     if let Ok(mut ids) = resolved {
         edit(&mut ids);
-        set_route(&mut draft.borrow_mut(), ids);
+        // A popup can outlive a profile refresh. Never install a missing or
+        // non-SSH hop from the old menu or duplicate another hop.
+        let store = store.borrow();
+        if ids.iter().enumerate().all(|(index, id)| {
+            !ids[..index].contains(id)
+                && store
+                    .get(id)
+                    .is_some_and(|session| session.kind == SessionKind::Ssh)
+        }) {
+            set_route(&mut draft.borrow_mut(), ids);
+        }
     }
     if let Some(editor) = editor.upgrade() {
-        editor.update(cx, |_, cx| cx.notify());
+        editor.update(cx, |editor, cx| editor.route_changed(cx));
     }
 }
 
@@ -114,39 +285,35 @@ pub(super) fn page(
 ) -> SettingPage {
     let field = SettingField::element(
         move |_: &gpui_kit::component::setting::RenderOptions,
-              _: &mut gpui_kit::Window,
+              window: &mut gpui_kit::Window,
               cx: &mut App| {
-            let theme = cx.theme();
             let current = route(&draft.borrow(), &store.borrow());
             let valid = current.is_ok();
             let ids = current.as_ref().cloned().unwrap_or_default();
             let target_id = draft.borrow().id.clone();
-            let candidates: Vec<(String, String)> = store
-                .borrow()
-                .sessions()
+            let mut candidates = jump_candidates(&store.borrow(), &target_id);
+            let (filter, selected_group) = group_filter(&candidates, window, cx);
+            let theme = cx.theme();
+            // Keep selected labels intact when filtering replacement choices.
+            let labels: Vec<_> = ids
                 .iter()
-                .filter(|s| s.kind == SessionKind::Ssh && s.id != target_id)
-                .map(|s| {
-                    (
-                        s.id.clone(),
-                        format!(
-                            "{} · {}@{}:{} · {}",
-                            s.name,
-                            s.user,
-                            s.host,
-                            s.port,
-                            s.auth.as_str()
-                        ),
-                    )
+                .map(|id| {
+                    candidates
+                        .iter()
+                        .find(|candidate| &candidate.id == id)
+                        .map(|candidate| format!("{} / {}", candidate.group, candidate.label))
+                        .unwrap_or_else(|| id.clone())
                 })
                 .collect();
+            if let Some(group) = selected_group {
+                candidates.retain(|candidate| candidate.group == group);
+            }
+            let candidates = Rc::new(candidates);
             let mut rows: Vec<AnyElement> = Vec::new();
-            for (index, id) in ids.iter().enumerate() {
-                let label = candidates
+            for (index, label) in labels.into_iter().enumerate() {
+                let can_replace = candidates
                     .iter()
-                    .find(|(candidate, _)| candidate == id)
-                    .map(|(_, label)| label.clone())
-                    .unwrap_or_else(|| id.clone());
+                    .any(|c| c.id == ids[index] || !ids.contains(&c.id));
                 let choices = candidates.clone();
                 let selected = ids.clone();
                 let d = draft.clone();
@@ -159,6 +326,7 @@ pub(super) fn page(
                         .debug_selector(move || format!("jump-select-trigger-{index}"))
                         .w_full()
                         .min_w_0()
+                        .disabled(!can_replace)
                         .accessibility_label(label.clone())
                         .child({
                             let tooltip = label.clone();
@@ -180,34 +348,23 @@ pub(super) fn page(
                         .outline()
                         .dropdown_caret(true)
                         .dropdown_menu_with_anchor(
-                            gpui_kit::Anchor::TopRight,
+                            gpui_kit::Anchor::TopLeft,
                             move |menu, window, _| {
-                                let mut menu = bounded_menu(menu, window);
-                                for (id, label) in &choices {
-                                    if selected
-                                        .iter()
-                                        .enumerate()
-                                        .any(|(i, chosen)| i != index && chosen == id)
-                                    {
-                                        continue;
-                                    }
-                                    let id = id.clone();
-                                    let d = d.clone();
-                                    let s = s.clone();
-                                    let e = e.clone();
-                                    menu = menu.item(
-                                        candidate_item(&id, label.clone(), window).on_click(
-                                            move |_, _, cx| {
-                                                edit_route(&d, &s, &e, cx, |ids| {
-                                                    if let Some(slot) = ids.get_mut(index) {
-                                                        *slot = id.clone();
-                                                    }
-                                                });
-                                            },
-                                        ),
-                                    );
-                                }
-                                menu
+                                let (d, s, e) = (d.clone(), s.clone(), e.clone());
+                                candidate_menu(
+                                    menu,
+                                    window,
+                                    &choices,
+                                    &selected,
+                                    Some(index),
+                                    move |id, cx| {
+                                        edit_route(&d, &s, &e, cx, |ids| {
+                                            if let Some(slot) = ids.get_mut(index) {
+                                                *slot = id.to_owned();
+                                            }
+                                        });
+                                    },
+                                )
                             },
                         );
                 let mut row = h_flex()
@@ -285,10 +442,9 @@ pub(super) fn page(
                 );
                 rows.push(row.into_any_element());
             }
-            let choices: Vec<_> = candidates
-                .into_iter()
-                .filter(|(id, _)| !ids.contains(id))
-                .collect();
+            let can_add =
+                valid && ids.len() < 16 && candidates.iter().any(|c| !ids.contains(&c.id));
+            let selected = ids.clone();
             let d = draft.clone();
             let s = store.clone();
             let e = editor.clone();
@@ -298,25 +454,16 @@ pub(super) fn page(
                 .label(crate::i18n::t("添加跳板", "Add bastion"))
                 .outline()
                 .dropdown_caret(true)
-                .disabled(!valid || ids.len() >= 16 || choices.is_empty())
-                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, window, _| {
-                    let mut menu = bounded_menu(menu, window);
-                    for (id, label) in &choices {
-                        let id = id.clone();
-                        let d = d.clone();
-                        let s = s.clone();
-                        let e = e.clone();
-                        menu = menu.item(candidate_item(&id, label.clone(), window).on_click(
-                            move |_, _, cx| {
-                                edit_route(&d, &s, &e, cx, |ids| {
-                                    if ids.len() < 16 && !ids.contains(&id) {
-                                        ids.push(id.clone());
-                                    }
-                                });
-                            },
-                        ));
-                    }
-                    menu
+                .disabled(!can_add)
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopLeft, move |menu, window, _| {
+                    let (d, s, e) = (d.clone(), s.clone(), e.clone());
+                    candidate_menu(menu, window, &candidates, &selected, None, move |id, cx| {
+                        edit_route(&d, &s, &e, cx, |ids| {
+                            if ids.len() < 16 && !ids.iter().any(|chosen| chosen == id) {
+                                ids.push(id.to_owned());
+                            }
+                        });
+                    })
                 });
             let d = draft.clone();
             let e = editor.clone();
@@ -330,7 +477,7 @@ pub(super) fn page(
                 .on_click(move |_, _, cx| {
                     set_route(&mut d.borrow_mut(), Vec::new());
                     if let Some(e) = e.upgrade() {
-                        e.update(cx, |_, cx| cx.notify());
+                        e.update(cx, |editor, cx| editor.route_changed(cx));
                     }
                 });
             let path = if ids.is_empty() {
@@ -347,7 +494,9 @@ pub(super) fn page(
                 )
             };
             v_flex().w_full().min_w_0().gap_3()
-            .child(div().text_sm().child(path))
+            .child(h_flex().w_full().gap_2()
+                .child(div().flex_1().min_w_0().text_sm().child(path))
+                .children(filter))
             .child(div().text_xs().text_color(theme.muted_foreground).child(crate::i18n::t(
                 "按连接顺序排列：最外层在前，目标前的跳板在后。每级使用自己的密码或私钥；上下按钮可任意调整顺序。",
                 "Connection order: outermost first, target's nearest bastion last. Each hop uses its own password or key. Move rows up or down to reorder.")))
@@ -760,6 +909,81 @@ mod ui_tests {
                 }
             }
         }
+    }
+
+    #[gpui_kit::gpui::test]
+    fn both_jump_menus_follow_manual_group_order_and_skip_non_ssh(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = long_route_fixture(cx, 0, 640.);
+        view.update(cx, |probe, cx| {
+            let mut store = probe.store.borrow_mut();
+            store.cache.session_group_order = Some(vec!["Z".into(), "default".into(), "A".into()]);
+            store.cache.collapsed_session_groups = Some(vec!["Z".into()]);
+            for session in &mut store.cache.sessions {
+                session.group = match session.id.as_str() {
+                    "hop-00" => "A",
+                    "hop-01" | "hop-03" => "Z",
+                    "hop-02" => "",
+                    "target" => "target-only",
+                    _ => {
+                        session.kind = SessionKind::Telnet;
+                        "other"
+                    }
+                }
+                .into();
+            }
+            cx.notify();
+        });
+        draw(cx);
+        for trigger in ["jump-add-trigger", "jump-select-trigger-0"] {
+            let button = cx.debug_bounds(trigger).unwrap();
+            cx.simulate_click(button.center(), Default::default());
+            draw(cx);
+            let mut previous = px(0.);
+            for id in [
+                "jump-menu-label-hop-01",
+                "jump-menu-label-hop-03",
+                "jump-menu-label-hop-02",
+                "jump-menu-label-hop-00",
+            ] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(bounds.top() > previous, "{trigger} misplaced {id}");
+                previous = bounds.top();
+            }
+            assert!(cx.debug_bounds("jump-menu-label-target").is_none());
+            assert!(cx.debug_bounds("jump-menu-label-hop-04").is_none());
+            assert!(cx.debug_bounds("jump-menu-group-hop-01").is_some());
+            // The first Down must land on a candidate, not a folder label.
+            cx.simulate_keystrokes("down enter");
+            draw(cx);
+            view.read_with(cx, |probe, _| {
+                assert_eq!(probe.draft.borrow().jump_session_ids, ["hop-01"]);
+            });
+        }
+        // All groups, Z, default, A. The filter narrows both popups without
+        // dropping the currently selected Z hop or unfolding the sidebar.
+        let filter = cx.debug_bounds("jump-group-filter").unwrap();
+        cx.simulate_click(filter.center(), Default::default());
+        draw(cx);
+        cx.simulate_keystrokes("down down down down enter");
+        draw(cx);
+        for trigger in ["jump-add-trigger", "jump-select-trigger-0"] {
+            let bounds = cx.debug_bounds(trigger).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            draw(cx);
+            assert!(cx.debug_bounds("jump-menu-label-hop-00").is_some());
+            assert!(cx.debug_bounds("jump-menu-label-hop-02").is_none());
+            assert!(cx.debug_bounds("jump-menu-label-hop-03").is_none());
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+        }
+        view.read_with(cx, |probe, _| {
+            assert_eq!(probe.draft.borrow().jump_session_ids, ["hop-01"]);
+            assert_eq!(
+                probe.store.borrow().collapsed_session_groups().unwrap(),
+                ["Z"]
+            );
+        });
     }
 
     #[gpui_kit::gpui::test]

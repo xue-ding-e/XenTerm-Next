@@ -677,6 +677,15 @@ impl TerminalPage {
         self.quick.update(cx, |quick, cx| quick.refresh(cx));
     }
 
+    pub(crate) fn profile_reloaded(&mut self, cx: &mut Context<Self>) {
+        self.refresh_quick(cx);
+        self.history.update(cx, |history, cx| history.refresh(cx));
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.profile_reloaded(cx));
+        self.sync_appearance(cx);
+        cx.notify();
+    }
+
     // ------------------------------------------------------------------
     // Drag to reorder the strip.
     // ------------------------------------------------------------------

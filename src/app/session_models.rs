@@ -332,9 +332,9 @@ pub(crate) fn move_session(store: &mut ConfigStore, id: &str, group: &str) -> bo
         return false;
     };
     session.group = target;
-    store.upsert(session);
-    if let Err(error) = store.save() {
+    if let Err(error) = store.upsert_and_save(session) {
         tracing::warn!("could not save the moved session: {error:#}");
+        return false;
     }
     true
 }
@@ -364,11 +364,15 @@ pub(crate) fn duplicate_of(session: &Session) -> Session {
 /// tab that ends with the session and the page reload are the window's, and stay
 /// where they are: this module names no toolkit and a session must be deletable from
 /// a caller with no window at all.
-pub(crate) fn delete_session(store: &mut ConfigStore, id: &str) {
+pub(crate) fn delete_session(store: &mut ConfigStore, id: &str) -> bool {
+    let before = store.cache.sessions.clone();
     store.remove(id);
     if let Err(error) = store.save() {
+        store.cache.sessions = before;
         tracing::warn!("could not save after deleting a session: {error:#}");
+        return false;
     }
+    true
 }
 
 /// What an import did, in the two pieces the caller needs.

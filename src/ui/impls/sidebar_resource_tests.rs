@@ -323,6 +323,45 @@ fn storage_projection_keeps_root_scope_separate_from_aggregate_and_stale_samples
 }
 
 #[gpui_kit::gpui::test]
+fn long_mount_list_scrolls_above_the_fixed_version_footer(cx: &mut TestAppContext) {
+    let (view, statuses, cx) = fixture(cx);
+    {
+        let mut tabs = statuses.lock().unwrap();
+        let status = tabs.get_mut("remote").unwrap();
+        status.monitor_state = crate::session::protocol::ResourceMonitorState::Available;
+        status.sampled_at = Some(std::time::Instant::now());
+        status.mem_total_kib = 4096;
+        status.disks = (0..48)
+            .map(|i| (format!("/run/fixture/{i}"), 50, 100))
+            .collect();
+    }
+    view.update(cx, |view, cx| view.refresh(cx));
+    for (width, height) in [(200., 520.), (360., 800.)] {
+        cx.simulate_resize(gpui_kit::size(px(width), px(height)));
+        draw(cx);
+        let viewport = cx.debug_bounds("resource-sidebar-scroll").unwrap();
+        let footer = cx.debug_bounds("resource-sidebar-footer").unwrap();
+        assert!(viewport.bottom() <= footer.top());
+        assert_eq!(footer.bottom(), px(height));
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: viewport.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.))),
+            modifiers: Default::default(),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+        });
+        draw(cx);
+        let list = cx.debug_bounds("sidebar-disks").unwrap();
+        assert!(list.bottom() <= footer.top() && list.bottom() > viewport.top());
+        assert_eq!(cx.debug_bounds("resource-sidebar-footer"), Some(footer));
+        let copy = cx.debug_bounds("copy-app-version").unwrap();
+        assert!(copy.left() >= footer.left() && copy.right() <= footer.right());
+        cx.simulate_click(copy.center(), Default::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.version_copied));
+    }
+}
+
+#[gpui_kit::gpui::test]
 fn version_copy_is_exact_repeatable_and_independent_of_host_copy(cx: &mut TestAppContext) {
     let (view, _, cx) = fixture(cx);
     let expected = format!("xenterm {}", crate::version::VERSION);

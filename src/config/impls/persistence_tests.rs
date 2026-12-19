@@ -110,10 +110,7 @@ fn import_payload() -> String {
 
 fn assert_conflict(error: anyhow::Error, store: &ConfigStore) {
     assert!(error.is::<ConfigurationChanged>(), "{error:#}");
-    assert!(store
-        .persistence_error()
-        .unwrap()
-        .contains("changed elsewhere"));
+    assert_eq!(store.persistence_error(), Some(PersistenceError::Conflict));
 }
 
 fn mutate(store: &mut ConfigStore, kind: &str) {
@@ -467,10 +464,7 @@ fn check_generic_compensation(failure: &str) {
             "pending generic edits must survive"
         );
         assert_eq!(baseline(&store), saved_before);
-        assert!(store
-            .persistence_error()
-            .unwrap()
-            .contains("could not be saved"));
+        assert_eq!(store.persistence_error(), Some(PersistenceError::Storage));
         connection
             .execute_batch("DROP TRIGGER fixture_reject_revision")
             .unwrap();
@@ -591,6 +585,234 @@ fn run_queued(store: &ConfigStore, (cache, sequence): (ConfigFile, u64)) {
         None,
         store.keyring_enabled,
     );
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn live_reload_observes_wal_changes_and_can_save_on_the_new_baseline() {
+    let mut store = seeded_store();
+    let mut writer = second_store(&store);
+    let mut monitor = ProfileMonitor::default();
+    let before = monitor.poll(&store.path).unwrap().unwrap();
+    assert!(store.matches_disk(before));
+    assert_eq!(writer.import_json(&import_payload()).unwrap().0, 1);
+    let imported_id = writer.sessions().last().unwrap().id.clone();
+    let after = monitor.poll(&store.path).unwrap().unwrap();
+    assert_ne!(before, after);
+    assert_eq!(monitor.poll(&store.path).unwrap(), Some(after));
+    let snapshot = store.prepare_reload(false)().unwrap();
+    assert_eq!(store.apply_reload(snapshot), ReloadResult::Applied);
+    assert!(store.matches_disk(after));
+    assert!(store.get(&imported_id).is_some());
+    mutate(&mut store, "settings");
+    store.save().unwrap();
+    assert!(second_store(&store).get(&imported_id).is_some());
+    // A legacy writer may change a row without changing write_revision.
+    let conn = ConfigStore::open_existing_db(&store.path).unwrap();
+    let own = monitor.poll(&store.path).unwrap();
+    conn.execute(
+        "INSERT INTO command_history(command) VALUES ('legacy edit')",
+        [],
+    )
+    .unwrap();
+    assert_ne!(monitor.poll(&store.path).unwrap(), own);
+    drop(conn);
+    drop(monitor);
+    cleanup(&store);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn live_reload_with_an_explicit_encrypted_profile() {
+    // Profile selection is process-global. Pin a fresh private directory
+    // only in this child, never in the process running other GUI tests.
+    const CHILD: &str = "XT_SYNTHETIC_RELOAD_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        use std::io::Read;
+        let mut child = FixtureChild(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "config::config::persistence::tests::live_reload_with_an_explicit_encrypted_profile", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn().unwrap());
+        assert!(wait_for_child(&mut child, None));
+        let mut output = String::new();
+        child
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert!(output.contains("explicit profile verified"));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = vec![
+        "xenterm".into(),
+        "--data-dir".into(),
+        dir.path().to_string_lossy().into_owned(),
+    ];
+    configure_profile(&mut args).unwrap();
+    let mut desktop = ConfigStore::load().unwrap();
+    assert!(!desktop.keyring_enabled);
+    desktop.add_group("local".into());
+    desktop.save().unwrap();
+    let mut monitor = ProfileMonitor::default();
+    let before = monitor.poll(&desktop.path).unwrap().unwrap();
+    let mut writer = ConfigStore::load().unwrap();
+    let mut session = sample_session("external");
+    session.password = Secret::new("fixture encrypted profile");
+    writer.upsert_and_save(session.clone()).unwrap();
+    let after = monitor.poll(&desktop.path).unwrap().unwrap();
+    assert_ne!(after, before);
+    desktop.set_session_group_collapsed("local", true);
+    assert_conflict(desktop.save().unwrap_err(), &desktop);
+    let snapshot = desktop.prepare_reload(false)().unwrap();
+    assert_eq!(
+        desktop.apply_reload(snapshot),
+        ReloadResult::ReplayedPreferences
+    );
+    desktop.save().unwrap();
+    let reloaded = ConfigStore::load().unwrap();
+    assert_eq!(reloaded.get(&session.id), Some(&session));
+    assert!(reloaded
+        .collapsed_session_groups()
+        .unwrap()
+        .contains(&"local".to_string()));
+    let before = baseline(&desktop);
+    let key_path = dir.path().join("secret.key");
+    fs::write(&key_path, [111_u8; 32]).unwrap();
+    assert!(desktop.prepare_reload(false)().is_err());
+    assert_eq!(baseline(&desktop), before);
+    assert_eq!(desktop.get(&session.id), Some(&session));
+    fs::write(key_path, desktop.key).unwrap();
+    let snapshot = desktop.prepare_reload(false)().unwrap();
+    assert_eq!(desktop.apply_reload(snapshot), ReloadResult::Applied);
+    println!("explicit profile verified");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn live_reload_replays_layout_without_overwriting_imported_credentials_or_reviving_removed_groups()
+{
+    let mut store = seeded_store();
+    store.add_group("gone".into());
+    store.save().unwrap();
+    let mut other = second_store(&store);
+    other.remove_group("gone");
+    other.cache.sessions[0].password = Secret::new("synthetic-external-value");
+    other.set_download_dir("other location".into());
+    other.save().unwrap();
+
+    store.set_session_group_collapsed("gone", true);
+    store.set_sidebar_collapsed(true);
+    store.push_command_history("local history".into());
+    assert_conflict(store.save().unwrap_err(), &store);
+    let snapshot = store.prepare_reload(false)().unwrap();
+    assert_eq!(
+        store.apply_reload(snapshot),
+        ReloadResult::ReplayedPreferences
+    );
+    assert!(store.has_pending_edits());
+    assert!(store.persistence_error().is_none());
+    assert_eq!(store.download_dir(), "other location");
+    assert_eq!(store.sidebar_collapsed(), Some(true));
+    assert_eq!(store.command_history().last().unwrap(), "local history");
+    assert!(store.collapsed_session_groups().unwrap().is_empty());
+    assert_eq!(store.cache.sessions, other.cache.sessions);
+    store.save().unwrap();
+    assert_eq!(cache_value(&second_store(&store)), cache_value(&store));
+    cleanup(&store);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn live_reload_never_replays_an_unsafe_or_conflicting_edit_with_a_fold() {
+    for edit in ["credentials", "policy", "history", "width"] {
+        let mut store = seeded_store();
+        let mut other = second_store(&store);
+        store.set_session_group_collapsed("default", true);
+        other.set_download_dir("external directory".into());
+        match edit {
+            "credentials" => store.cache.sessions[0].password = Secret::new("local fixture"),
+            "policy" => store.cache.mcp_enabled = !store.cache.mcp_enabled,
+            "history" => {
+                store.push_command_history("local entry".into());
+                other.clear_command_history();
+            }
+            "width" => {
+                store.cache.sidebar_width = 300.;
+                other.cache.sidebar_width = 410.;
+            }
+            _ => unreachable!(),
+        }
+        other.save().unwrap();
+        let disk = raw_disk(&store);
+        let pending = cache_value(&store);
+        assert_conflict(store.save().unwrap_err(), &store);
+        let snapshot = store.prepare_reload(false)().unwrap();
+        assert_eq!(
+            store.apply_reload(snapshot),
+            ReloadResult::PendingEdits,
+            "{edit}"
+        );
+        assert_eq!(cache_value(&store), pending);
+        assert_eq!(raw_disk(&store), disk);
+        cleanup(&store);
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn live_reload_protects_pending_edits_and_retires_pre_reload_jobs() {
+    let mut store = seeded_store();
+    let mut writer = second_store(&store);
+    mutate(&mut store, "settings");
+    let queued = queued_snapshot(&store);
+    writer.import_json(&import_payload()).unwrap();
+    assert_conflict(store.save().unwrap_err(), &store);
+    let snapshot = store.prepare_reload(false)().unwrap();
+    assert_eq!(store.apply_reload(snapshot), ReloadResult::PendingEdits);
+    assert_eq!(store.cache.language, "fixture-language");
+    assert_eq!(store.sessions().len() + 1, writer.sessions().len());
+
+    let stale_consent = store.prepare_reload(true)().unwrap();
+    mutate(&mut store, "history");
+    assert_eq!(
+        store.apply_reload(stale_consent),
+        ReloadResult::PendingEdits
+    );
+    let queued_after_conflict = queued_snapshot(&store);
+    let snapshot = store.prepare_reload(true)().unwrap();
+    assert_eq!(store.apply_reload(snapshot), ReloadResult::Applied);
+    run_queued(&store, queued_after_conflict);
+    run_queued(&store, queued);
+    assert_eq!(cache_value(&store), cache_value(&writer));
+    assert_eq!(cache_value(&second_store(&store)), cache_value(&writer));
+    assert!(store.persistence_error().is_none());
+    cleanup(&store);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn live_reload_racing_a_save_and_failed_reads_keep_the_current_store() {
+    let mut store = seeded_store();
+    let snapshot = store.prepare_reload(true)().unwrap();
+    mutate(&mut store, "settings");
+    store.save().unwrap();
+    assert_eq!(store.apply_reload(snapshot), ReloadResult::Superseded);
+    let before = (baseline(&store), cache_value(&store));
+    let conn = ConfigStore::open_existing_db(&store.path).unwrap();
+    conn.execute("UPDATE meta SET value='broken' WHERE key='settings'", [])
+        .unwrap();
+    assert!(store.prepare_reload(false)().is_err());
+    assert_eq!((baseline(&store), cache_value(&store)), before);
+    drop(conn);
+    cleanup(&store);
+    assert!(store.prepare_reload(true)().is_err());
+    assert!(!store.path.exists());
+    assert_eq!((baseline(&store), cache_value(&store)), before);
 }
 
 #[test]
@@ -943,10 +1165,7 @@ fn failed_credential_compensation_blocks_every_writer_until_a_fresh_load() {
             Some("fixture incompletely rolled back password")
         );
         let retained_error = store.persistence_error();
-        assert!(retained_error
-            .as_deref()
-            .unwrap()
-            .contains("credential recovery"));
+        assert_eq!(retained_error, Some(PersistenceError::CredentialRecovery));
         if editor_save {
             assert_eq!(
                 cache_value(&store),
