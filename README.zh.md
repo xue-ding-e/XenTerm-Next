@@ -383,6 +383,14 @@ xenterm cli read <session-id> /var/log/example.log
 xenterm cli upload <session-id> ./local.txt /tmp
 xenterm cli download <session-id> /tmp/result.txt ./downloads
 
+# 使用与 GUI 相同的 SFTP 变更操作
+xenterm cli sftp <session-id> mkdir /tmp/xenterm-example
+xenterm cli sftp <session-id> touch /tmp/xenterm-example/status.txt
+xenterm cli sftp <session-id> write /tmp/xenterm-example/status.txt ready
+xenterm cli sftp <session-id> chmod /tmp/xenterm-example/status.txt 644
+xenterm cli sftp <session-id> rename /tmp/xenterm-example/status.txt /tmp/xenterm-example/done.txt
+xenterm cli sftp <session-id> delete /tmp/xenterm-example/done.txt
+
 # 在前台保持一条已保存的动态 SOCKS5 代理，按 Enter、EOF 或 Ctrl-C 释放
 xenterm cli tunnel <session-id> [--forward-index <n>] --json
 
@@ -432,6 +440,8 @@ Windows 下 `command` 可以填 `C:\\path\\to\\xenterm.exe`。重启或刷新客
 `xenterm` 的服务，工具以 [`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs) 的注册定义为准：
 `get_access_policy`、`export_sessions`、`import_sessions`、`list_sessions`、`get_session`、`run_command`、
 `list_remote_files`、`read_remote_text_file`、`upload_file`、`download_file`。
+SFTP 变更还提供 `delete_remote_path`、`rename_remote_path`、`chmod_remote_path`、
+`mkdir_remote_path`、`touch_remote_file` 和 `write_remote_text_file`。
 动态 SOCKS5 代理还提供 `start_dynamic_tunnel`、`ensure_dynamic_tunnel`、
 `dynamic_tunnel_status` 和 `release_dynamic_tunnel`。CLI 与 MCP 都走共享的
 `automation::call` 调度器，隧道由当前 CLI 进程或 MCP 会话单独持有，不能接管其他进程的监听器。

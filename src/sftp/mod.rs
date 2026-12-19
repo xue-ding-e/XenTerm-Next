@@ -6,6 +6,8 @@ mod sftp;
 mod transfer;
 
 pub(crate) use sftp::*;
-pub(crate) use transfer::{DownloadConflict, SftpCommand, SftpHandles, SftpLastCwd};
+pub(crate) use transfer::{
+    DownloadConflict, SftpAutomationOperation, SftpCommand, SftpHandles, SftpLastCwd,
+};
 // Automation owns a handle so cancellation can abort its worker.
 pub(crate) use transfer::SftpHandle;

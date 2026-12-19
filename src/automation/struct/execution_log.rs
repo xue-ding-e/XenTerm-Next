@@ -53,6 +53,12 @@ impl ExecutionGuard {
                 | "read_remote_text_file"
                 | "upload_file"
                 | "download_file"
+                | "delete_remote_path"
+                | "rename_remote_path"
+                | "chmod_remote_path"
+                | "mkdir_remote_path"
+                | "touch_remote_file"
+                | "write_remote_text_file"
         ) {
             return None;
         }
@@ -89,6 +95,11 @@ impl ExecutionGuard {
                 "{} → {}",
                 text_argument(arguments, "remote_path"),
                 text_argument(arguments, "local_directory")
+            ),
+            "rename_remote_path" => format!(
+                "{} → {}",
+                text_argument(arguments, "from"),
+                text_argument(arguments, "to")
             ),
             _ => arguments
                 .get("path")

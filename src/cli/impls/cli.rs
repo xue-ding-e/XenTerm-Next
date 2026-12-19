@@ -212,6 +212,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 }),
             ))?
         }
+        CliCommand::Sftp => runtime.block_on(run_sftp_cli(args))?,
         CliCommand::Permissions => {
             let mode = permissions_mode(&args[3..])?;
             let mut store = crate::config::ConfigStore::load()?;
@@ -280,6 +281,70 @@ async fn run_tunnel(args: &[String]) -> Result<()> {
     let released = owner.release(handle).await?;
     println!("{}", serde_json::to_string(&released)?);
     result
+}
+
+async fn run_sftp_cli(args: &[String]) -> Result<Value> {
+    let id = args.get(3).ok_or_else(|| {
+        anyhow!("usage: xenterm cli sftp <session-id> <delete|rename|chmod|mkdir|touch|write> ... [--json]")
+    })?;
+    let operation = args.get(4).map(String::as_str).ok_or_else(|| {
+        anyhow!("missing SFTP operation")
+    })?;
+    match operation {
+        "delete" | "mkdir" | "touch" => {
+            let path = args.get(5).ok_or_else(|| anyhow!("missing remote path"))?;
+            let name = match operation {
+                "delete" => "delete_remote_path",
+                "mkdir" => "mkdir_remote_path",
+                "touch" => "touch_remote_file",
+                _ => unreachable!(),
+            };
+            call_cli(name, &json!({"session_id": id, "path": path})).await
+        }
+        "rename" => {
+            let from = args.get(5).ok_or_else(|| anyhow!("missing source path"))?;
+            let to = args.get(6).ok_or_else(|| anyhow!("missing destination path"))?;
+            call_cli(
+                "rename_remote_path",
+                &json!({"session_id": id, "from": from, "to": to}),
+            )
+            .await
+        }
+        "chmod" => {
+            let path = args.get(5).ok_or_else(|| anyhow!("missing remote path"))?;
+            let mode = args.get(6).ok_or_else(|| anyhow!("missing mode"))?;
+            let mode = parse_cli_mode(mode)?;
+            call_cli(
+                "chmod_remote_path",
+                &json!({"session_id": id, "path": path, "mode": mode}),
+            )
+            .await
+        }
+        "write" => {
+            let path = args.get(5).ok_or_else(|| anyhow!("missing remote path"))?;
+            let content = args[6..]
+                .iter()
+                .filter(|arg| arg.as_str() != "--json")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            call_cli(
+                "write_remote_text_file",
+                &json!({"session_id": id, "path": path, "content": content}),
+            )
+            .await
+        }
+        _ => Err(anyhow!(
+            "unknown SFTP operation: {operation}; expected delete, rename, chmod, mkdir, touch or write"
+        )),
+    }
+}
+
+fn parse_cli_mode(value: &str) -> Result<u32> {
+    let digits = value.strip_prefix("0o").unwrap_or(value);
+    let mode = u32::from_str_radix(digits, 8).context("chmod mode must be octal, for example 755")?;
+    anyhow::ensure!(mode <= 0o7777, "chmod mode must be between 0000 and 7777");
+    Ok(mode)
 }
 
 fn permissions_mode(args: &[String]) -> Result<Option<crate::config::McpAccessMode>> {
@@ -398,7 +463,7 @@ fn print_human(command: CliCommand, value: &Value) {
                 }
             }
         }
-        CliCommand::Permissions | CliCommand::Session | CliCommand::Tunnel => println!(
+        CliCommand::Permissions | CliCommand::Session | CliCommand::Tunnel | CliCommand::Sftp => println!(
             "{}",
             serde_json::to_string_pretty(value).unwrap_or_default()
         ),
@@ -460,7 +525,13 @@ fn print_help() {
            xenterm cli files <session-id> [path] [--json]\n\
            xenterm cli read <session-id> <remote-path> [--json]\n\
            xenterm cli upload <session-id> <local-path> <remote-directory> [--json]\n\
-           xenterm cli download <session-id> <remote-path> <local-directory> [--json]"
+           xenterm cli download <session-id> <remote-path> <local-directory> [--json]\n\
+           xenterm cli sftp <session-id> delete <remote-path> [--json]\n\
+           xenterm cli sftp <session-id> rename <from> <to> [--json]\n\
+           xenterm cli sftp <session-id> chmod <remote-path> <octal-mode> [--json]\n\
+           xenterm cli sftp <session-id> mkdir <remote-path> [--json]\n\
+           xenterm cli sftp <session-id> touch <remote-path> [--json]\n\
+           xenterm cli sftp <session-id> write <remote-path> <content> [--json]"
     );
 }
 

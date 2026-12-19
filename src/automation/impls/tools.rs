@@ -11,6 +11,7 @@ const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 const MAX_TIMEOUT_SECONDS: u64 = 300;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SFTP_TEXT_BYTES: usize = 512 * 1024;
 
 pub(crate) async fn call(name: &str, arguments: &Value, frontend: Frontend) -> Result<Value> {
     let mut record = crate::automation::execution_log::ExecutionGuard::begin(name, arguments, frontend);
@@ -36,6 +37,12 @@ async fn call_inner(name: &str, arguments: &Value, frontend: Frontend) -> Result
         "read_remote_text_file" => read_remote_text_file(arguments, frontend).await,
         "upload_file" => upload_file(arguments, frontend).await,
         "download_file" => download_file(arguments, frontend).await,
+        "delete_remote_path" => sftp_mutation(name, arguments, frontend).await,
+        "rename_remote_path" => sftp_mutation(name, arguments, frontend).await,
+        "chmod_remote_path" => sftp_mutation(name, arguments, frontend).await,
+        "mkdir_remote_path" => sftp_mutation(name, arguments, frontend).await,
+        "touch_remote_file" => sftp_mutation(name, arguments, frontend).await,
+        "write_remote_text_file" => sftp_mutation(name, arguments, frontend).await,
         "export_sessions" => export_sessions(arguments, frontend),
         _ => Err(anyhow!("unknown tool: {name}")),
     }
@@ -261,6 +268,81 @@ async fn read_remote_text_file(arguments: &Value, frontend: Frontend) -> Result<
         return Err(anyhow!("path must not be empty"));
     }
     super::sftp::read_text(session, jump, path.to_string(), timeout).await
+}
+
+async fn sftp_mutation(name: &str, arguments: &Value, frontend: Frontend) -> Result<Value> {
+    let allowed = match name {
+        "delete_remote_path" | "mkdir_remote_path" | "touch_remote_file" => {
+            &["session_id", "path", "timeout_seconds"][..]
+        }
+        "rename_remote_path" => &["session_id", "from", "to", "timeout_seconds"][..],
+        "chmod_remote_path" => &["session_id", "path", "mode", "timeout_seconds"][..],
+        "write_remote_text_file" => {
+            &["session_id", "path", "content", "timeout_seconds"][..]
+        }
+        _ => return Err(anyhow!("unknown SFTP mutation: {name}")),
+    };
+    if arguments
+        .as_object()
+        .ok_or_else(|| anyhow!("SFTP mutation arguments must be an object"))?
+        .keys()
+        .any(|key| !allowed.contains(&key.as_str()))
+    {
+        return Err(anyhow!("unknown argument for {name}"));
+    }
+    let store = load_store(frontend)?;
+    enforce_transfer_permissions(&store, frontend)?;
+    let (session, jump, timeout) = sftp_context(arguments, frontend)?;
+    let operation = match name {
+        "delete_remote_path" => {
+            let path = required_nonempty_string(arguments, "path")?;
+            crate::sftp::SftpAutomationOperation::Delete(path.to_string())
+        }
+        "rename_remote_path" => crate::sftp::SftpAutomationOperation::Rename {
+            from: required_nonempty_string(arguments, "from")?.to_string(),
+            to: required_nonempty_string(arguments, "to")?.to_string(),
+        },
+        "chmod_remote_path" => {
+            let path = required_nonempty_string(arguments, "path")?;
+            let mode = arguments
+                .get("mode")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| anyhow!("missing or invalid integer argument: mode"))?;
+            if mode > 0o7777 {
+                return Err(anyhow!("mode must be between 0 and 4095"));
+            }
+            crate::sftp::SftpAutomationOperation::Chmod {
+                path: path.to_string(),
+                mode: mode as u32,
+            }
+        }
+        "mkdir_remote_path" => crate::sftp::SftpAutomationOperation::MkDir(
+            required_nonempty_string(arguments, "path")?.to_string(),
+        ),
+        "touch_remote_file" => crate::sftp::SftpAutomationOperation::TouchFile(
+            required_nonempty_string(arguments, "path")?.to_string(),
+        ),
+        "write_remote_text_file" => {
+            let content = required_string(arguments, "content")?;
+            if content.len() > MAX_SFTP_TEXT_BYTES {
+                return Err(anyhow!("content exceeds the 512 KiB automation limit"));
+            }
+            crate::sftp::SftpAutomationOperation::WriteText {
+                remote: required_nonempty_string(arguments, "path")?.to_string(),
+                content: content.to_string(),
+            }
+        }
+        _ => unreachable!(),
+    };
+    super::sftp::mutate(session, jump, operation, timeout).await
+}
+
+fn required_nonempty_string<'a>(arguments: &'a Value, key: &str) -> Result<&'a str> {
+    let value = required_string(arguments, key)?;
+    if value.trim().is_empty() {
+        return Err(anyhow!("{key} must not be empty"));
+    }
+    Ok(value)
 }
 
 fn sftp_context(

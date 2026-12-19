@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::config::Session;
 use crate::session::protocol::SessionEvent;
-use crate::sftp::SftpCommand;
+use crate::sftp::{SftpAutomationOperation, SftpCommand};
 
 // Every automation call owns its SFTP task. A timeout or cancellation must
 // abort it even when sending Close would wait behind a stalled transfer.
@@ -239,6 +239,76 @@ pub(super) async fn transfer(
     })
     .await
     .map_err(|_| anyhow!("SFTP transfer timed out"))?;
+    let _ = handle.commands.send(SftpCommand::Close);
+    result
+}
+
+/// Run a mutating SFTP operation and wait for a worker-owned completion
+/// receipt. This keeps CLI and MCP from treating an enqueued UI command as a
+/// successful remote write.
+pub(super) async fn mutate(
+    session: Session,
+    jump: Vec<Session>,
+    operation: SftpAutomationOperation,
+    timeout: Duration,
+) -> Result<Value> {
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let handle = AutomationSftp(crate::sftp::spawn_sftp(
+        &tokio::runtime::Handle::current(),
+        session,
+        jump,
+        events,
+    ));
+    let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
+    handle
+        .commands
+        .send(SftpCommand::Automation {
+            operation,
+            completion: completion_tx,
+        })
+        .map_err(|_| anyhow!("SFTP worker stopped before starting the operation"))?;
+
+    let result = tokio::time::timeout(timeout, async {
+        tokio::pin!(completion_rx);
+        let mut last_status = String::new();
+        loop {
+            tokio::select! {
+                receipt = &mut completion_rx => {
+                    return match receipt {
+                        Ok(Ok(message)) => Ok(json!({ "result": message })),
+                        Ok(Err(error)) => Err(anyhow!(error)),
+                        Err(_) => Err(anyhow!("SFTP worker stopped before completing the operation")),
+                    };
+                }
+                event = event_rx.recv() => {
+                    match event {
+                        Some(SessionEvent::SftpError(error)) => return Err(anyhow!(error)),
+                        Some(SessionEvent::SftpStatus(status)) => last_status = status,
+                        Some(SessionEvent::HostKeyPrompt { responder, .. }) => {
+                            responder.respond(false);
+                            return Err(anyhow!("remote host key is not trusted by XenTerm"));
+                        }
+                        Some(SessionEvent::CredentialPrompt { responder, .. }) => {
+                            responder.respond(None);
+                            return Err(anyhow!("saved session credentials are incomplete"));
+                        }
+                        Some(SessionEvent::MfaPrompt { responder, .. }) => {
+                            responder.respond(None);
+                            return Err(anyhow!("interactive MFA is not supported by MCP file tools"));
+                        }
+                        Some(_) => {}
+                        None => return Err(anyhow!(if last_status.is_empty() {
+                            "SFTP worker stopped before completing the operation".to_string()
+                        } else {
+                            last_status
+                        })),
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow!("SFTP operation timed out"))?;
     let _ = handle.commands.send(SftpCommand::Close);
     result
 }

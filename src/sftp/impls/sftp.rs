@@ -32,7 +32,7 @@ use crate::i18n::t;
 use crate::session::protocol::{RemoteEntry, RemoteTreeNode, SessionEvent};
 use crate::ssh::{format_mtime, format_size};
 
-use super::transfer::{DownloadConflict, SftpCommand, SftpHandle};
+use super::transfer::{DownloadConflict, SftpAutomationOperation, SftpCommand, SftpHandle};
 
 #[path = "drop_upload.rs"]
 mod drop_upload;
@@ -1373,6 +1373,17 @@ async fn run_sftp(
                     error,
                 });
             }
+            SftpCommand::Automation {
+                operation,
+                completion,
+            } => {
+                let result = run_automation_sftp_operation(&sftp, operation).await;
+                let receipt = result
+                    .as_ref()
+                    .map(|message| message.clone())
+                    .map_err(|error| format!("{error:#}"));
+                let _ = completion.send(receipt);
+            }
             SftpCommand::WriteTextWithReply { remote, content, completion } => {
                 // This receipt belongs only to the editor that issued this
                 // command, not whichever tab/file is active when it finishes.
@@ -1410,6 +1421,73 @@ async fn run_sftp(
         .disconnect(Disconnect::ByApplication, "bye", "")
         .await;
     Ok(())
+}
+
+/// Execute one SFTP mutation for the shared non-interactive automation layer.
+///
+/// The UI command variants above remain responsible for status messages and
+/// tree refreshes. Automation needs a definitive completion receipt instead of
+/// parsing a localized status string, so these operations return only after the
+/// remote request has succeeded or failed.
+async fn run_automation_sftp_operation(
+    sftp: &SftpSession,
+    operation: SftpAutomationOperation,
+) -> Result<String> {
+    match operation {
+        SftpAutomationOperation::Delete(path) => {
+            let is_dir = sftp
+                .metadata(&path)
+                .await
+                .ok()
+                .map(|m| (m.permissions.unwrap_or(0) & 0o170_000) == 0o040_000)
+                .unwrap_or(false);
+            if is_dir {
+                remove_dir_recursive(sftp, &path).await?;
+            } else {
+                sftp.remove_file(&path)
+                    .await
+                    .with_context(|| format!("delete remote file {path}"))?;
+            }
+            Ok(format!("deleted {path}"))
+        }
+        SftpAutomationOperation::Rename { from, to } => {
+            sftp.rename(&from, &to)
+                .await
+                .with_context(|| format!("rename remote path {from} to {to}"))?;
+            Ok(format!("renamed {from} to {to}"))
+        }
+        SftpAutomationOperation::Chmod { path, mode } => {
+            sftp.set_metadata(
+                &path,
+                FileAttributes {
+                    permissions: Some(mode),
+                    ..Default::default()
+                },
+            )
+            .await
+            .with_context(|| format!("chmod remote path {path}"))?;
+            Ok(format!("changed permissions for {path} to {mode:o}"))
+        }
+        SftpAutomationOperation::MkDir(path) => {
+            sftp.create_dir(&path)
+                .await
+                .with_context(|| format!("create remote directory {path}"))?;
+            Ok(format!("created directory {path}"))
+        }
+        SftpAutomationOperation::TouchFile(path) => {
+            if sftp.metadata(&path).await.is_ok() {
+                return Err(anyhow!("remote path already exists: {path}"));
+            }
+            sftp.create(&path)
+                .await
+                .with_context(|| format!("create remote file {path}"))?;
+            Ok(format!("created file {path}"))
+        }
+        SftpAutomationOperation::WriteText { remote, content } => {
+            write_text_file(sftp, &remote, &content).await?;
+            Ok(format!("wrote remote file {remote}"))
+        }
+    }
 }
 
 const MAX_BUILTIN_EDITOR_BYTES: usize = 512 * 1024;

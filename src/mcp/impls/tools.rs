@@ -158,6 +158,62 @@ pub(super) fn definitions() -> Value {
                 "required": ["session_id", "remote_path", "local_directory"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "delete_remote_path",
+            "description": "Delete one remote file or directory through XenTerm SFTP. Directories are removed recursively. Requires the MCP file-transfer permission and waits for the remote operation to finish.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": {"type": "string"}, "path": {"type": "string", "minLength": 1},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}
+            }, "required": ["session_id", "path"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "rename_remote_path",
+            "description": "Rename or move one remote file or directory through XenTerm SFTP. Requires the MCP file-transfer permission and waits for the remote operation to finish.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": {"type": "string"}, "from": {"type": "string", "minLength": 1}, "to": {"type": "string", "minLength": 1},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}
+            }, "required": ["session_id", "from", "to"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "chmod_remote_path",
+            "description": "Change POSIX permission bits on one remote path through XenTerm SFTP. Mode is an integer such as 493 for 0755. Requires the MCP file-transfer permission.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": {"type": "string"}, "path": {"type": "string", "minLength": 1},
+                "mode": {"type": "integer", "minimum": 0, "maximum": 4095},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}
+            }, "required": ["session_id", "path", "mode"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "mkdir_remote_path",
+            "description": "Create one remote directory through XenTerm SFTP. Existing paths are not overwritten. Requires the MCP file-transfer permission.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": {"type": "string"}, "path": {"type": "string", "minLength": 1},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}
+            }, "required": ["session_id", "path"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "touch_remote_file",
+            "description": "Create one empty remote file through XenTerm SFTP. Existing paths are rejected. Requires the MCP file-transfer permission.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": {"type": "string"}, "path": {"type": "string", "minLength": 1},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}
+            }, "required": ["session_id", "path"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "write_remote_text_file",
+            "description": "Overwrite one remote UTF-8 text file through XenTerm SFTP, limited to 512 KiB. Requires the MCP file-transfer permission and waits for the remote write to close successfully.",
+            "inputSchema": {"type": "object", "properties": {
+                "session_id": {"type": "string"}, "path": {"type": "string", "minLength": 1},
+                "content": {"type": "string", "maxLength": 524288},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "default": 30}
+            }, "required": ["session_id", "path", "content"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         }
     ])
 }

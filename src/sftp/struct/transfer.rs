@@ -84,8 +84,26 @@ pub enum SftpCommand {
         content: String,
         completion: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
+    /// A non-interactive mutation requested by the shared CLI/MCP automation
+    /// layer. The completion channel is acknowledged only after the remote
+    /// SFTP operation has returned, so a successful response never means that
+    /// the request was merely queued.
+    Automation {
+        operation: SftpAutomationOperation,
+        completion: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
     /// Gracefully shut down the SFTP worker.
     Close,
+}
+
+#[derive(Debug)]
+pub enum SftpAutomationOperation {
+    Delete(String),
+    Rename { from: String, to: String },
+    Chmod { path: String, mode: u32 },
+    MkDir(String),
+    TouchFile(String),
+    WriteText { remote: String, content: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

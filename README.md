@@ -454,6 +454,14 @@ xenterm cli read <session-id> /var/log/example.log
 xenterm cli upload <session-id> ./local.txt /tmp
 xenterm cli download <session-id> /tmp/result.txt ./downloads
 
+# Perform the same SFTP mutations available from the GUI
+xenterm cli sftp <session-id> mkdir /tmp/xenterm-example
+xenterm cli sftp <session-id> touch /tmp/xenterm-example/status.txt
+xenterm cli sftp <session-id> write /tmp/xenterm-example/status.txt ready
+xenterm cli sftp <session-id> chmod /tmp/xenterm-example/status.txt 644
+xenterm cli sftp <session-id> rename /tmp/xenterm-example/status.txt /tmp/xenterm-example/done.txt
+xenterm cli sftp <session-id> delete /tmp/xenterm-example/done.txt
+
 # Keep one saved dynamic SOCKS5 tunnel alive in the foreground
 xenterm cli tunnel <session-id> [--forward-index <n>] --json
 
@@ -507,8 +515,10 @@ On Windows, `command` can be `C:\\path\\to\\xenterm.exe`. Restart or refresh the
 you should see an `xenterm` server exposing the tools registered in
 [`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs): `get_access_policy`, `export_sessions`,
 `import_sessions`, `list_sessions`, `get_session`, `run_command`, `list_remote_files`,
-`read_remote_text_file`, `upload_file`, `download_file`, `start_dynamic_tunnel`,
-`ensure_dynamic_tunnel`, `dynamic_tunnel_status`, and `release_dynamic_tunnel`. MCP configuration files live in
+`read_remote_text_file`, `upload_file`, `download_file`, `delete_remote_path`,
+`rename_remote_path`, `chmod_remote_path`, `mkdir_remote_path`, `touch_remote_file`,
+`write_remote_text_file`, `start_dynamic_tunnel`, `ensure_dynamic_tunnel`,
+`dynamic_tunnel_status`, and `release_dynamic_tunnel`. MCP configuration files live in
 different places per client, so check that client's documentation.
 
 `get_access_policy` is read-only. `import_sessions` previews by default; applying an import
