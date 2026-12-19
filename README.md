@@ -454,6 +454,9 @@ xenterm cli read <session-id> /var/log/example.log
 xenterm cli upload <session-id> ./local.txt /tmp
 xenterm cli download <session-id> /tmp/result.txt ./downloads
 
+# Keep one saved dynamic SOCKS5 tunnel alive in the foreground
+xenterm cli tunnel <session-id> [--forward-index <n>] --json
+
 # Inspect the effective access policy without changing it
 xenterm cli permissions --json
 
@@ -504,7 +507,8 @@ On Windows, `command` can be `C:\\path\\to\\xenterm.exe`. Restart or refresh the
 you should see an `xenterm` server exposing the tools registered in
 [`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs): `get_access_policy`, `export_sessions`,
 `import_sessions`, `list_sessions`, `get_session`, `run_command`, `list_remote_files`,
-`read_remote_text_file`, `upload_file`, and `download_file`. MCP configuration files live in
+`read_remote_text_file`, `upload_file`, `download_file`, `start_dynamic_tunnel`,
+`ensure_dynamic_tunnel`, `dynamic_tunnel_status`, and `release_dynamic_tunnel`. MCP configuration files live in
 different places per client, so check that client's documentation.
 
 `get_access_policy` is read-only. `import_sessions` previews by default; applying an import
@@ -625,7 +629,7 @@ xenterm/
 
 For XenTerm Next, install Git for Windows, Rust with the MSVC target, and Visual Studio C++ Build Tools, then run `Update-Local.cmd` from a checkout directly below your workspace directory. It pulls `xue-ding-e/XenTerm-Next` `main` into a separate `source-next` checkout, builds the desktop with `--release --locked`, and installs desktop shortcuts. Existing development changes are left in their checkout. An unchanged, verified commit reuses its build.
 
-The executable stays at `<workspace>\runtime\current\xenterm.exe` and uses the existing `<workspace>\data` profile. One `previous` package is retained. If current GUI/MCP processes are running, the update waits in `pending`; close those processes and open the desktop shortcut to apply it. Preview with `powershell -NoProfile -File scripts\update-local.ps1 -WorkspaceRoot <workspace> -DryRun`.
+The executable stays at `<workspace>\runtime\current\xenterm.exe` and uses the existing `<workspace>\data` profile. A successful update leaves one active runtime package. If current GUI/MCP processes are running, the update waits in `pending`; close those processes and open the desktop shortcut to apply it. Any embedded `runtime/*/config` profile is moved into a timestamped `maintenance/runtime-profile-backup-*` directory before an obsolete package is removed. Preview with `powershell -NoProfile -File scripts\update-local.ps1 -WorkspaceRoot <workspace> -DryRun`.
 
 `scripts\clean-local.ps1 -WorkspaceRoot <workspace>` previews obsolete local artifacts; add `-Apply` to remove them. It retains the reusable release cache, profile directories, directory links and registered WSL disks. Runtime handoff and cleanup tests are `tests\local_runtime_test.ps1 -Exe <portable-exe>` and `tests\local_cleanup_test.ps1`.
 

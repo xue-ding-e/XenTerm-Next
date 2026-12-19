@@ -32,6 +32,7 @@ try {
     }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pending 'BUILD.json') -Encoding UTF8
     Assert-True (Publish-LocalPending $root) 'Initial package was not published.'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $root 'runtime\previous'))) 'Initial handoff left an obsolete runtime package.'
     $current = Join-Path $root 'runtime\current'
     Copy-Item -LiteralPath $current -Destination $pending -Recurse
     $info = New-Object Diagnostics.ProcessStartInfo
@@ -61,7 +62,7 @@ try {
     $process.StandardInput.Close()
     Assert-True ($process.WaitForExit(15000)) 'Fixture MCP did not exit on EOF.'
     Assert-True (Publish-LocalPending $root) 'Deferred update was not applied.'
-    Assert-True (Test-Path -LiteralPath (Join-Path $root 'runtime\previous\xenterm.exe')) 'Rollback package was not kept.'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $root 'runtime\previous'))) 'Deferred handoff left an obsolete runtime package.'
     $blocked = $false
     try { Assert-LocalChildPath $root (Join-Path $root '..\outside') | Out-Null } catch { $blocked = $true }
     Assert-True $blocked 'Workspace boundary was not enforced.'
@@ -70,6 +71,7 @@ try {
     $blocked = $false
     try { Publish-LocalPending $root | Out-Null } catch { $blocked = $true }
     Assert-True $blocked 'A corrupt package was accepted.'
+    [IO.Directory]::CreateDirectory((Join-Path $root 'runtime\previous')) | Out-Null
     Set-Content -LiteralPath (Join-Path $root 'runtime\previous\secret.key') -Value 'synthetic'
     $blocked = $false
     try { Remove-LocalPackage $root (Join-Path $root 'runtime\previous') } catch { $blocked = $true }

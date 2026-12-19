@@ -383,6 +383,9 @@ xenterm cli read <session-id> /var/log/example.log
 xenterm cli upload <session-id> ./local.txt /tmp
 xenterm cli download <session-id> /tmp/result.txt ./downloads
 
+# 在前台保持一条已保存的动态 SOCKS5 代理，按 Enter、EOF 或 Ctrl-C 释放
+xenterm cli tunnel <session-id> [--forward-index <n>] --json
+
 # 只读查看当前有效访问策略
 xenterm cli permissions --json
 
@@ -429,6 +432,9 @@ Windows 下 `command` 可以填 `C:\\path\\to\\xenterm.exe`。重启或刷新客
 `xenterm` 的服务，工具以 [`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs) 的注册定义为准：
 `get_access_policy`、`export_sessions`、`import_sessions`、`list_sessions`、`get_session`、`run_command`、
 `list_remote_files`、`read_remote_text_file`、`upload_file`、`download_file`。
+动态 SOCKS5 代理还提供 `start_dynamic_tunnel`、`ensure_dynamic_tunnel`、
+`dynamic_tunnel_status` 和 `release_dynamic_tunnel`。CLI 与 MCP 都走共享的
+`automation::call` 调度器，隧道由当前 CLI 进程或 MCP 会话单独持有，不能接管其他进程的监听器。
 不同 AI 客户端的 MCP 配置文件位置不同，请以对应客户端的文档为准。
 
 `get_access_policy` 只读查询策略。`import_sessions` 默认预览；应用导入要求启动 MCP 时显式传入
@@ -538,7 +544,7 @@ xenterm/
 
 XenTerm Next 需要先安装 Git for Windows、Rust MSVC 工具链及 Visual Studio C++ Build Tools，再从工作目录下的源码仓库双击 `Update-Local.cmd`。脚本在独立的 `source-next` 目录拉取 `xue-ding-e/XenTerm-Next` 的 `main`，以 `--release --locked` 编译桌面版并安装桌面快捷方式，开发目录中的修改保留原样。相同提交的已校验产物会直接复用。
 
-程序固定为 `<工作目录>\runtime\current\xenterm.exe`，使用已有的 `<工作目录>\data` 配置，保留一个 `previous` 回退版本。如果当前 GUI/MCP 进程正在运行，新版暂存到 `pending`；关闭这些进程后，通过桌面快捷方式启动即可切换。可用 `powershell -NoProfile -File scripts\update-local.ps1 -WorkspaceRoot <工作目录> -DryRun` 预览。
+程序固定为 `<工作目录>\runtime\current\xenterm.exe`，使用已有的 `<工作目录>\data` 配置。成功更新后只保留一个活动运行时。如果当前 GUI/MCP 进程正在运行，新版暂存到 `pending`；关闭这些进程后，通过桌面快捷方式启动即可切换。旧包中若残留 `runtime/*/config` 配置，会在删除程序包前移动到带时间戳的 `maintenance/runtime-profile-backup-*` 目录。可用 `powershell -NoProfile -File scripts\update-local.ps1 -WorkspaceRoot <工作目录> -DryRun` 预览。
 
 `scripts\clean-local.ps1 -WorkspaceRoot <工作目录>` 默认预览旧构建清理，加 `-Apply` 才删除；保留可复用的 Release 缓存、配置目录、目录链接及已注册的 WSL 磁盘。运行时切换与清理测试分别为 `tests\local_runtime_test.ps1 -Exe <便携版程序>` 和 `tests\local_cleanup_test.ps1`。
 

@@ -114,6 +114,26 @@ function Remove-LocalPackage {
     Remove-Item -LiteralPath $full -Recurse -Force
 }
 
+function Preserve-LocalEmbeddedProfile {
+    param([string]$Root, [string]$Package)
+    $full = Assert-LocalChildPath $Root $Package
+    if (-not (Test-Path -LiteralPath $full)) { return }
+    $config = Join-Path $full 'config'
+    if (-not (Test-Path -LiteralPath $config)) { return }
+    $items = @(Get-LocalTreeWithoutFollowingLinks $config)
+    foreach ($item in $items) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing a linked embedded profile: $($item.FullName)"
+        }
+    }
+    $maintenance = Assert-LocalChildPath $Root (Join-Path $Root 'maintenance')
+    [IO.Directory]::CreateDirectory($maintenance) | Out-Null
+    $backup = Assert-LocalChildPath $Root (Join-Path $maintenance ("runtime-profile-backup-" + [DateTimeOffset]::Now.ToString('yyyyMMdd-HHmmssfff')))
+    if (Test-Path -LiteralPath $backup) { throw "Profile backup target already exists: $backup" }
+    Move-Item -LiteralPath $config -Destination $backup
+    Write-Host "Preserved embedded profile at $backup"
+}
+
 function Publish-LocalPending {
     param([string]$Root)
     $runtime = Join-Path $Root 'runtime'
@@ -129,7 +149,8 @@ function Publish-LocalPending {
         Write-Host 'Build is ready in runtime\pending. Close XenTerm and its MCP clients, then launch again to apply it.'
         return $false
     }
-    # Keep exactly one rollback package. Never replace a running executable.
+    # Keep exactly one active package. Never replace a running executable.
+    Preserve-LocalEmbeddedProfile $Root $previous
     Remove-LocalPackage $Root $previous
     $movedCurrent = $false
     try {
@@ -144,6 +165,8 @@ function Publish-LocalPending {
         }
         throw
     }
+    Preserve-LocalEmbeddedProfile $Root $previous
+    Remove-LocalPackage $Root $previous
     Write-Host "Active runtime: $exe"
     return $true
 }
