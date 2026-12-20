@@ -214,9 +214,9 @@ behaviour still require platform testing.
 - **CLI** — one-shot SSH commands, file listing / reading / transfer, and session
   inspection, with human-readable output or `--json`.
 - **MCP server** — exposes the same saved sessions to an MCP-capable AI client over local
-  stdio: session lookup, remote commands, directory listing, bounded text reads, uploads
-  and downloads. Each capability is behind its own permission switch, and credentials are
-  never returned to the client.
+  stdio: session lookup, remote commands, directory listing, bounded text reads, uploads,
+  downloads and owned dynamic tunnels. Each capability is behind its own permission switch,
+  and credentials are never returned to the client. CLI remains a complete local entry point.
 
 ## Screenshots
 
@@ -468,6 +468,9 @@ xenterm cli tunnel <session-id> [--forward-index <n>] --json
 # Inspect the effective access policy without changing it
 xenterm cli permissions --json
 
+# Show the shared CLI/MCP capability groups
+xenterm cli tools --json
+
 # Explicit private export: choose a new file outside the profile directory
 xenterm cli export ./private-sessions.json --include-credentials
 
@@ -513,13 +516,31 @@ Then register the stdio server in your MCP client:
 
 On Windows, `command` can be `C:\\path\\to\\xenterm.exe`. Restart or refresh the client and
 you should see an `xenterm` server exposing the tools registered in
-[`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs): `get_access_policy`, `export_sessions`,
+[`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs): `get_access_policy`, `list_tool_groups`,
+`load_tool_group`, `export_sessions`,
 `import_sessions`, `list_sessions`, `get_session`, `run_command`, `list_remote_files`,
 `read_remote_text_file`, `upload_file`, `download_file`, `delete_remote_path`,
 `rename_remote_path`, `chmod_remote_path`, `mkdir_remote_path`, `touch_remote_file`,
 `write_remote_text_file`, `start_dynamic_tunnel`, `ensure_dynamic_tunnel`,
 `dynamic_tunnel_status`, and `release_dynamic_tunnel`. MCP configuration files live in
 different places per client, so check that client's documentation.
+
+The default `mcp serve` mode is compatibility mode. It exposes the complete typed tool set
+and keeps the current clients working. MCP `tools/list` uses the standard stable cursor
+pagination contract when the catalog grows beyond one page. For a client that explicitly
+supports progressive loading, add `--tool-mode progressive` to the server arguments. It
+starts with the access policy, session catalog and two catalog tools. Call `list_tool_groups`,
+then `load_tool_group` for `commands`, `files`, `tunnels` or `configuration`. XenTerm then
+updates `tools/list` and emits `notifications/tools/list_changed`. This groups discovery
+without combining commands, destructive file operations or tunnel ownership into one
+ambiguous tool.
+
+The protocol is date-versioned. XenTerm currently negotiates through `2025-11-25`. “MCP 2.0”
+is commonly used to describe newer MCP work, including the `2026-07-28` specification and
+the rmcp 3.x SDK line. XenTerm has adopted the compatible catalog, pagination and progressive
+loading pieces while keeping the existing rmcp 2.2 HTTP transport under review. A full rmcp
+3.x transport migration is intentionally a separate change because it changes HTTP lifecycle,
+authorization and stateless-session behavior.
 
 `get_access_policy` is read-only. `import_sessions` previews by default; applying an import
 requires starting MCP with `--allow-config-import`, and file-transfer permission is required

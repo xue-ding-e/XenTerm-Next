@@ -185,8 +185,8 @@ Linux 原生界面的验证不能代替 Windows、macOS 原生交互验证；请
 - **CLI** —— 一次性 SSH 命令、文件列举 / 读取 / 传输、会话信息查询，
   输出可读文本或 `--json`。
 - **MCP 服务** —— 通过本机 stdio 把已保存的会话暴露给支持 MCP 的 AI 客户端：
-  会话查询、远端命令、目录浏览、有界文本读取、上传与下载。每项能力都有独立权限开关，
-  凭据永远不会返回给客户端。
+  会话查询、远端命令、目录浏览、有界文本读取、上传、下载和由调用方持有的动态隧道。
+  每项能力都有独立权限开关，凭据永远不会返回给客户端。CLI 仍然是完整的本机入口。
 
 ## 截图
 
@@ -397,6 +397,9 @@ xenterm cli tunnel <session-id> [--forward-index <n>] --json
 # 只读查看当前有效访问策略
 xenterm cli permissions --json
 
+# 查看 CLI 与 MCP 共用的能力分组目录
+xenterm cli tools --json
+
 # 显式私密导出：选择配置目录之外的新文件
 xenterm cli export ./private-sessions.json --include-credentials
 
@@ -438,7 +441,7 @@ Headless CLI / MCP 同样要求显式独立的 `--data-dir`（放在子命令之
 
 Windows 下 `command` 可以填 `C:\\path\\to\\xenterm.exe`。重启或刷新客户端后，应当能看到名为
 `xenterm` 的服务，工具以 [`src/mcp/impls/tools.rs`](src/mcp/impls/tools.rs) 的注册定义为准：
-`get_access_policy`、`export_sessions`、`import_sessions`、`list_sessions`、`get_session`、`run_command`、
+`get_access_policy`、`list_tool_groups`、`load_tool_group`、`export_sessions`、`import_sessions`、`list_sessions`、`get_session`、`run_command`、
 `list_remote_files`、`read_remote_text_file`、`upload_file`、`download_file`。
 SFTP 变更还提供 `delete_remote_path`、`rename_remote_path`、`chmod_remote_path`、
 `mkdir_remote_path`、`touch_remote_file` 和 `write_remote_text_file`。
@@ -446,6 +449,20 @@ SFTP 变更还提供 `delete_remote_path`、`rename_remote_path`、`chmod_remote
 `dynamic_tunnel_status` 和 `release_dynamic_tunnel`。CLI 与 MCP 都走共享的
 `automation::call` 调度器，隧道由当前 CLI 进程或 MCP 会话单独持有，不能接管其他进程的监听器。
 不同 AI 客户端的 MCP 配置文件位置不同，请以对应客户端的文档为准。
+
+默认的 `mcp serve` 是兼容模式，会暴露完整的强类型工具集合，并保留现有客户端的使用方式。
+当工具目录将来超过一页时，`tools/list` 会使用标准的稳定游标分页。明确支持渐进式加载的客户端，
+可以在服务参数中增加 `--tool-mode progressive`。这种模式先提供访问策略、会话目录和两个目录工具，
+先调用 `list_tool_groups`，再按需调用 `load_tool_group` 加载 `commands`、`files`、`tunnels` 或
+`configuration`。XenTerm 会更新后续的 `tools/list`，并发送
+`notifications/tools/list_changed`。这样可以分组发现能力，同时保留命令、破坏性文件操作和隧道
+生命周期各自独立的参数、权限和审计语义。
+
+MCP 使用日期版本，而不是统一的“2.0”版本号。XenTerm 当前协商到 `2025-11-25`。
+大家口中的“MCP 2.0”通常包含更新的 `2026-07-28` 规范和 rmcp 3.x SDK。XenTerm 已经接入
+兼容的工具目录、分页和渐进式加载能力，现有 HTTP transport 仍固定在 rmcp 2.2，并单独评估
+升级到 rmcp 3.x。因为升级会同时改变 HTTP 生命周期、授权和无状态会话行为，所以不会在一次
+工具目录改造中强行混入，避免破坏现有远程部署。
 
 `get_access_policy` 只读查询策略。`import_sessions` 默认预览；应用导入要求启动 MCP 时显式传入
 `--allow-config-import`，预览和应用都需要文件传输权限。`export_sessions` 与 `xenterm cli export` 走同一套共享实现。MCP 导出需要 `saved-credentials` 和文件传输两项权限，并必须显式传 `include_credentials: true`——该标志用于防止误调用把整个配置泄露，而不提供额外安全保障：导出文件中的凭据是**可逆混淆**，请始终当密码文件对待。目标路径必须不存在，且位于源配置目录之外。

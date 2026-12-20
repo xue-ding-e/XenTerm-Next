@@ -224,6 +224,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             policy["data_dir"] = json!(crate::config::data_dir());
             policy
         }
+        CliCommand::Tools => runtime.block_on(call_cli("list_tool_groups", &json!({})))?,
         CliCommand::Help => {
             print_help();
             return Ok(());
@@ -463,7 +464,7 @@ fn print_human(command: CliCommand, value: &Value) {
                 }
             }
         }
-        CliCommand::Permissions | CliCommand::Session | CliCommand::Tunnel | CliCommand::Sftp => println!(
+        CliCommand::Permissions | CliCommand::Tools | CliCommand::Session | CliCommand::Tunnel | CliCommand::Sftp => println!(
             "{}",
             serde_json::to_string_pretty(value).unwrap_or_default()
         ),
@@ -519,6 +520,7 @@ fn print_help() {
            xenterm cli import <export.json> [--dry-run] [--preserve-ids] [--json]\n\
            xenterm cli sync-native <sessions.json> [--dry-run] [--json]\n\
            xenterm cli permissions [restricted|full] [--json]\n\
+           xenterm cli tools [--json]\n\
            xenterm cli sessions [--group <name>] [--json]\n\
            xenterm cli session <session-id> [--json]\n\
            xenterm cli exec <session-id> [--timeout <seconds>] [--json] -- <command>\n\

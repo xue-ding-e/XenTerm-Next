@@ -13,6 +13,8 @@ mod tools;
 pub(crate) fn run(args: &[String]) -> anyhow::Result<()> {
     let mut allow_config_import = false;
     let mut http_config = None;
+    let mut tool_mode = tools::ToolMode::Full;
+    let mut tool_mode_set = false;
     let mut arguments = args.iter().skip(3);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -24,6 +26,17 @@ pub(crate) fn run(args: &[String]) -> anyhow::Result<()> {
                         .ok_or_else(|| anyhow::anyhow!("--http-config requires a path"))?,
                 );
             }
+            "--tool-mode" if !tool_mode_set => {
+                let value = arguments
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--tool-mode requires full or progressive"))?;
+                tool_mode = tools::ToolMode::parse(value).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown MCP tool mode: {value}; expected full, compat or progressive"
+                    )
+                })?;
+                tool_mode_set = true;
+            }
             _ => anyhow::bail!("unknown or duplicate MCP argument: {argument}"),
         }
     }
@@ -34,7 +47,7 @@ pub(crate) fn run(args: &[String]) -> anyhow::Result<()> {
         );
         #[cfg(feature = "remote-mcp")]
         {
-            http::run(path, allow_config_import)
+            http::run(path, allow_config_import, tool_mode)
         }
         #[cfg(not(feature = "remote-mcp"))]
         {
@@ -42,6 +55,6 @@ pub(crate) fn run(args: &[String]) -> anyhow::Result<()> {
             anyhow::bail!("HTTP transport requires the remote-mcp build feature")
         }
     } else {
-        server::run_stdio(allow_config_import)
+        server::run_stdio(allow_config_import, tool_mode)
     }
 }

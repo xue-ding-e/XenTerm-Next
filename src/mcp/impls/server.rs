@@ -16,12 +16,16 @@ const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 /// without bound (audit L-07).
 const MAX_REQUEST_LINE: usize = 4 * 1024 * 1024;
 
-pub(crate) fn run_stdio(allow_config_import: bool) -> Result<()> {
+pub(crate) fn run_stdio(
+    allow_config_import: bool,
+    tool_mode: super::tools::ToolMode,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("create MCP runtime")?;
     let owner = std::sync::Arc::new(crate::tunnel::ForwardOwner::unattended());
+    let mut exposure = super::tools::ToolExposure::new(tool_mode);
     let mut stdout = std::io::stdout().lock();
     loop {
         // `take` bounds the allocation `read_line` makes, so an oversized line
@@ -44,11 +48,15 @@ pub(crate) fn run_stdio(allow_config_import: bool) -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => runtime.block_on(crate::tunnel::with_forward_owner(owner.clone(), None, handle(request, allow_config_import))),
-            Err(error) => Some(error_response(Value::Null, -32700, &error.to_string())),
+        let responses = match serde_json::from_str::<Value>(&line) {
+            Ok(request) => runtime.block_on(crate::tunnel::with_forward_owner(
+                owner.clone(),
+                None,
+                handle(request, allow_config_import, &mut exposure),
+            )),
+            Err(error) => vec![error_response(Value::Null, -32700, &error.to_string())],
         };
-        if let Some(response) = response {
+        for response in responses {
             write_response(&mut stdout, &response)?;
         }
     }
@@ -93,24 +101,33 @@ fn mcp_enabled() -> Result<bool> {
 // Never expose the underlying loader error: it may contain paths or credentials.
 pub(super) use crate::automation::MCP_CONFIG_UNAVAILABLE_MESSAGE as CONFIG_UNAVAILABLE_MESSAGE;
 
-async fn handle(request: Value, allow_config_import: bool) -> Option<Value> {
-    handle_with_import(request, mcp_enabled(), allow_config_import).await
+async fn handle(
+    request: Value,
+    allow_config_import: bool,
+    exposure: &mut super::tools::ToolExposure,
+) -> Vec<Value> {
+    handle_with_import(request, mcp_enabled(), allow_config_import, exposure).await
 }
 
 #[cfg(test)]
 async fn handle_with(request: Value, enabled: bool) -> Option<Value> {
-    handle_with_import(request, Ok(enabled), false).await
+    let mut exposure = super::tools::ToolExposure::new(super::tools::ToolMode::Full);
+    handle_with_import(request, Ok(enabled), false, &mut exposure)
+        .await
+        .into_iter()
+        .next()
 }
 
 async fn handle_with_import(
     request: Value,
     enabled: Result<bool>,
     allow_config_import: bool,
-) -> Option<Value> {
+    exposure: &mut super::tools::ToolExposure,
+) -> Vec<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method").and_then(Value::as_str);
     if id.is_none() {
-        return None;
+        return Vec::new();
     }
     let id = id.unwrap_or(Value::Null);
     // Every method — not only tool calls — requires the server to be enabled;
@@ -118,29 +135,57 @@ async fn handle_with_import(
     match enabled {
         Ok(true) => {}
         Ok(false) => {
-            return Some(error_response(
+            return vec![error_response(
                 id,
                 -32001,
                 "MCP is disabled in Settings > MCP & permissions",
-            ));
+            )];
         }
-        Err(_) => return Some(error_response(id, -32002, CONFIG_UNAVAILABLE_MESSAGE)),
+        Err(_) => return vec![error_response(id, -32002, CONFIG_UNAVAILABLE_MESSAGE)],
     }
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
     match method {
-        Some("initialize") => Some(success_response(id, initialize(&params))),
-        Some("ping") => Some(success_response(id, json!({}))),
-        Some("tools/list") => Some(success_response(
-            id,
-            json!({ "tools": super::tools::definitions() }),
-        )),
-        Some("tools/call") => Some(call_tool(id, &params, allow_config_import).await),
-        Some(_) => Some(error_response(id, -32601, "method not found")),
-        None => Some(error_response(id, -32600, "invalid request")),
+        Some("initialize") => vec![success_response(id, initialize(&params, exposure))],
+        Some("ping") => vec![success_response(id, json!({}))],
+        Some("tools/list") => {
+            let cursor = params.get("cursor").and_then(Value::as_str);
+            match super::tools::paginate_tools(exposure.definitions(), cursor) {
+                Ok(result) => vec![success_response(id, result)],
+                Err(error) => vec![error_response(id, -32602, &error)],
+            }
+        }
+        Some("tools/call") => {
+            let response = call_tool(id, &params, allow_config_import).await;
+            let changed = apply_tool_group_load(&response, &params, exposure);
+            let mut responses = vec![response];
+            if changed {
+                responses.push(json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed"
+                }));
+            }
+            responses
+        }
+        Some(_) => vec![error_response(id, -32601, "method not found")],
+        None => vec![error_response(id, -32600, "invalid request")],
     }
 }
 
-fn initialize(params: &Value) -> Value {
+fn apply_tool_group_load(
+    response: &Value,
+    params: &Value,
+    exposure: &mut super::tools::ToolExposure,
+) -> bool {
+    response["result"]["isError"] == false
+        && params.get("name").and_then(Value::as_str) == Some("load_tool_group")
+        && params
+            .get("arguments")
+            .and_then(|arguments| arguments.get("group"))
+            .and_then(Value::as_str)
+            .is_some_and(|group| exposure.load_group(group).unwrap_or(false))
+}
+
+fn initialize(params: &Value, exposure: &super::tools::ToolExposure) -> Value {
     let requested = params
         .get("protocolVersion")
         .and_then(Value::as_str)
@@ -151,7 +196,7 @@ fn initialize(params: &Value) -> Value {
         .unwrap_or(LATEST_PROTOCOL_VERSION);
     json!({
         "protocolVersion": protocol_version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": { "tools": { "listChanged": exposure.is_progressive() } },
         "serverInfo": {
             "name": "xenterm",
             "title": "XenTerm MCP",
@@ -241,12 +286,16 @@ mod tests {
     #[tokio::test]
     async fn config_load_failure_is_distinct_and_redacted_for_every_method() {
         for method in ["initialize", "ping", "tools/list", "tools/call"] {
+            let mut exposure = super::super::tools::ToolExposure::new(super::super::tools::ToolMode::Full);
             let response = handle_with_import(
                 json!({"jsonrpc": "2.0", "id": "failed", "method": method}),
                 Err(anyhow::anyhow!("private/path credential=synthetic-secret")),
                 false,
+                &mut exposure,
             )
             .await
+            .into_iter()
+            .next()
             .unwrap();
             assert_eq!(response["id"], "failed");
             assert_eq!(response["error"]["code"], -32002);
@@ -259,9 +308,10 @@ mod tests {
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             Err(anyhow::anyhow!("synthetic-secret")),
             false,
+            &mut super::super::tools::ToolExposure::new(super::super::tools::ToolMode::Full),
         )
         .await
-        .is_none());
+        .is_empty());
     }
 
     #[tokio::test]
@@ -295,5 +345,65 @@ mod tests {
             super::super::tools::definitions().as_array().unwrap().len()
         );
         assert!(tools.iter().any(|tool| tool["name"] == "get_access_policy"));
+    }
+
+    #[tokio::test]
+    async fn progressive_loading_changes_the_tool_list_and_marks_notification() {
+        let mut exposure = super::super::tools::ToolExposure::new(super::super::tools::ToolMode::Progressive);
+        let initialized = handle_with_import(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-11-25" }
+            }),
+            Ok(true),
+            false,
+            &mut exposure,
+        )
+        .await;
+        assert_eq!(initialized[0]["result"]["capabilities"]["tools"]["listChanged"], true);
+
+        let before = handle_with_import(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+            Ok(true),
+            false,
+            &mut exposure,
+        )
+        .await;
+        assert!(!before[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "run_command"));
+
+        let loaded_response = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "result": {"isError": false}
+        });
+        let loaded_params = json!({
+            "name": "load_tool_group",
+            "arguments": {"group": "commands"}
+        });
+        assert!(apply_tool_group_load(&loaded_response, &loaded_params, &mut exposure));
+        assert!(!apply_tool_group_load(
+            &json!({"result":{"isError":true}}),
+            &loaded_params,
+            &mut exposure
+        ));
+
+        let after = handle_with_import(
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}),
+            Ok(true),
+            false,
+            &mut exposure,
+        )
+        .await;
+        assert!(after[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "run_command"));
     }
 }

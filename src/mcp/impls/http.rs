@@ -289,6 +289,8 @@ struct HttpTools {
     allow_config_import: bool,
     scope: String,
     calls: Arc<Semaphore>,
+    tool_mode: super::tools::ToolMode,
+    exposure: Arc<Mutex<super::tools::ToolExposure>>,
 }
 
 // Preserve provider-specific descriptor fields that rmcp 2.2's typed Tool
@@ -329,18 +331,25 @@ impl rmcp::Service<RoleServer> for HttpService {
 
 impl ServerHandler for HttpTools {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+        let mut capabilities = ServerCapabilities::builder().enable_tools();
+        if self.tool_mode.is_progressive() {
+            capabilities = capabilities.enable_tool_list_changed();
+        }
+        ServerInfo::new(capabilities.build())
             .with_server_info(Implementation::new("xenterm", crate::version::VERSION))
             .with_instructions("Access the operator-authorized XenTerm profile. Session metadata responses omit credential values; enabled command and file tools have the documented OS-account access. OAuth does not override local tool permissions.")
     }
 
     async fn list_tools(
         &self,
-        _: Option<PaginatedRequestParams>,
+        params: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        let mut definitions = super::tools::definitions();
-        for tool in definitions.as_array_mut().expect("tool array") {
+        let exposure = self.exposure.lock().await.clone();
+        let cursor = params.as_ref().and_then(|params| params.cursor.as_deref());
+        let mut page = super::tools::paginate_tools(exposure.definitions(), cursor)
+            .map_err(|error| ErrorData::invalid_params(error, None))?;
+        for tool in page["tools"].as_array_mut().expect("tool array") {
             let read_only = matches!(
                 tool["name"].as_str(),
                 Some(
@@ -350,15 +359,24 @@ impl ServerHandler for HttpTools {
             if tool.get("annotations").is_none() {
                 tool["annotations"] = json!({"readOnlyHint": read_only, "destructiveHint": !read_only, "idempotentHint": read_only, "openWorldHint": !matches!(tool["name"].as_str(), Some("list_sessions" | "get_session"))});
             }
-            tool["_meta"] =
-                json!({"securitySchemes": [{"type": "oauth2", "scopes": [self.scope]}]});
+            let metadata = tool["_meta"]
+                .as_object_mut()
+                .expect("tool metadata object");
+            metadata.insert(
+                "securitySchemes".to_string(),
+                json!([{"type": "oauth2", "scopes": [self.scope]}]),
+            );
         }
-        let tools = serde_json::from_value(definitions)
+        let next_cursor = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let tools = serde_json::from_value(page["tools"].clone())
             .map_err(|_| ErrorData::internal_error("invalid tool definitions", None))?;
         Ok(ListToolsResult {
             tools,
             meta: None,
-            next_cursor: None,
+            next_cursor,
         })
     }
 
@@ -404,6 +422,22 @@ impl ServerHandler for HttpTools {
         };
         if tokio::time::Instant::now() >= deadline.at {
             return Err(ErrorData::internal_error(EXPIRY_ERROR, None));
+        }
+        let changed = if request.name.as_ref() == "load_tool_group" && result.is_ok() {
+            if let Some(group) = args.get("group").and_then(Value::as_str) {
+                self.exposure
+                    .lock()
+                    .await
+                    .load_group(group)
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            let _ = context.peer.notify_tool_list_changed().await;
         }
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),
@@ -829,7 +863,11 @@ async fn cleanup(state: &Boundary, all: bool) {
     }
 }
 
-pub(super) fn run(path: &str, allow_config_import: bool) -> Result<()> {
+pub(super) fn run(
+    path: &str,
+    allow_config_import: bool,
+    tool_mode: super::tools::ToolMode,
+) -> Result<()> {
     ensure!(
         std::fs::metadata(path)
             .context("read HTTP config metadata")?
@@ -870,8 +908,15 @@ pub(super) fn run(path: &str, allow_config_import: bool) -> Result<()> {
         let state = Arc::new(Boundary { oauth, origins: config.allowed_origins, owners: Mutex::new(HashMap::new()),
             initialize_lock: Mutex::new(()), sessions: sessions.clone(), max_sessions: config.max_sessions, requests: Semaphore::new(32), streams: Arc::new(Semaphore::new(16)) });
         let shutdown = CancellationToken::new();
-        let tools = HttpTools { allow_config_import, scope: state.oauth.config.required_scope.clone(), calls: Arc::new(Semaphore::new(16)) };
-        let service = StreamableHttpService::new(move || Ok(HttpService(tools.clone())), Arc::new(DeadlineSessions(sessions)),
+        let scope = state.oauth.config.required_scope.clone();
+        let calls = Arc::new(Semaphore::new(16));
+        let service = StreamableHttpService::new(move || Ok(HttpService(HttpTools {
+                allow_config_import,
+                scope: scope.clone(),
+                calls: calls.clone(),
+                tool_mode,
+                exposure: Arc::new(Mutex::new(super::tools::ToolExposure::new(tool_mode))),
+            })), Arc::new(DeadlineSessions(sessions)),
             StreamableHttpServerConfig::default().with_allowed_hosts([public_authority, config.bind.to_string()])
                 .with_cancellation_token(shutdown.child_token()));
         let mcp = Router::new().route_service(&endpoint, service)
@@ -1245,7 +1290,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("http.json");
             std::fs::write(&path, data.to_string()).unwrap();
-            let error = run(path.to_str().unwrap(), false).unwrap_err();
+            let error = run(
+                path.to_str().unwrap(),
+                false,
+                super::super::tools::ToolMode::Full,
+            )
+            .unwrap_err();
             assert_eq!(error.to_string(), "max_sessions must be within 1..=1024");
         }
     }

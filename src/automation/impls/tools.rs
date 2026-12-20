@@ -25,6 +25,8 @@ pub(crate) async fn call(name: &str, arguments: &Value, frontend: Frontend) -> R
 async fn call_inner(name: &str, arguments: &Value, frontend: Frontend) -> Result<Value> {
     match name {
         "get_access_policy" => get_access_policy(arguments, frontend),
+        "list_tool_groups" => list_tool_groups(arguments, frontend),
+        "load_tool_group" => load_tool_group(arguments, frontend),
         "list_sessions" => list_sessions(arguments, frontend),
         "get_session" => get_session(arguments, frontend),
         "import_sessions" => import_sessions(arguments, frontend),
@@ -69,6 +71,37 @@ fn get_access_policy(arguments: &Value, frontend: Frontend) -> Result<Value> {
     }
     let store = load_store(frontend)?;
     Ok(access_policy(&store))
+}
+
+fn list_tool_groups(arguments: &Value, frontend: Frontend) -> Result<Value> {
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| anyhow!("list_tool_groups arguments must be an object"))?;
+    if !object.is_empty() {
+        return Err(anyhow!("list_tool_groups is read-only and accepts no arguments"));
+    }
+    // Keep the catalog behind the same profile/MCP gate as every other
+    // automation operation. The catalog itself contains no credentials.
+    let _store = load_store(frontend)?;
+    Ok(crate::automation::groups_value())
+}
+
+fn load_tool_group(arguments: &Value, frontend: Frontend) -> Result<Value> {
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| anyhow!("load_tool_group arguments must be an object"))?;
+    if object.keys().any(|key| key != "group") {
+        return Err(anyhow!("unknown load_tool_group argument"));
+    }
+    let id = required_nonempty_string(arguments, "group")?;
+    let _store = load_store(frontend)?;
+    let group = crate::automation::group_value(id)
+        .ok_or_else(|| anyhow!("unknown tool group: {id}"))?;
+    Ok(json!({
+        "loaded": true,
+        "group": group,
+        "note": "MCP progressive mode exposes this group's tools after a successful load"
+    }))
 }
 
 /// Import is append-only, preview-by-default for protocol callers, and requires

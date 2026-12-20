@@ -13,6 +13,7 @@ pub(crate) enum CliCommand {
     Download,
     Sftp,
     Permissions,
+    Tools,
     Help,
 }
 
@@ -32,6 +33,7 @@ impl CliCommand {
             "download" => Some(Self::Download),
             "sftp" => Some(Self::Sftp),
             "permissions" => Some(Self::Permissions),
+            "tools" => Some(Self::Tools),
             "help" | "--help" | "-h" => Some(Self::Help),
             _ => None,
         }

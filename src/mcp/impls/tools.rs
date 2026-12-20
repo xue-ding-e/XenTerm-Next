@@ -1,13 +1,111 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const TOOL_PAGE_SIZE: usize = 32;
+
+/// Full exposure remains the default for compatibility with clients that do
+/// not implement progressive loading. The opt-in progressive mode keeps the
+/// core catalog visible and adds groups after `load_tool_group` succeeds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ToolMode {
+    Full,
+    Progressive,
+}
+
+impl ToolMode {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "full" | "compat" => Some(Self::Full),
+            "progressive" => Some(Self::Progressive),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_progressive(self) -> bool {
+        matches!(self, Self::Progressive)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ToolExposure {
+    mode: ToolMode,
+    loaded_groups: BTreeSet<String>,
+}
+
+impl ToolExposure {
+    pub(crate) fn new(mode: ToolMode) -> Self {
+        let mut loaded_groups = BTreeSet::new();
+        if mode == ToolMode::Full {
+            loaded_groups.extend(
+                crate::automation::TOOL_GROUPS
+                    .iter()
+                    .map(|group| group.id.to_string()),
+            );
+        } else {
+            loaded_groups.insert("core".to_string());
+        }
+        Self {
+            mode,
+            loaded_groups,
+        }
+    }
+
+    pub(crate) fn is_progressive(&self) -> bool {
+        self.mode.is_progressive()
+    }
+
+    pub(crate) fn load_group(&mut self, id: &str) -> Result<bool> {
+        if crate::automation::group(id).is_none() {
+            return Err(anyhow!("unknown tool group: {id}"));
+        }
+        if !self.is_progressive() {
+            return Ok(false);
+        }
+        Ok(self.loaded_groups.insert(id.to_string()))
+    }
+
+    pub(crate) fn definitions(&self) -> Value {
+        let mut value = definitions();
+        if self.is_progressive() {
+            value
+                .as_array_mut()
+                .expect("tool definitions array")
+                .retain(|tool| {
+                    tool["name"]
+                        .as_str()
+                        .and_then(crate::automation::group_for_tool)
+                        .is_some_and(|group| self.loaded_groups.contains(group))
+                });
+        }
+        value
+    }
+}
 
 pub(super) fn definitions() -> Value {
-    json!([
+    let mut definitions = json!([
         {
             "name": "get_access_policy",
             "description": "Read the configured MCP access mode and effective permissions without changing them. Full access permits SSH commands and file operations; restricted access follows configured capability rules. Execution history is optional and off by default. SSH account and server permissions always apply. Contains no credentials. Access mode can only be changed locally in Settings > MCP & permissions or with xenterm cli permissions.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "list_tool_groups",
+            "description": "List the shared XenTerm automation catalog. Groups let a client discover commands, files, tunnels and configuration operations before choosing the tools it needs. Read-only and contains no credentials.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+        },
+        {
+            "name": "load_tool_group",
+            "description": "In progressive MCP mode, activate one capability group so its typed tools appear in the next tools/list result. In compatibility mode the group is already active. Use list_tool_groups first. This does not change permissions or connect to a server.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"group": {"type": "string", "minLength": 1, "description": "Stable group id returned by list_tool_groups."}},
+                "required": ["group"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         },
         {
             "name": "import_sessions",
@@ -215,7 +313,62 @@ pub(super) fn definitions() -> Value {
             }, "required": ["session_id", "path", "content"], "additionalProperties": false},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         }
-    ])
+    ]);
+    annotate_group_metadata(&mut definitions);
+    definitions
+}
+
+fn annotate_group_metadata(definitions: &mut Value) {
+    let Some(tools) = definitions.as_array_mut() else {
+        return;
+    };
+    for tool in tools {
+        let Some(name) = tool["name"].as_str() else {
+            continue;
+        };
+        let Some(group) = crate::automation::group_for_tool(name) else {
+            continue;
+        };
+        let object = tool.as_object_mut().expect("tool definition object");
+        let metadata = object
+            .entry("_meta")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("tool metadata object");
+        metadata.insert("xenterm".to_string(), json!({"group": group}));
+    }
+}
+
+/// Apply the standard MCP cursor pagination contract to a deterministic tool
+/// array. The page size is deliberately large enough that today's default
+/// compatibility catalog remains one page, while future additions can grow
+/// without forcing clients to receive an unbounded response.
+pub(super) fn paginate_tools(definitions: Value, cursor: Option<&str>) -> Result<Value, String> {
+    let tools = definitions
+        .as_array()
+        .ok_or_else(|| "tool definitions must be an array".to_string())?;
+    let start = match cursor {
+        None => 0,
+        Some(cursor) => parse_cursor(cursor)?,
+    };
+    if start > tools.len() {
+        return Err("tool cursor is outside the current tool list".to_string());
+    }
+    let end = start.saturating_add(TOOL_PAGE_SIZE).min(tools.len());
+    let mut result = json!({"tools": tools[start..end].to_vec()});
+    if end < tools.len() {
+        result["nextCursor"] = json!(format!("xenterm-tools-v1:{end}"));
+    }
+    Ok(result)
+}
+
+fn parse_cursor(cursor: &str) -> Result<usize, String> {
+    let value = cursor
+        .strip_prefix("xenterm-tools-v1:")
+        .ok_or_else(|| "invalid tool cursor".to_string())?;
+    value
+        .parse::<usize>()
+        .map_err(|_| "invalid tool cursor".to_string())
 }
 
 pub(super) async fn call_mcp(
@@ -243,6 +396,7 @@ mod tests {
         assert!(!text.contains("\"password\":"));
         assert!(!text.contains("\"private_key_inline\":"));
         assert!(text.contains("run_command"));
+        assert!(text.contains("\"group\":\"commands\""));
     }
 
     /// Export must stay reachable from the protocol adapter.
@@ -325,5 +479,46 @@ mod tests {
             body.contains("export_to_new"),
             "export_sessions must publish through the no-clobber writer"
         );
+    }
+
+    #[test]
+    fn cursor_pagination_is_stable_and_rejects_unknown_cursors() {
+        let definitions = Value::Array(
+            (0..(TOOL_PAGE_SIZE + 1))
+                .map(|index| json!({"name": format!("tool-{index}")}))
+                .collect(),
+        );
+        let first = paginate_tools(definitions.clone(), None).expect("first page");
+        assert_eq!(first["tools"].as_array().unwrap().len(), TOOL_PAGE_SIZE);
+        let cursor = first["nextCursor"].as_str().expect("next cursor");
+        let second = paginate_tools(definitions.clone(), Some(cursor)).expect("second page");
+        assert_eq!(second["tools"].as_array().unwrap().len(), 1);
+        assert!(second.get("nextCursor").is_none());
+        assert!(paginate_tools(definitions, Some("other-server:10")).is_err());
+    }
+
+    #[test]
+    fn progressive_exposure_starts_with_core_and_loads_only_requested_group() {
+        let mut exposure = ToolExposure::new(ToolMode::Progressive);
+        let initial_definitions = exposure.definitions();
+        let initial = initial_definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(initial.contains(&"list_tool_groups"));
+        assert!(!initial.contains(&"run_command"));
+        assert!(exposure.load_group("commands").unwrap());
+        let loaded_definitions = exposure.definitions();
+        let loaded = loaded_definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(loaded.contains(&"run_command"));
+        assert!(!loaded.contains(&"upload_file"));
+        assert!(exposure.load_group("commands").is_ok_and(|changed| !changed));
     }
 }
