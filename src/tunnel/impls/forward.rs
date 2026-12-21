@@ -39,6 +39,18 @@ fn bind_target(bind_addr: &str, bind_port: u16) -> String {
     }
 }
 
+/// Bind before the caller publishes a running forward. A listener created in
+/// the background task used to make the UI optimistic for one frame, and a
+/// Windows `WSAEADDRINUSE` could leave a dead row marked as running. Keeping
+/// the bind synchronous here makes the result part of forward creation. The
+/// operation is local and short, and the returned listener is still served by
+/// Tokio after it is moved into the task.
+fn bind_listener(bind: &str) -> std::io::Result<TcpListener> {
+    let listener = std::net::TcpListener::bind(bind)?;
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
+}
+
 /// Open a `direct-tcpip` channel to `host:port`, recording the originating peer
 /// (some servers log / ACL on it).
 async fn open_direct(
@@ -66,16 +78,10 @@ pub fn spawn_local(
     target_host: String,
     target_port: u16,
     events: UnboundedSender<SessionEvent>,
-) -> JoinHandle<()> {
+) -> std::io::Result<JoinHandle<()>> {
     let bind = bind_target(&bind_addr, bind_port);
-    tokio::spawn(async move {
-        let listener = match TcpListener::bind(&bind).await {
-            Ok(l) => l,
-            Err(e) => {
-                notice(&events, format!("-L {bind} 监听失败 / bind failed: {e}"));
-                return;
-            }
-        };
+    let listener = bind_listener(&bind)?;
+    Ok(tokio::spawn(async move {
         notice(&events, format!("-L {bind} → {target_host}:{target_port}"));
         loop {
             let (mut inbound, peer) = match listener.accept().await {
@@ -98,7 +104,7 @@ pub fn spawn_local(
                 }
             });
         }
-    })
+    }))
 }
 
 /// Dynamic forward (-D): a minimal SOCKS5 proxy. Each accepted connection
@@ -109,21 +115,15 @@ pub fn spawn_dynamic(
     bind_addr: String,
     bind_port: u16,
     events: UnboundedSender<SessionEvent>,
-) -> JoinHandle<()> {
+) -> std::io::Result<JoinHandle<()>> {
     let bind = bind_target(&bind_addr, bind_port);
-    tokio::spawn(async move {
-        let listener = match TcpListener::bind(&bind).await {
-            Ok(l) => l,
-            Err(e) => {
-                notice(&events, format!("-D {bind} 监听失败 / bind failed: {e}"));
-                return;
-            }
-        };
+    let listener = bind_listener(&bind)?;
+    Ok(tokio::spawn(async move {
         notice(&events, format!("-D {bind} (SOCKS5)"));
         if let Err(error) = run_dynamic(handle, listener).await {
             tracing::debug!("dynamic listener stopped: {error}");
         }
-    })
+    }))
 }
 
 #[derive(Clone)]
@@ -295,6 +295,20 @@ mod tests {
 
     use tokio::io::duplex;
     use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn a_conflicting_listener_is_rejected_before_a_forward_is_published() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("the fixture listener should bind");
+        let address = held.local_addr().expect("the fixture has an address");
+        let error = bind_listener(&address.to_string())
+            .expect_err("a second forward must not adopt the existing listener");
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        drop(held);
+        let rebound = bind_listener(&address.to_string())
+            .expect("the port should be available after the original listener closes");
+        drop(rebound);
+    }
 
     // Only in-memory streams are used: no listener, SSH session or destination
     // connection is needed to check method selection and frame boundaries.

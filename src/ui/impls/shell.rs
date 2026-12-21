@@ -22,7 +22,7 @@ use crate::config::{PersistenceError, ProfileMonitor, ReloadResult};
 use crate::session::protocol::SessionCommand;
 
 use super::pages::{
-    PageId, Pages, SessionsAction, SessionsPage, SettingsPage, TerminalAction,
+    DynamicTunnelsPage, PageId, Pages, SessionsAction, SessionsPage, SettingsPage, TerminalAction,
 };
 use super::{
     process_window_title, system_info_window_title, EditorOutcome, GroupManagerAction,
@@ -314,6 +314,10 @@ fn open_main_window(
                     }
                     shell.state.end_tab(&tab);
                 }
+                // Dynamic proxies have their own SSH transports and do not
+                // appear in the tab handle map. Shut the window-owned manager
+                // down explicitly when the window is released.
+                shell.state.dynamic_owner().shutdown();
             })
             .detach();
             let gates: crate::terminal::RenderGates = std::sync::Arc::new(
@@ -1209,6 +1213,16 @@ impl Shell {
                     }
                 }
             }
+            PageId::DynamicTunnels => {
+                if self.pages.dynamic_tunnels.is_none() {
+                    let store = self.state.store.clone();
+                    let owner = self.state.dynamic_owner();
+                    let runtime = self.state.runtime();
+                    self.pages.dynamic_tunnels = Some(cx.new(|cx| {
+                        DynamicTunnelsPage::new(store, owner, runtime, cx)
+                    }));
+                }
+            }
             PageId::Settings => {
                 if self.pages.settings.is_none() {
                     let store = self.state.store.clone();
@@ -1523,6 +1537,7 @@ impl Shell {
         match self.pages.active {
             PageId::Terminal => {}
             PageId::Sessions => self.drain_sessions(window, cx),
+            PageId::DynamicTunnels => {}
             PageId::Settings => self.drain_settings(window, cx),
         }
     }
@@ -1594,6 +1609,16 @@ impl Shell {
         while let Some(action) = panel.update(cx, |view, _| view.take_action()) {
             let command = match action {
                 crate::ui::TunnelAction::Start(forward) => {
+                    if forward.kind == "dynamic" {
+                        self.say(
+                            crate::i18n::t(
+                                "动态代理已移到“动态代理”页面统一控制。",
+                                "Dynamic proxies are managed from the Dynamic proxies page.",
+                            ),
+                            cx,
+                        );
+                        continue;
+                    }
                     SessionCommand::AddTunnel {
                         // The runtime id is the SSH layer's key for stopping it again; a
                         // timestamp keeps two rules with the same ports apart, which the
@@ -2689,7 +2714,7 @@ impl Shell {
     /// reach the shell that owns it — the same reason the list reports through an
     /// action queue.
     fn drain_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::Editor(editor) = &self.overlay else {
+        let Overlay::Editor(editor) = self.overlay.clone() else {
             return;
         };
         let outcome = editor.update(cx, |editor, _| editor.take_outcome());
@@ -2718,6 +2743,8 @@ impl Shell {
         // form with no way out of it.
         window.close_dialog(cx);
         if outcome == EditorOutcome::Saved {
+            let session_id = editor.read(cx).session_id();
+            self.release_dynamic_proxies_for_session(&session_id);
             // The list is rebuilt from the store, because a session that was added or
             // renamed is a row that did not exist before or no longer says what it did.
             if let Some(page) = self.pages.sessions.clone() {
@@ -2879,6 +2906,7 @@ impl Shell {
     /// left here is the window the deletion is visible in — the tab, if one is open, and
     /// the session list.
     fn remove_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.release_dynamic_proxies_for_session(id);
         let deleted = {
             let mut store = self.state.store.borrow_mut();
             crate::app::session_models::delete_session(&mut store, id)
@@ -2901,6 +2929,15 @@ impl Shell {
             page.update(cx, |page, cx| page.reload(cx));
         }
         cx.notify();
+    }
+
+    fn release_dynamic_proxies_for_session(&self, session_id: &str) {
+        let owner = self.state.dynamic_owner();
+        let runtime = self.state.runtime();
+        let session_id = session_id.to_string();
+        runtime.spawn(async move {
+            owner.release_session(&session_id).await;
+        });
     }
 
     /// Open the session editor, on a new session or an existing one.

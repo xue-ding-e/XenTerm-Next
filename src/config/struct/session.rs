@@ -171,7 +171,9 @@ pub struct Session {
     pub vt100_drawing: bool,
 
     // --- SSH port forwarding / tunnels (#56) --------------------------------
-    /// Tunnels established automatically when this SSH session connects.
+    /// Local and remote tunnels established with the interactive SSH session.
+    /// Dynamic SOCKS5 rules are saved here but are started and stopped from
+    /// the window-wide dynamic proxy manager.
     #[serde(default)]
     pub forwards: Vec<PortForward>,
 

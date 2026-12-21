@@ -67,7 +67,7 @@ to whatever runs on the other end, and local shells run in a real PTY / ConPTY.
 
 ## The interface
 
-The window is a navigation rail and one page at a time — three pages, each owning its own
+The window is a navigation rail and one page at a time — four pages, each owning its own
 state and reporting only what crosses its border to the shell:
 
 - **Terminal** — the working surface. A tab strip, nestable horizontal split panes, a
@@ -75,12 +75,16 @@ state and reporting only what crosses its border to the shell:
   sidebar, and the file panel docked to the bottom or the right.
 - **Sessions** — the saved connections and the built-in local shells, with groups,
   import/export and the session editor.
+- **Dynamic proxies** — one place to start and stop every saved SSH dynamic SOCKS5
+  proxy. Their lifecycle is independent from terminal tabs and the current session's
+  port-forwarding panel.
 - **Settings** — everything in the table further down.
 
 Two monitors are separate windows rather than panels, because they are tables you keep
 open beside the terminal while you work in it: the **process monitor** and the
-**system information** window. The transfer list, the tunnel list and the file panel are
-panels, so they stay attached to the window whose sessions they belong to.
+**system information** window. The transfer list and the current session's local/remote
+tunnel list remain panels. Dynamic proxies have their own page because they are shared
+across terminal tabs.
 
 ## Features
 

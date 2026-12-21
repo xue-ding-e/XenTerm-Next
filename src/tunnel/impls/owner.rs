@@ -140,6 +140,7 @@ impl ForwardOwner {
     ) -> Result<ForwardStatus> {
         let rule = session.forwards.get(index)
             .ok_or_else(|| anyhow!("saved forward rule not found"))?;
+        ensure!(rule.bind_port > 0, "dynamic tunnel listen port must be 1-65535");
         let bind = loopback_bind(rule)?;
         // A digest detects edited routes/credentials without retaining another
         // plaintext configuration or exposing any of it in status responses.
@@ -251,6 +252,31 @@ impl ForwardOwner {
         Ok(status)
     }
 
+    /// Release every dynamic proxy whose saved route starts at `session_id`.
+    /// Session edits and deletion use this to prevent an old immutable route
+    /// from surviving after the saved rule has changed or disappeared.
+    pub(crate) async fn release_session(&self, session_id: &str) {
+        let _serial = self.serial.lock().await;
+        let removed = {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let handles: Vec<_> = entries
+                .iter()
+                .filter(|(_, entry)| entry.status.session_id == session_id)
+                .map(|(handle, _)| handle.clone())
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| entries.remove(&handle))
+                .collect::<Vec<_>>()
+        };
+        for mut entry in removed {
+            if let Some(task) = entry.task.take() {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+
     pub(crate) fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
         self.shutdown_tx.send_replace(true);
@@ -271,11 +297,11 @@ mod tests {
     #[test]
     fn unattended_bind_is_loopback_only() {
         for bind in ["", "localhost", "127.0.0.1", "::1", "[::1]"] {
-            let rule = PortForward { kind: "dynamic".into(), bind_addr: bind.into(), ..Default::default() };
+            let rule = PortForward { kind: "dynamic".into(), bind_addr: bind.into(), bind_port: 1080, ..Default::default() };
             assert!(loopback_bind(&rule).unwrap().ip().is_loopback());
         }
         for bind in ["0.0.0.0", "::", "192.0.2.1", "proxy.example"] {
-            let rule = PortForward { kind: "dynamic".into(), bind_addr: bind.into(), ..Default::default() };
+            let rule = PortForward { kind: "dynamic".into(), bind_addr: bind.into(), bind_port: 1080, ..Default::default() };
             assert!(loopback_bind(&rule).is_err());
         }
     }
@@ -335,6 +361,23 @@ mod tests {
                 assert_ne!(route_fingerprint(&session, &jumps, 0).unwrap(), changed);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_port_conflict_does_not_adopt_or_change_the_existing_listener() {
+        let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = held.local_addr().unwrap().port();
+        let owner = ForwardOwner::default();
+        let error = match owner
+            .start(fixture_session(port), vec![], 0, false, None)
+            .await
+        {
+            Ok(_) => panic!("the existing listener must make this proxy fail"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("dynamic tunnel port is in use"));
+        assert!(owner.entries.lock().unwrap().is_empty());
+        drop(held);
     }
 
     // A synthetic HTTP proxy accepts TCP but withholds CONNECT completion.

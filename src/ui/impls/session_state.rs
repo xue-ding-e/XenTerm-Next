@@ -109,6 +109,11 @@ pub(crate) struct SessionState {
     pub(crate) tab_routes: TabRoutes,
     /// The saved sessions.
     pub(crate) store: Rc<RefCell<ConfigStore>>,
+    /// Dynamic SOCKS5 forwards belong to the window, not to a terminal tab.
+    /// Keeping their owner here gives the global proxy page and the shell the
+    /// same lifecycle, while the SSH connections inside the owner remain
+    /// independent from interactive session handles.
+    dynamic_owner: Arc<crate::tunnel::ForwardOwner>,
 }
 
 /// A remote file whose text has arrived, waiting for the shell to open it.
@@ -166,7 +171,16 @@ impl SessionState {
             last_term_size: Arc::new(Mutex::new((80, 24))),
             tab_routes: Arc::new(Mutex::new(HashMap::new())),
             store,
+            dynamic_owner: Arc::new(crate::tunnel::ForwardOwner::default()),
         }
+    }
+
+    pub(crate) fn runtime(&self) -> Arc<tokio::runtime::Runtime> {
+        self.runtime.clone()
+    }
+
+    pub(crate) fn dynamic_owner(&self) -> Arc<crate::tunnel::ForwardOwner> {
+        self.dynamic_owner.clone()
     }
 
     /// Start `session` in a new tab, using the shared connect path.

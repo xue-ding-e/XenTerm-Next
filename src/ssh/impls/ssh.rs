@@ -1078,24 +1078,46 @@ fn start_runtime_forward(
     forward: PortForward,
     events: &UnboundedSender<SessionEvent>,
 ) -> RuntimeForward {
-    let info = tunnel_info(id, &forward, true, t("运行中", "running"));
-    let task = match forward.kind.as_str() {
-        "local" => Some(crate::tunnel::spawn_local(
+    // Bind before publishing the row as running. The previous implementation
+    // spawned the bind asynchronously and immediately reported success, so a
+    // Windows 10048 left a green row with no listener behind it.
+    let bind = normalized_bind_addr(&forward);
+    let bind_port = forward.bind_port;
+    let result = match forward.kind.as_str() {
+        "local" => crate::tunnel::spawn_local(
             handle,
-            info.bind_addr.clone(),
-            info.bind_port,
-            info.host.clone(),
-            info.host_port,
+            bind.clone(),
+            bind_port,
+            forward.host.clone(),
+            forward.host_port,
             events.clone(),
-        )),
-        "dynamic" => Some(crate::tunnel::spawn_dynamic(
+        ),
+        "dynamic" => crate::tunnel::spawn_dynamic(
             handle,
-            info.bind_addr.clone(),
-            info.bind_port,
+            bind.clone(),
+            bind_port,
             events.clone(),
+        ),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unsupported runtime forward kind",
         )),
-        _ => None,
     };
+    let (active, status, task) = match result {
+        Ok(task) => (true, t("运行中", "running"), Some(task)),
+        Err(error) => {
+            let option = match forward.kind.as_str() {
+                "local" => "-L",
+                "dynamic" => "-D",
+                _ => "forward",
+            };
+            let _ = events.send(SessionEvent::Output(format!(
+                "\r\n[xenterm] {option} {bind}:{bind_port} 监听失败 / bind failed: {error}\r\n",
+            )));
+            (false, t("启动失败", "failed"), None)
+        }
+    };
+    let info = tunnel_info(id, &forward, active, status);
     RuntimeForward { info, task }
 }
 
@@ -2169,11 +2191,12 @@ async fn run_session(
         send_monitor_state(&events, crate::session::protocol::ResourceMonitorState::Unsupported);
     }
     let mut first_terminal_output = true;
-    // Local (-L) and dynamic (-D) listen client-side; their tasks are aborted
-    // on session exit.
+    // Local (-L) listens with the interactive SSH session. Dynamic (-D) rules
+    // are deliberately absent here. They are owned by the global dynamic proxy
+    // manager, so opening or closing a terminal tab cannot change them.
     for (idx, f) in session.forwards.iter().enumerate() {
         match f.kind.as_str() {
-            "local" | "dynamic" => {
+            "local" => {
                 let id = format!("config-{idx}");
                 runtime_forwards.insert(
                     id.clone(),

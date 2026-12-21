@@ -30,10 +30,12 @@ use gpui_kit::{div, AnyElement, Entity};
 pub(crate) mod sessions_page;
 pub(crate) mod settings_page;
 pub(crate) mod terminal_page;
+pub(crate) mod dynamic_tunnels_page;
 
 pub(crate) use sessions_page::{SessionsAction, SessionsPage};
 pub(crate) use settings_page::SettingsPage;
 pub(crate) use terminal_page::{TerminalAction, TerminalPage};
+pub(crate) use dynamic_tunnels_page::DynamicTunnelsPage;
 
 /// A page the navigation rail can switch to. The order of the rail is the
 /// declaration order of [`NAV_PAGES`].
@@ -44,6 +46,8 @@ pub(crate) enum PageId {
     Terminal,
     /// The saved connections and the built-in shells.
     Sessions,
+    /// All saved SSH dynamic SOCKS5 proxies, independent from terminal tabs.
+    DynamicTunnels,
     /// The preferences.
     Settings,
 }
@@ -52,6 +56,7 @@ pub(crate) enum PageId {
 pub(crate) const NAV_PAGES: &[PageId] = &[
     PageId::Terminal,
     PageId::Sessions,
+    PageId::DynamicTunnels,
     PageId::Settings,
 ];
 
@@ -60,6 +65,7 @@ impl PageId {
         match self {
             Self::Terminal => IconName::Terminal,
             Self::Sessions => IconName::Server,
+            Self::DynamicTunnels => IconName::Cable,
             Self::Settings => IconName::Settings,
         }
     }
@@ -68,6 +74,7 @@ impl PageId {
         match self {
             Self::Terminal => crate::i18n::t("终端", "Terminal"),
             Self::Sessions => crate::i18n::t("连接", "Sessions"),
+            Self::DynamicTunnels => crate::i18n::t("动态代理", "Dynamic proxies"),
             Self::Settings => crate::i18n::t("设置", "Settings"),
         }
     }
@@ -83,6 +90,7 @@ pub(crate) struct Pages {
     pub(crate) active: PageId,
     pub(crate) terminal: Entity<TerminalPage>,
     pub(crate) sessions: Option<Entity<SessionsPage>>,
+    pub(crate) dynamic_tunnels: Option<Entity<DynamicTunnelsPage>>,
     pub(crate) settings: Option<Entity<SettingsPage>>,
 }
 
@@ -92,6 +100,7 @@ impl Pages {
             active: PageId::Terminal,
             terminal,
             sessions: None,
+            dynamic_tunnels: None,
             settings: None,
         }
     }
@@ -104,6 +113,10 @@ impl Pages {
             PageId::Terminal => Some(self.terminal.clone().into_any_element()),
             PageId::Sessions => self
                 .sessions
+                .as_ref()
+                .map(|page| page.clone().into_any_element()),
+            PageId::DynamicTunnels => self
+                .dynamic_tunnels
                 .as_ref()
                 .map(|page| page.clone().into_any_element()),
             PageId::Settings => self

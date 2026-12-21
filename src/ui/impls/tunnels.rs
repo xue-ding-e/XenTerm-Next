@@ -164,6 +164,14 @@ impl TunnelsView {
     /// Start the rule the form describes.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
+        if draft.kind == "dynamic" {
+            self.error = Some(crate::i18n::t(
+                "动态代理已移到“动态代理”页面统一控制。",
+                "Dynamic proxies are managed from the Dynamic proxies page.",
+            ).to_string());
+            cx.notify();
+            return;
+        }
         let ok = !draft.bind_port.trim().is_empty()
             || !draft.host.trim().is_empty()
             || !draft.name.trim().is_empty();
@@ -277,12 +285,6 @@ impl TunnelsView {
                         "remote",
                         cx,
                     ))
-                    .child(kind_button(
-                        "tunnel-kind-dynamic",
-                        crate::i18n::t("动态", "Dynamic"),
-                        "dynamic",
-                        cx,
-                    ))
                     .child(div().flex_1()),
             )
             .child(
@@ -306,9 +308,8 @@ impl TunnelsView {
                     ),
             )
             .child(div().text_xs().text_color(muted).child(crate::i18n::t(
-                "监听地址固定为 127.0.0.1；动态隧道是本地 SOCKS5 代理，不需要目标。",
-                "The listener is 127.0.0.1; a dynamic tunnel is a local SOCKS5 proxy \
-                         and needs no target.",
+                "本面板只控制当前 SSH 会话的本地/远程转发。动态代理请在“动态代理”页面统一开启或关闭。",
+                "This panel controls local and remote forwards for the current SSH session. Manage dynamic proxies from the Dynamic proxies page.",
             )))
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_xs().text_color(danger).child(error))

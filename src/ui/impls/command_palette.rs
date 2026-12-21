@@ -40,6 +40,7 @@ pub(crate) enum CommandId {
     ConnectionsPage,
     TerminalPage,
     SettingsPage,
+    DynamicTunnelsPage,
     Tunnels,
     Processes,
     SystemInfo,

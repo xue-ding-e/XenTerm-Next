@@ -30,6 +30,7 @@ impl Shell {
             Command { label: t("导入配置", "Import config").into(), id: CommandId::ImportConfig },
             Command { label: t("连接管理页", "Connections page").into(), id: CommandId::ConnectionsPage },
             Command { label: t("终端页", "Terminal page").into(), id: CommandId::TerminalPage },
+            Command { label: t("动态代理页", "Dynamic proxies page").into(), id: CommandId::DynamicTunnelsPage },
             Command { label: t("设置页", "Settings page").into(), id: CommandId::SettingsPage },
             Command { label: t("端口转发", "Port forwarding").into(), id: CommandId::Tunnels },
             Command { label: t("进程监视器", "Process monitor").into(), id: CommandId::Processes },
@@ -132,6 +133,7 @@ impl Shell {
             CommandId::ImportConfig => self.import_connections(cx),
             CommandId::ConnectionsPage => self.open_page(PageId::Sessions, window, cx),
             CommandId::TerminalPage => self.open_page(PageId::Terminal, window, cx),
+            CommandId::DynamicTunnelsPage => self.open_page(PageId::DynamicTunnels, window, cx),
             CommandId::SettingsPage => self.open_page(PageId::Settings, window, cx),
             CommandId::Tunnels => {
                 self.pages

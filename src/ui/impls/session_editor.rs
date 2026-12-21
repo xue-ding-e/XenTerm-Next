@@ -517,6 +517,10 @@ impl SessionEditor {
             .all(|field| field.update(cx, |field, cx| field.flush(window, cx)))
     }
 
+    pub(crate) fn session_id(&self) -> String {
+        self.draft.borrow().id.clone()
+    }
+
     /// Only finish the dialog after the store has accepted the change on disk.
     fn save(&mut self, cx: &Context<Self>) {
         if self.key_import.busy() || self.original_changed {
@@ -1726,8 +1730,8 @@ impl Render for SessionEditor {
                     forwards_field,
                 )
                 .description(crate::i18n::t(
-                    "会话建立后这些规则会一起启动。",
-                    "These rules start with the session.",
+                "本地和远程规则随 SSH 会话启动。动态 SOCKS5 代理请在“动态代理”页面统一开启或关闭。",
+                "Local and remote rules start with the SSH session. Manage dynamic SOCKS5 proxies from the Dynamic proxies page.",
                 )),
             ),
         );
