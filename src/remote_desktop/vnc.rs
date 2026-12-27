@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use futures::FutureExt;
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -44,8 +45,24 @@ pub fn spawn_vnc(
     let (outputs, output_rx) = unbounded_channel();
     let worker_id = session_id.clone();
     let host = host.into();
+    let panic_outputs = outputs.clone();
     runtime.spawn(async move {
-        run_vnc(worker_id, host, port, password, command_rx, outputs).await;
+        let result = std::panic::AssertUnwindSafe(run_vnc(
+            worker_id,
+            host,
+            port,
+            password,
+            command_rx,
+            outputs,
+        ))
+        .catch_unwind()
+        .await;
+        if result.is_err() {
+            let _ = panic_outputs.send(RemoteDesktopOutput::Error(RemoteDesktopError::Protocol(
+                "VNC worker panicked while processing the protocol stream".to_string(),
+            )));
+            let _ = panic_outputs.send(RemoteDesktopOutput::Disconnected);
+        }
     });
     (
         VncSession {
