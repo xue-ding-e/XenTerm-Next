@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, ScrollSpec, TextEdit, col, el, row, text};
+use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Cell, Kit, Sidebar, SidebarRow, SidebarSection, Table, TableColumn, TableState, TextInput};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
