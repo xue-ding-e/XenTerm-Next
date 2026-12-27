@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Cell, Kit, Sidebar, SidebarRow, SidebarSection, Table, TableColumn, TableState, TextInput};
+use rune_kit::{Button, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextInput};
+use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
 use crate::session::protocol::{
@@ -52,6 +53,12 @@ enum AuxPanel {
     Sftp,
     Tunnels,
     Resources,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Workspace {
+    Manager,
+    Terminal,
 }
 
 impl ProtocolPage {
@@ -117,6 +124,7 @@ struct State {
     handles: HashMap<String, SessionHandle>,
     groups: Vec<GroupItem>,
     protocol_page: ProtocolPage,
+    workspace: Workspace,
     browse_scope: BrowseScope,
     aux_panel: AuxPanel,
     connection_table: TableState,
@@ -130,6 +138,7 @@ struct State {
     group_editor_open: bool,
     group_edit: TextEdit,
     connection_editor_open: bool,
+    connection_editing_id: Option<String>,
     connection_name_edit: TextEdit,
     connection_host_edit: TextEdit,
     connection_port_edit: TextEdit,
@@ -182,9 +191,10 @@ impl State {
             handles: HashMap::new(),
             groups: Vec::new(),
             protocol_page: ProtocolPage::Ssh,
+            workspace: Workspace::Manager,
             browse_scope: BrowseScope::All,
             aux_panel: AuxPanel::None,
-            connection_table: TableState::new(),
+            connection_table: TableState::new().multi_select(true),
             selected: None,
             open_tabs: Vec::new(),
             drag_over_group: None,
@@ -195,6 +205,7 @@ impl State {
             group_editor_open: false,
             group_edit: TextEdit::default(),
             connection_editor_open: false,
+            connection_editing_id: None,
             connection_name_edit: TextEdit::default(),
             connection_host_edit: TextEdit::default(),
             connection_port_edit: TextEdit::default(),
@@ -301,12 +312,19 @@ impl State {
         };
         let _ = self.store.borrow_mut().mark_session_recent(&session_id);
 
-        if let Some(previous) = self.handles.remove(&session_id) {
-            previous.close();
+        // Clicking an already opened connection focuses its existing tab. This
+        // keeps the SSH PTY alive and matches Xterminal's default single-tab
+        // behaviour for a saved connection.
+        if self.handles.contains_key(&session_id) {
+            if !self.open_tabs.iter().any(|id| id == &session_id) {
+                self.open_tabs.push(session_id.clone());
+            }
+            self.selected = Some(session_id);
+            self.workspace = Workspace::Terminal;
+            self.status = "已切换到已打开的会话".to_string();
+            return;
         }
-        if let Some(previous) = self.sftp_handle.take() {
-            let _ = previous.commands.send(SftpCommand::Close);
-        }
+
         let jump = match self.store.borrow().resolve_jump_chain(&session) {
             Ok(jump) => jump,
             Err(error) => {
@@ -365,6 +383,7 @@ impl State {
         self.pending_credential = None;
         self.pending_mfa = None;
         self.status = "Connecting".to_string();
+        self.workspace = Workspace::Terminal;
 
         let app = self.app_handle.clone();
         self.runtime.spawn(async move {
@@ -403,34 +422,36 @@ impl State {
     fn send_terminal_key(&mut self, event: &KeyEvent) -> bool {
         let Some(session_id) = self.selected.clone() else { return false };
         let Some(handle) = self.handles.get(&session_id) else { return false };
-        let mut bytes = match &event.key {
-            Key::Text(text) => text.as_bytes().to_vec(),
-            Key::Enter => vec![b'\r'],
-            Key::Tab => vec![b'\t'],
-            Key::Backspace => vec![0x7f],
-            Key::Escape => vec![0x1b],
-            Key::Delete => b"\x1b[3~".to_vec(),
-            Key::Insert => b"\x1b[2~".to_vec(),
-            Key::Home => b"\x1b[H".to_vec(),
-            Key::End => b"\x1b[F".to_vec(),
-            Key::PageUp => b"\x1b[5~".to_vec(),
-            Key::PageDown => b"\x1b[6~".to_vec(),
-            Key::Up => b"\x1b[A".to_vec(),
-            Key::Down => b"\x1b[B".to_vec(),
-            Key::Right => b"\x1b[C".to_vec(),
-            Key::Left => b"\x1b[D".to_vec(),
+        let key = match &event.key {
+            Key::Text(value) => value.clone(),
+            Key::Command(value) => value.to_string(),
+            Key::Enter => "\n".to_string(),
+            Key::Tab => "\t".to_string(),
+            Key::Backspace => "\u{0008}".to_string(),
+            Key::Escape => "\u{001b}".to_string(),
+            Key::Delete => "\u{F728}".to_string(),
+            Key::Insert => "\u{F727}".to_string(),
+            Key::Home => "\u{F729}".to_string(),
+            Key::End => "\u{F72B}".to_string(),
+            Key::PageUp => "\u{F72C}".to_string(),
+            Key::PageDown => "\u{F72D}".to_string(),
+            Key::Up => "\u{F700}".to_string(),
+            Key::Down => "\u{F701}".to_string(),
+            Key::Left => "\u{F702}".to_string(),
+            Key::Right => "\u{F703}".to_string(),
+            Key::Function(number) if (1..=12).contains(number) =>
+                char::from_u32(0xF703 + u32::from(*number)).unwrap().to_string(),
             _ => return false,
         };
-        if event.mods.ctrl || event.mods.cmd {
-            if let Key::Text(text) = &event.key {
-                if let Some(byte) = text.as_bytes().first().copied() {
-                    bytes = vec![byte.to_ascii_uppercase() & 0x1f];
-                }
-            }
-        } else if event.mods.alt {
-            let mut prefixed = vec![0x1b];
-            prefixed.extend(bytes);
-            bytes = prefixed;
+        let bytes = crate::terminal::key_to_pty_bytes_with_shift(
+            &key,
+            event.mods.ctrl || event.mods.cmd,
+            event.mods.alt,
+            event.mods.shift,
+            false,
+        );
+        if bytes.is_empty() {
+            return false;
         }
         handle.send_raw(bytes);
         true
@@ -563,10 +584,6 @@ impl State {
             }
             SessionEvent::Closed(reason) => {
                 self.handles.remove(tab_id);
-                self.open_tabs.retain(|id| id != tab_id);
-                self.term_buffers.remove(tab_id);
-                self.terminal_screens.remove(tab_id);
-                self.terminal_outputs.remove(tab_id);
                 self.status = format!("Closed: {reason}");
             }
             SessionEvent::HostKeyPrompt { host, port, fingerprint, changed, responder, .. } => {
@@ -697,10 +714,29 @@ impl State {
             self.status = format!("{} 连接编辑器正在接入", self.protocol_page.label());
             return;
         }
+        self.connection_editing_id = None;
         self.connection_name_edit.replace_text("");
         self.connection_host_edit.replace_text("");
         self.connection_port_edit.replace_text(if self.protocol_page == ProtocolPage::Telnet { "23" } else { "22" });
         self.connection_user_edit.replace_text("root");
+        self.connection_password_edit.replace_text("");
+        self.connection_editor_open = true;
+    }
+
+    fn edit_connection(&mut self, id: String) {
+        let Some(session) = self.store.borrow().get(&id).cloned() else {
+            self.status = "连接已不存在".to_string();
+            return;
+        };
+        self.protocol_page = match session.kind {
+            SessionKind::Telnet => ProtocolPage::Telnet,
+            _ => ProtocolPage::Ssh,
+        };
+        self.connection_editing_id = Some(id);
+        self.connection_name_edit.replace_text(session.name);
+        self.connection_host_edit.replace_text(session.host);
+        self.connection_port_edit.replace_text(session.port.to_string());
+        self.connection_user_edit.replace_text(session.user);
         self.connection_password_edit.replace_text("");
         self.connection_editor_open = true;
     }
@@ -715,18 +751,29 @@ impl State {
         let port = self.connection_port_edit.text.trim().parse::<u16>().unwrap_or_else(|_| {
             if self.protocol_page == ProtocolPage::Telnet { 23 } else { 22 }
         });
-        let mut session = Session::new_empty();
+        let mut session = self
+            .connection_editing_id
+            .as_deref()
+            .and_then(|id| self.store.borrow().get(id).cloned())
+            .unwrap_or_else(Session::new_empty);
+        let editing_existing_secret = session.password.as_str().to_string();
         session.name = name;
         session.host = host;
         session.port = port;
         session.user = self.connection_user_edit.text.trim().to_string();
-        session.password = Secret::new(self.connection_password_edit.text.clone());
+        let entered_secret = self.connection_password_edit.text.clone();
+        session.password = if entered_secret.is_empty() {
+            Secret::new(editing_existing_secret)
+        } else {
+            Secret::new(entered_secret)
+        };
         session.kind = if self.protocol_page == ProtocolPage::Telnet { SessionKind::Telnet } else { SessionKind::Ssh };
         let id = session.id.clone();
         let result = self.store.borrow_mut().upsert_and_save(session);
         match result {
             Ok(()) => {
                 self.connection_editor_open = false;
+                self.connection_editing_id = None;
                 self.refresh();
                 self.selected = Some(id);
                 self.status = "连接已保存".to_string();
@@ -754,6 +801,37 @@ impl State {
         {
             self.update_status = "当前平台不支持一键重启".to_string();
         }
+    }
+
+    fn close_tab(&mut self, id: String) {
+        if let Some(handle) = self.handles.remove(&id) {
+            handle.close();
+        }
+        self.open_tabs.retain(|tab| tab != &id);
+        self.term_buffers.remove(&id);
+        self.terminal_screens.remove(&id);
+        self.terminal_outputs.remove(&id);
+        if self.selected.as_deref() == Some(id.as_str()) {
+            self.selected = self.open_tabs.last().cloned();
+        }
+        if self.open_tabs.is_empty() {
+            self.workspace = Workspace::Manager;
+            self.aux_panel = AuxPanel::None;
+        }
+        self.status = "会话标签已关闭".to_string();
+    }
+
+    fn show_manager(&mut self) {
+        self.workspace = Workspace::Manager;
+        self.status = "连接中心".to_string();
+    }
+
+    fn show_terminal(&mut self) {
+        if self.open_tabs.is_empty() {
+            self.status = "请先连接一个会话".to_string();
+            return;
+        }
+        self.workspace = Workspace::Terminal;
     }
 }
 
@@ -1021,11 +1099,11 @@ fn resource_panel(state: &State, kit: &Kit) -> El {
 }
 
 fn tab_strip(state: &State, kit: &Kit) -> El {
-    let mut strip = row().key("tab-strip").w_full().h(30.0).gap(4.0).center_y();
     if state.open_tabs.is_empty() {
-        return strip.child(text("没有打开的会话").font(kit.ty.text_xsmall).color(kit.c.text_faint));
+        return row().key("tab-strip-empty").w_full().h(30.0).center_y()
+            .child(text("没有打开的会话").font(kit.ty.text_xsmall).color(kit.c.text_faint));
     }
-    for id in &state.open_tabs {
+    let tabs = state.open_tabs.iter().map(|id| {
         let label = state
             .groups
             .iter()
@@ -1033,19 +1111,29 @@ fn tab_strip(state: &State, kit: &Kit) -> El {
             .find(|session| &session.id == id)
             .map(|session| session.name.clone())
             .unwrap_or_else(|| id.clone());
-        let tab_id = id.clone();
-        strip = strip.child(
-            Button::new(label)
-                .variant(if state.selected.as_deref() == Some(id.as_str()) {
-                    ButtonVariant::Contrast
-                } else {
-                    ButtonVariant::GhostMuted
-                })
-                .on_press(move |state: &mut State| state.select(tab_id.clone()))
-                .build(kit),
-        );
-    }
-    strip
+        TabItem::<State>::new(id.clone(), label)
+            .closable(true)
+            .status(if state.handles.contains_key(id) {
+                None
+            } else {
+                Some(TabItemStatus::Busy)
+            })
+    });
+    TabStrip::<State>::new("session-tabs", TabOrientation::Horizontal)
+        .tabs(tabs)
+        .active(state.selected.as_deref())
+        .overflow(TabOverflow::ShrinkThenScroll {
+            min_width: 120.0,
+            max_width: 260.0,
+            pinned_width: 120.0,
+            fade_width: 16.0,
+        })
+        .scroll_x_wheel(true)
+        .on_select(|state: &mut State, id, _| state.select(id.to_string()))
+        .on_close(|state: &mut State, id, _| state.close_tab(id.to_string()))
+        .on_double_click(|state: &mut State, id, _| state.select(id.to_string()))
+        .build(kit)
+        .key("tab-strip")
 }
 
 fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
@@ -1406,22 +1494,33 @@ fn protocol_matches(page: ProtocolPage, kind: SessionKind) -> bool {
 }
 
 fn protocol_tabs(state: &State, kit: &Kit) -> El {
-    [ProtocolPage::Ssh, ProtocolPage::Rdp, ProtocolPage::Telnet, ProtocolPage::Forward, ProtocolPage::Vnc]
-        .into_iter()
-        .fold(row().key("protocol-tabs").w_full().h(42.0).gap(4.0).items_center(), |tabs, page| {
-            let active = state.protocol_page == page;
-            tabs.child(
-                Button::new(page.label())
-                    .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
-                    .on_press(move |state: &mut State| {
-                        state.protocol_page = page;
-                        state.selected = None;
-                        state.status = format!("{} 工作台", page.label());
-                    })
-                    .build(kit)
-                    .key(format!("protocol-tab-{}", page.label())),
-            )
+    let pages = [ProtocolPage::Ssh, ProtocolPage::Rdp, ProtocolPage::Telnet, ProtocolPage::Forward, ProtocolPage::Vnc];
+    TabStrip::<State>::new("protocol-tabs", TabOrientation::Horizontal)
+        .tabs(pages.into_iter().map(|page| {
+            TabItem::<State>::new(page.label(), page.label()).closable(false)
+        }))
+        .active(Some(state.protocol_page.label()))
+        .overflow(TabOverflow::ShrinkThenScroll {
+            min_width: 92.0,
+            max_width: 180.0,
+            pinned_width: 92.0,
+            fade_width: 16.0,
         })
+        .scroll_x_wheel(true)
+        .on_select(|state: &mut State, id, _| {
+            state.protocol_page = match id {
+                "RDP" => ProtocolPage::Rdp,
+                "Telnet" => ProtocolPage::Telnet,
+                "隧道" => ProtocolPage::Forward,
+                "VNC" => ProtocolPage::Vnc,
+                _ => ProtocolPage::Ssh,
+            };
+            state.selected = None;
+            state.workspace = Workspace::Manager;
+            state.status = format!("{} 工作台", state.protocol_page.label());
+        })
+        .build(kit)
+        .key("protocol-tabs")
 }
 
 fn filtered_groups(state: &State) -> Vec<GroupItem> {
@@ -1462,7 +1561,19 @@ fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
 }
 
 fn manager_rows(state: &State) -> Vec<SessionItem> {
-    filtered_groups(state).into_iter().flat_map(|group| group.sessions).collect()
+    let mut rows: Vec<_> = filtered_groups(state).into_iter().flat_map(|group| group.sessions).collect();
+    if let Some((column, direction)) = state.connection_table.sort() {
+        rows.sort_by(|left, right| {
+            let ordering = match column {
+                "name" => left.name.cmp(&right.name),
+                "address" => left.detail.cmp(&right.detail),
+                "system" => format!("{:?}", left.kind).cmp(&format!("{:?}", right.kind)),
+                _ => std::cmp::Ordering::Equal,
+            };
+            direction.apply(ordering)
+        });
+    }
+    rows
 }
 
 fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
@@ -1488,38 +1599,49 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
         .column(TableColumn::new("name", "名称").flex(2.0).min(180.0).sortable())
         .column(TableColumn::new("address", "地址").flex(2.0).min(160.0).sortable())
         .column(TableColumn::new("info", "信息").flex(1.0).min(130.0))
-        .column(TableColumn::new("operation", "操作").width(82.0).resizable(false).align(Align::End))
+        .column(TableColumn::new("operation", "操作").width(220.0).resizable(false).align(Align::End))
         .cell(move |state: &State, index, column| {
-            let row = manager_rows(state)[index].clone();
-            let system = match row.kind { SessionKind::Local => "本地", SessionKind::Telnet => "Telnet", SessionKind::Serial => "串口", SessionKind::Ssh => "SSH" };
+            let item = manager_rows(state)[index].clone();
+            let system = match item.kind { SessionKind::Local => "本地", SessionKind::Telnet => "Telnet", SessionKind::Serial => "串口", SessionKind::Ssh => "SSH" };
             match column {
                 "favorite" => {
-                    let id = row.id.clone();
-                    Cell::el(Button::new(if state.store.borrow().is_session_favorite(&row.id) { "★" } else { "☆" })
+                    let id = item.id.clone();
+                    Cell::el(Button::new(if state.store.borrow().is_session_favorite(&item.id) { "★" } else { "☆" })
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(move |state: &mut State| state.toggle_favorite(id.clone()))
                         .build(&cell_kit))
                 }
                 "system" => Cell::text(system),
                 "latency" => Cell::text("—").muted(),
-                "name" => Cell::text(row.name),
-                "address" => Cell::text(row.detail).mono(),
-                "info" => Cell::text(if state.handles.contains_key(&row.id) { "已连接" } else { "" }).muted(),
+                "name" => Cell::text(item.name),
+                "address" => Cell::text(item.detail).mono(),
+                "info" => Cell::text(if state.handles.contains_key(&item.id) { "已连接" } else { "" }).muted(),
                 "operation" => {
-                    let id = row.id.clone();
-                    Cell::el(Button::new("连接")
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(move |state: &mut State| {
-                            state.select(id.clone());
-                            state.connect_selected();
-                        })
-                        .build(&cell_kit))
+                    let id = item.id.clone();
+                    let connect_id = id.clone();
+                    let edit_id = id.clone();
+                    let connected = state.handles.contains_key(&id);
+                    Cell::el(rune::row()
+                        .gap(4.0)
+                        .items_center()
+                        .child(Button::new(if connected { "打开" } else { "连接" })
+                            .variant(ButtonVariant::Contrast)
+                            .on_press(move |state: &mut State| {
+                                state.select(connect_id.clone());
+                                state.connect_selected();
+                            })
+                            .build(&cell_kit))
+                        .child(Button::new("编辑")
+                            .variant(ButtonVariant::GhostMuted)
+                            .on_press(move |state: &mut State| state.edit_connection(edit_id.clone()))
+                            .build(&cell_kit)))
                 }
                 _ => Cell::text(""),
             }
         })
         .on_select(|state: &mut State, id, _| state.select(id.to_string()))
         .on_open(|state: &mut State, id, _| { state.select(id.to_string()); state.connect_selected(); })
+        .on_sort(|_: &mut State, _: &str, _: SortDir, _| {})
         .zebra(true)
         .build(state, kit)
         .w_full()
@@ -1551,6 +1673,32 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
             .child(connection_table(state, &groups, kit)))
 }
 
+fn workspace_rail(state: &State, kit: &Kit) -> El {
+    col()
+        .key("workspace-rail")
+        .w(58.0)
+        .h_full()
+        .gap(8.0)
+        .padding(8.0)
+        .fill(kit.c.bg_deep)
+        .child(Button::new("⌂")
+            .variant(if state.workspace == Workspace::Manager { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
+            .on_press(|state: &mut State| state.show_manager())
+            .build(kit)
+            .key("rail-manager"))
+        .child(Button::new(">_")
+            .variant(if state.workspace == Workspace::Terminal { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
+            .on_press(|state: &mut State| state.show_terminal())
+            .build(kit)
+            .key("rail-terminal"))
+        .child(el().grow(1.0))
+        .child(Button::new("⚙")
+            .variant(ButtonVariant::GhostMuted)
+            .on_press(|state: &mut State| state.status = "设置工作台正在接入".to_string())
+            .build(kit)
+            .key("rail-settings"))
+}
+
 fn terminal_workspace(state: &State, kit: &Kit) -> El {
     let selected = state.selected_session();
     let title = selected.map(|session| session.name.as_str()).unwrap_or("选择一个会话");
@@ -1568,6 +1716,8 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .key("command-input");
     let restart_button = state.restart_ready.then(|| Button::new("立即重启").variant(ButtonVariant::Contrast)
         .on_press(|state: &mut State| state.restart_after_update()).build(kit));
+    let download_button = state.update_offer.is_some().then(|| Button::new("下载更新").variant(ButtonVariant::Contrast)
+        .on_press(|state: &mut State| state.download_update()).build(kit));
     let toggle_panel = |panel: AuxPanel| Button::new(match panel { AuxPanel::Sftp => "SFTP", AuxPanel::Tunnels => "转发", AuxPanel::Resources => "资源", AuxPanel::None => "" })
         .variant(if state.aux_panel == panel { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
         .on_press(move |state: &mut State| { state.aux_panel = if state.aux_panel == panel { AuxPanel::None } else { panel }; })
@@ -1581,7 +1731,14 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
             .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint) }))
         .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
-        .child(row().w_full().gap(8.0).child(Button::new("检查更新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.check_updates()).build(kit)).children(restart_button))
+        .child(col().key("update-card").w_full().gap(6.0).radius(kit.radius.md).fill(kit.c.layer_01).padding(10.0)
+            .child(row().w_full().center_y()
+                .child(text(state.update_status.clone()).font(kit.ty.text_small).color(kit.c.text_muted))
+                .child(el().grow(1.0))
+                .child(Button::new("检查更新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.check_updates()).build(kit))
+                .children(download_button)
+                .children(restart_button))
+            .children(state.update_progress.map(|value| Progress::new(Some(value)).show_value().build(kit).key("update-progress"))))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
     let side = match state.aux_panel {
         AuxPanel::Sftp => Some(col().key("aux-sftp").w(340.0).h_full().padding(12.0).child(sftp_panel(state, kit))),
@@ -1595,7 +1752,10 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = Kit::neutral(true);
-    let body = if state.open_tabs.is_empty() { manager_workspace(state, &kit) } else { terminal_workspace(state, &kit) };
+    let body = match state.workspace {
+        Workspace::Manager => manager_workspace(state, &kit),
+        Workspace::Terminal => terminal_workspace(state, &kit),
+    };
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
@@ -1604,7 +1764,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .or_else(|| group_editor_overlay(state, &kit));
     let shell = col().key("rune-shell").w_full().h_full().fill(kit.c.page)
         .child(protocol_tabs(state, &kit))
-        .child(body);
+        .child(row().key("rune-content-row").w_full().h_full().child(workspace_rail(state, &kit)).child(col().w_full().h_full().grow(1.0).child(body)));
     match overlay { Some(overlay) => shell.child(overlay), None => shell }
 }
 

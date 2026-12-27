@@ -31,6 +31,7 @@ mod layout;
 mod logging;
 mod mcp;
 mod resource;
+mod remote_desktop;
 mod session;
 mod sftp;
 mod ssh;
