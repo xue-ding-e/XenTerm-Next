@@ -60,6 +60,8 @@ struct State {
     terminal_output: String,
     command_edit: TextEdit,
     session_search: TextEdit,
+    group_editor_open: bool,
+    group_edit: TextEdit,
     term_buffer: Option<Arc<Mutex<TermBuffer>>>,
     terminal_screen: Option<BuiltScreen>,
     sftp_pending: Option<(Session, Vec<Session>)>,
@@ -109,6 +111,8 @@ impl State {
             terminal_output: String::new(),
             command_edit: TextEdit::default(),
             session_search: TextEdit::default(),
+            group_editor_open: false,
+            group_edit: TextEdit::default(),
             term_buffer: None,
             terminal_screen: None,
             sftp_pending: None,
@@ -509,6 +513,30 @@ impl State {
         };
     }
 
+    fn open_group_editor(&mut self) {
+        self.group_edit.replace_text("");
+        self.group_editor_open = true;
+    }
+
+    fn save_group(&mut self) {
+        let name = self.group_edit.text.trim().to_string();
+        if name.is_empty() {
+            self.status = "分组名称不能为空".to_string();
+            return;
+        }
+        {
+            let mut store = self.store.borrow_mut();
+            store.add_group(name);
+            if let Err(error) = store.save() {
+                self.status = format!("保存分组失败: {error}");
+                return;
+            }
+        }
+        self.group_editor_open = false;
+        self.refresh();
+        self.status = "分组已保存".to_string();
+    }
+
     fn restart_after_update(&mut self) {
         if !self.restart_ready {
             return;
@@ -777,6 +805,43 @@ fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
     )
 }
 
+fn group_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
+    if !state.group_editor_open { return None }
+    let input = TextInput::new(&state.group_edit)
+        .label("分组名称")
+        .placeholder("输入分组名称")
+        .on_edit(|state: &mut State| &mut state.group_edit)
+        .on_key_preview(|state: &mut State, event, _| {
+            if event.key == Key::Enter {
+                state.save_group();
+                true
+            } else if event.key == Key::Escape {
+                state.group_editor_open = false;
+                true
+            } else {
+                false
+            }
+        })
+        .build(kit)
+        .key("group-editor-input");
+    Some(
+        el()
+            .key("group-editor-overlay")
+            .absolute(420.0, 250.0)
+            .w(440.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.border_base)
+            .padding(20.0)
+            .child(col().gap(12.0)
+                .child(text("新建分组").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(input)
+                .child(row().gap(8.0).child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.group_editor_open = false).build(kit))
+                    .child(Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.save_group()).build(kit))))
+    )
+}
+
 fn credential_overlay(state: &State, kit: &Kit) -> Option<El> {
     let Some((_, host, _)) = &state.pending_credential else {
         return None;
@@ -1018,13 +1083,19 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let search = TextInput::new(&state.session_search)
         .label("搜索会话")
         .placeholder("搜索会话或地址")
+        .width(None)
         .on_edit(|state: &mut State| &mut state.session_search)
         .build(&kit)
         .key("session-search");
+    let sidebar_header = row()
+        .w_full()
+        .gap(6.0)
+        .child(search)
+        .child(Button::new("新分组").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.open_group_editor()).build(&kit).key("new-group"));
     let sidebar = visible_groups
         .iter()
         .map(|group| group_section(state, group, &kit))
-        .fold(Sidebar::new().label("XenTerm sessions").header(search), |sidebar, section| {
+        .fold(Sidebar::new().label("XenTerm sessions").header(sidebar_header), |sidebar, section| {
             sidebar.child(section)
         })
         .build(&kit);
@@ -1140,7 +1211,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
-        .or_else(|| file_view_overlay(state, &kit));
+        .or_else(|| file_view_overlay(state, &kit))
+        .or_else(|| group_editor_overlay(state, &kit));
     let shell = row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main);
     match overlay {
         Some(overlay) => shell.child(overlay),
