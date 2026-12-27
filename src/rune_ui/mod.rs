@@ -17,7 +17,8 @@ use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, Sideba
 
 use crate::config::{ConfigStore, Session, SessionKind};
 use crate::session::protocol::{
-    CredentialResponder, HostKeyResponder, MfaResponder, RemoteEntry, SessionEvent, SessionHandle,
+    CredentialResponder, HostKeyResponder, MfaResponder, RemoteEntry, RuntimeTunnelInfo,
+    SessionEvent, SessionHandle,
 };
 use crate::sftp::{spawn_sftp, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
@@ -66,6 +67,7 @@ struct State {
     sftp_path: String,
     sftp_status: String,
     file_view: Option<(String, String)>,
+    tunnels: Vec<RuntimeTunnelInfo>,
     update_status: String,
     update_offer: Option<Box<crate::updates::Update>>,
     update_progress: Option<f32>,
@@ -113,6 +115,7 @@ impl State {
             sftp_path: String::new(),
             sftp_status: String::new(),
             file_view: None,
+            tunnels: Vec::new(),
             update_status: "更新检查未开始".to_string(),
             update_offer: None,
             update_progress: None,
@@ -247,6 +250,7 @@ impl State {
         self.sftp_path.clear();
         self.sftp_status.clear();
         self.file_view = None;
+        self.tunnels.clear();
         self.pending_host_key = None;
         self.pending_credential = None;
         self.pending_mfa = None;
@@ -437,6 +441,7 @@ impl State {
                 self.file_view = Some((name, if error.is_empty() { content } else { error }));
                 self.sftp_status = format!("已读取 {path}");
             }
+            SessionEvent::TunnelUpdate(tunnels) => self.tunnels = tunnels,
             _ => {}
         }
     }
@@ -706,6 +711,39 @@ fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
                 .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.file_view = None).build(kit)))
                 .child(col().key("file-view-content").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(content.clone()).font(kit.ty.mono).color(kit.c.text_muted))))
     )
+}
+
+fn tunnel_panel(state: &State, kit: &Kit) -> El {
+    let mut body = col().key("tunnel-list").w_full().gap(2.0);
+    if state.tunnels.is_empty() {
+        body = body.child(text("当前没有运行中的转发或 SOCKS 隧道").font(kit.ty.text_xsmall).color(kit.c.text_faint));
+    } else {
+        for tunnel in &state.tunnels {
+            let state_color = if tunnel.active { kit.c.success.fg } else { kit.c.text_faint };
+            body = body.child(
+                row()
+                    .key(format!("tunnel-{}", tunnel.id))
+                    .w_full()
+                    .h(20.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(if tunnel.active { "●" } else { "○" }).font(kit.ty.mono).color(state_color))
+                    .child(text(format!("{} {}:{}", tunnel.name, tunnel.bind_addr, tunnel.bind_port)).font(kit.ty.text_small).color(kit.c.text_muted))
+                    .child(el().grow(1.0))
+                    .child(text(tunnel.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint)),
+            );
+        }
+    }
+    col()
+        .key("tunnel-panel")
+        .w_full()
+        .max_h(180.0)
+        .gap(8.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .padding(12.0)
+        .child(text("动态隧道 / SOCKS").font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(body)
 }
 
 fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
@@ -1029,6 +1067,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             .value_text(state.update_status.clone())
             .build(&kit))
         .child(sftp_panel(state, &kit))
+        .child(tunnel_panel(state, &kit))
         .child(text(if state.sftp_status.is_empty() {
             "SFTP bootstrap waits for an SSH connection"
         } else {
