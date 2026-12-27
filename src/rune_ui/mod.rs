@@ -20,7 +20,7 @@ use crate::session::protocol::{
     CredentialResponder, HostKeyResponder, MfaResponder, RemoteEntry, RuntimeTunnelInfo,
     SessionEvent, SessionHandle,
 };
-use crate::sftp::{spawn_sftp, SftpCommand, SftpHandle};
+use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
@@ -587,6 +587,23 @@ fn parent_remote_path(path: &str) -> String {
         .to_string()
 }
 
+fn local_download_dir(store: &ConfigStore) -> String {
+    if !store.download_dir().trim().is_empty() {
+        return store.download_dir().to_string();
+    }
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        return std::path::PathBuf::from(profile)
+            .join("Downloads")
+            .to_string_lossy()
+            .into_owned();
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Keep the first Rune terminal surface readable while the full cell-grid
 /// renderer is being ported. The worker still receives and sends raw bytes.
 /// This only removes common CSI and OSC presentation sequences from the text
@@ -720,11 +737,22 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                 });
             } else {
                 let path = entry.full_path.clone();
+                let download_path = entry.full_path.clone();
                 item = item.on_press(move |state: &mut State| {
                     if let Some(handle) = &state.sftp_handle {
-                        let _ = handle.commands.send(SftpCommand::ReadText { remote: path.clone(), edit: false });
+                        handle.read_text(path.clone(), false);
                     }
                 });
+                let download_button = Button::new("下载")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |state: &mut State| {
+                        if let Some(handle) = &state.sftp_handle {
+                            let local_dir = local_download_dir(&state.store.borrow());
+                            handle.download(download_path.clone(), local_dir, DownloadConflict::KeepBoth);
+                        }
+                    })
+                    .build(kit);
+                item = item.child(download_button);
             }
             body = body.child(item);
         }
