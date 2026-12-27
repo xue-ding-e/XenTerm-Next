@@ -16,7 +16,7 @@ use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, PayloadHove
 use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, SidebarSection, TextInput};
 
 use crate::config::{ConfigStore, Session, SessionKind};
-use crate::session::protocol::{RemoteEntry, SessionEvent, SessionHandle};
+use crate::session::protocol::{HostKeyResponder, RemoteEntry, SessionEvent, SessionHandle};
 use crate::sftp::{spawn_sftp, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
@@ -63,6 +63,7 @@ struct State {
     sftp_entries: Vec<RemoteEntry>,
     sftp_path: String,
     sftp_status: String,
+    pending_host_key: Option<(String, u16, String, bool, HostKeyResponder)>,
 }
 
 thread_local! {
@@ -99,6 +100,7 @@ impl State {
             sftp_entries: Vec::new(),
             sftp_path: String::new(),
             sftp_status: String::new(),
+            pending_host_key: None,
         };
         state.refresh();
         state
@@ -222,6 +224,7 @@ impl State {
         self.sftp_entries.clear();
         self.sftp_path.clear();
         self.sftp_status.clear();
+        self.pending_host_key = None;
         self.status = "Connecting".to_string();
 
         let app = self.app_handle.clone();
@@ -294,7 +297,8 @@ impl State {
                 self.handles.remove(tab_id);
                 self.status = format!("Closed: {reason}");
             }
-            SessionEvent::HostKeyPrompt { host, port, .. } => {
+            SessionEvent::HostKeyPrompt { host, port, fingerprint, changed, responder, .. } => {
+                self.pending_host_key = Some((host.clone(), port, fingerprint, changed, responder));
                 self.status = format!("Host key confirmation required for {host}:{port}");
             }
             SessionEvent::CredentialPrompt { host, .. } => {
@@ -332,6 +336,18 @@ impl State {
                 });
             }
         });
+    }
+
+    fn answer_host_key(&mut self, accept: bool) {
+        let Some((host, port, _, _, responder)) = self.pending_host_key.take() else {
+            return;
+        };
+        responder.respond(accept);
+        self.status = if accept {
+            format!("Host key accepted for {host}:{port}")
+        } else {
+            format!("Host key rejected for {host}:{port}")
+        };
     }
 }
 
@@ -492,6 +508,35 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
         .padding(12.0)
         .child(row().w_full().center_y().child(text(format!("{title} {}", state.sftp_path)).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(up))
         .child(body)
+}
+
+fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let Some((host, port, fingerprint, changed, _)) = &state.pending_host_key else {
+        return None;
+    };
+    let warning = if *changed {
+        "服务器 Host Key 已变化，请确认这不是中间人攻击"
+    } else {
+        "这是首次看到该服务器的 Host Key，请核对指纹"
+    };
+    Some(
+        el()
+            .key("host-key-overlay")
+            .absolute(330.0, 180.0)
+            .w(620.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.warning.border)
+            .padding(20.0)
+            .child(col().gap(12.0)
+                .child(text("Host Key 确认").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(format!("{host}:{port}")).font(kit.ty.mono).color(kit.c.text_muted))
+                .child(text(warning).font(kit.ty.body).color(kit.c.warning.fg))
+                .child(text(fingerprint.clone()).font(kit.ty.mono).color(kit.c.text_faint))
+                .child(row().gap(8.0).child(el().grow(1.0))
+                    .child(Button::new("拒绝").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_host_key(false)).build(kit))
+                    .child(Button::new("接受并记住").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_host_key(true)).build(kit))))
+    )
 }
 
 fn session_detail(session: &Session) -> String {
@@ -701,7 +746,12 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
 
-    row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main)
+    let overlay = host_key_overlay(state, &kit);
+    let shell = row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main);
+    match overlay {
+        Some(overlay) => shell.child(overlay),
+        None => shell,
+    }
 }
 
 pub(crate) fn run() -> Result<()> {
