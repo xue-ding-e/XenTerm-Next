@@ -1438,6 +1438,7 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
             .child(text(state.protocol_page.empty_title()).font(kit.ty.body_medium).color(kit.c.text_base))
             .child(text(format!("点击右上角“{}”按钮添加首个连接。", state.protocol_page.new_label())).font(kit.ty.text_small).color(kit.c.text_muted));
     }
+    let cell_kit = kit.clone();
     let table = Table::new(
         |state: &State| &state.connection_table,
         |state: &mut State| &mut state.connection_table,
@@ -1452,7 +1453,7 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
         .column(TableColumn::new("address", "地址").flex(2.0).min(160.0).sortable())
         .column(TableColumn::new("info", "信息").flex(1.0).min(130.0))
         .column(TableColumn::new("operation", "操作").width(82.0).resizable(false).align(Align::End))
-        .cell(|state: &State, index, column| {
+        .cell(move |state: &State, index, column| {
             let row = manager_rows(state)[index].clone();
             let system = match row.kind { SessionKind::Local => "本地", SessionKind::Telnet => "Telnet", SessionKind::Serial => "串口", SessionKind::Ssh => "SSH" };
             match column {
@@ -1461,7 +1462,16 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
                 "name" => Cell::text(row.name),
                 "address" => Cell::text(row.detail).mono(),
                 "info" => Cell::text(if state.handles.contains_key(&row.id) { "已连接" } else { "" }).muted(),
-                "operation" => Cell::text("连接"),
+                "operation" => {
+                    let id = row.id.clone();
+                    Cell::el(Button::new("连接")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(move |state: &mut State| {
+                            state.select(id.clone());
+                            state.connect_selected();
+                        })
+                        .build(&cell_kit))
+                }
                 _ => Cell::text(""),
             }
         })
