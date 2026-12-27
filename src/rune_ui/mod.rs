@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, col, el, row, text};
@@ -1321,6 +1322,7 @@ fn session_row(item: &SessionItem, selected: bool) -> El {
         .key(format!("session-{}", item.id))
         .w_full()
         .h(40.0)
+        .long_press_delay(Duration::from_millis(380))
         .drag_threshold(5.0)
         .on_drag_payload(move |_: &State| Some(DragPayload::new(SessionDrag {
             id: payload_id.clone(),
