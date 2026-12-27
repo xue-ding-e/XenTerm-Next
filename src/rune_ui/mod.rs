@@ -63,8 +63,8 @@ struct State {
     session_search: TextEdit,
     group_editor_open: bool,
     group_edit: TextEdit,
-    term_buffer: Option<Arc<Mutex<TermBuffer>>>,
-    terminal_screen: Option<BuiltScreen>,
+    term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
+    terminal_screens: HashMap<String, BuiltScreen>,
     sftp_pending: Option<(Session, Vec<Session>)>,
     sftp_handle: Option<SftpHandle>,
     sftp_entries: Vec<RemoteEntry>,
@@ -118,8 +118,8 @@ impl State {
             session_search: TextEdit::default(),
             group_editor_open: false,
             group_edit: TextEdit::default(),
-            term_buffer: None,
-            terminal_screen: None,
+            term_buffers: HashMap::new(),
+            terminal_screens: HashMap::new(),
             sftp_pending: None,
             sftp_handle: None,
             sftp_entries: Vec::new(),
@@ -260,8 +260,8 @@ impl State {
             self.open_tabs.push(tab_id.clone());
         }
         self.terminal_output.clear();
-        self.term_buffer = Some(Arc::new(Mutex::new(TermBuffer::new(40, 120))));
-        self.terminal_screen = None;
+        self.term_buffers.insert(tab_id.clone(), Arc::new(Mutex::new(TermBuffer::new(40, 120))));
+        self.terminal_screens.remove(&tab_id);
         self.sftp_pending = (session_kind == SessionKind::Ssh).then_some(sftp_session);
         self.sftp_entries.clear();
         self.sftp_path.clear();
@@ -405,12 +405,12 @@ impl State {
             }
             SessionEvent::Output(chunk) => {
                 let reply = self
-                    .term_buffer
-                    .as_ref()
+                    .term_buffers
+                    .get(tab_id)
                     .and_then(|buffer| {
                         let mut buffer = buffer.lock().ok()?;
                         let reply = buffer.ingest(chunk.as_bytes());
-                        self.terminal_screen = Some(buffer.render());
+                        self.terminal_screens.insert(tab_id.to_string(), buffer.render());
                         Some(reply)
                     })
                     .unwrap_or_default();
@@ -434,6 +434,8 @@ impl State {
             SessionEvent::Closed(reason) => {
                 self.handles.remove(tab_id);
                 self.open_tabs.retain(|id| id != tab_id);
+                self.term_buffers.remove(tab_id);
+                self.terminal_screens.remove(tab_id);
                 self.status = format!("Closed: {reason}");
             }
             SessionEvent::HostKeyPrompt { host, port, fingerprint, changed, responder, .. } => {
@@ -1251,6 +1253,10 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             .build(&kit)
             .key("download-update")
     });
+    let active_screen = state
+        .selected
+        .as_deref()
+        .and_then(|id| state.terminal_screens.get(id));
     let restart_button = state.restart_ready.then(|| {
         Button::new("立即重启")
             .variant(ButtonVariant::Contrast)
@@ -1281,7 +1287,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .fill(kit.c.bg_deep)
                 .padding(20.0)
                 .child(text("Rune terminal surface").font(kit.ty.mono).color(kit.c.text_muted))
-                .child(match &state.terminal_screen {
+                .child(match active_screen {
                     Some(screen) => terminal_grid(screen, &kit),
                     None => text(if state.terminal_output.is_empty() {
                         "SSH / SFTP / 跳板 / SOCKS / CLI / MCP 将共用现有 automation 与 session 层"
