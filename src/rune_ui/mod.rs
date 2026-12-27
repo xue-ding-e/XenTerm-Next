@@ -55,6 +55,7 @@ struct State {
     handles: HashMap<String, SessionHandle>,
     groups: Vec<GroupItem>,
     selected: Option<String>,
+    open_tabs: Vec<String>,
     drag_over_group: Option<String>,
     status: String,
     terminal_output: String,
@@ -109,6 +110,7 @@ impl State {
             handles: HashMap::new(),
             groups: Vec::new(),
             selected: None,
+            open_tabs: Vec::new(),
             drag_over_group: None,
             status: "Rune shell ready".to_string(),
             terminal_output: String::new(),
@@ -254,6 +256,9 @@ impl State {
         };
         handle.set_resource_monitoring(true);
         self.handles.insert(tab_id.clone(), handle);
+        if !self.open_tabs.iter().any(|id| id == &tab_id) {
+            self.open_tabs.push(tab_id.clone());
+        }
         self.terminal_output.clear();
         self.term_buffer = Some(Arc::new(Mutex::new(TermBuffer::new(40, 120))));
         self.terminal_screen = None;
@@ -428,6 +433,7 @@ impl State {
             }
             SessionEvent::Closed(reason) => {
                 self.handles.remove(tab_id);
+                self.open_tabs.retain(|id| id != tab_id);
                 self.status = format!("Closed: {reason}");
             }
             SessionEvent::HostKeyPrompt { host, port, fingerprint, changed, responder, .. } => {
@@ -838,6 +844,34 @@ fn resource_panel(state: &State, kit: &Kit) -> El {
         .child(text(if state.resource_user.is_empty() { "等待远端用户" } else { state.resource_user.as_str() }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
 }
 
+fn tab_strip(state: &State, kit: &Kit) -> El {
+    let mut strip = row().key("tab-strip").w_full().h(30.0).gap(4.0).center_y();
+    if state.open_tabs.is_empty() {
+        return strip.child(text("没有打开的会话").font(kit.ty.text_xsmall).color(kit.c.text_faint));
+    }
+    for id in &state.open_tabs {
+        let label = state
+            .groups
+            .iter()
+            .flat_map(|group| group.sessions.iter())
+            .find(|session| &session.id == id)
+            .map(|session| session.name.clone())
+            .unwrap_or_else(|| id.clone());
+        let tab_id = id.clone();
+        strip = strip.child(
+            Button::new(label)
+                .variant(if state.selected.as_deref() == Some(id.as_str()) {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .on_press(move |state: &mut State| state.select(tab_id.clone()))
+                .build(kit),
+        );
+    }
+    strip
+}
+
 fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
     let Some((host, port, fingerprint, changed, _)) = &state.pending_host_key else {
         return None;
@@ -1234,6 +1268,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .gap(18.0)
         .fill(kit.c.bg_base)
         .child(row().w_full().gap(12.0).center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(refresh).child(connect))
+        .child(tab_strip(state, &kit))
         .child(text(detail).font(kit.ty.body).color(kit.c.text_muted))
         .child(progress)
         .child(
