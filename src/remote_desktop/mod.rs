@@ -5,6 +5,8 @@
 //! implement these contracts without making the UI depend on a protocol crate.
 
 pub mod fixture;
+#[cfg(feature = "remote-desktop")]
+pub mod vnc;
 mod protocol;
 
 pub use protocol::{

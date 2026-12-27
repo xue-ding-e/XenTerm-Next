@@ -17,11 +17,12 @@ rust-version = "1.88"
 # Rune is the new desktop shell on this rewrite branch. The legacy GPUI shell
 # remains available through the existing `desktop` feature while the feature
 # complete Rune replacement is brought across in vertical slices.
-default = ["rune-ui", "remote-mcp"]
+default = ["rune-ui", "remote-mcp", "remote-desktop"]
 desktop = ["dep:gpui-kit", "dep:rfd", "dep:serialport", "dep:url", "keyring/apple-native", "keyring/windows-native", "keyring/sync-secret-service"]
 rune-ui = ["dep:rune", "dep:rune-kit", "dep:rfd", "dep:serialport", "dep:url"]
 headless = ["remote-mcp"]
 remote-mcp = ["dep:rmcp", "dep:axum", "dep:jsonwebtoken", "dep:tokio-util", "dep:url"]
+remote-desktop = ["dep:vnc-rs"]
 
 [dependencies]
 # The UI toolkit.
@@ -48,6 +49,7 @@ sysinfo = "0.33"
 # uuid 1.28 requires Rust 1.89; preserve the verified Rust 1.88 headless path.
 uuid = { version = "=1.23.1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "net", "time", "fs", "signal"] }
+vnc-rs = { version = "=0.6.1", optional = true }
 # russh 0.61.2 fixes RUSTSEC-2026-0154 (unbounded ssh-agent frame allocation;
 # unreachable here, see audit.toml history). The ring feature keeps the crypto
 # backend on ring: russh's default aws-lc-rs pulls aws-lc-sys, which needs NASM
