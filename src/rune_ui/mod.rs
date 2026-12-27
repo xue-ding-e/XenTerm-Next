@@ -16,7 +16,8 @@ use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, PayloadHove
 use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, SidebarSection, TextInput};
 
 use crate::config::{ConfigStore, Session, SessionKind};
-use crate::session::protocol::{SessionEvent, SessionHandle};
+use crate::session::protocol::{RemoteEntry, SessionEvent, SessionHandle};
+use crate::sftp::{spawn_sftp, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
@@ -57,6 +58,10 @@ struct State {
     command_edit: TextEdit,
     term_buffer: Option<Arc<Mutex<TermBuffer>>>,
     terminal_screen: Option<BuiltScreen>,
+    sftp_pending: Option<(Session, Vec<Session>)>,
+    sftp_handle: Option<SftpHandle>,
+    sftp_entries: Vec<RemoteEntry>,
+    sftp_status: String,
 }
 
 thread_local! {
@@ -88,6 +93,10 @@ impl State {
             command_edit: TextEdit::default(),
             term_buffer: None,
             terminal_screen: None,
+            sftp_pending: None,
+            sftp_handle: None,
+            sftp_entries: Vec::new(),
+            sftp_status: String::new(),
         };
         state.refresh();
         state
@@ -161,6 +170,9 @@ impl State {
         if let Some(previous) = self.handles.remove(&session_id) {
             previous.close();
         }
+        if let Some(previous) = self.sftp_handle.take() {
+            let _ = previous.commands.send(SftpCommand::Close);
+        }
         let jump = match self.store.borrow().resolve_jump_chain(&session) {
             Ok(jump) => jump,
             Err(error) => {
@@ -169,6 +181,8 @@ impl State {
             }
         };
         let tab_id = session_id.clone();
+        let session_kind = session.kind;
+        let sftp_session = (session.clone(), jump.clone());
         let (handle, mut events) = match session.kind {
             SessionKind::Ssh => crate::ssh::spawn_session(
                 self.runtime.handle(),
@@ -202,6 +216,9 @@ impl State {
         self.terminal_output.clear();
         self.term_buffer = Some(Arc::new(Mutex::new(TermBuffer::new(40, 120))));
         self.terminal_screen = None;
+        self.sftp_pending = (session_kind == SessionKind::Ssh).then_some(sftp_session);
+        self.sftp_entries.clear();
+        self.sftp_status.clear();
         self.status = "Connecting".to_string();
 
         let app = self.app_handle.clone();
@@ -238,7 +255,10 @@ impl State {
     fn apply_session_event(&mut self, tab_id: &str, event: SessionEvent) {
         match event {
             SessionEvent::Status(status) => self.status = status,
-            SessionEvent::Connected => self.status = "Connected".to_string(),
+            SessionEvent::Connected => {
+                self.status = "Connected".to_string();
+                self.start_sftp_if_ready();
+            }
             SessionEvent::Output(chunk) => {
                 let reply = self
                     .term_buffer
@@ -280,8 +300,34 @@ impl State {
             SessionEvent::MfaPrompt { host, prompt, .. } => {
                 self.status = format!("MFA required for {host}: {prompt}");
             }
+            SessionEvent::SftpEntries { entries, .. } => {
+                self.sftp_entries = entries;
+                self.sftp_status = format!("{} entries", self.sftp_entries.len());
+            }
+            SessionEvent::SftpStatus(status) => self.sftp_status = status,
+            SessionEvent::SftpError(error) => self.sftp_status = error,
             _ => {}
         }
+    }
+
+    fn start_sftp_if_ready(&mut self) {
+        let Some((session, jump)) = self.sftp_pending.take() else {
+            return;
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
+        self.sftp_handle = Some(spawn_sftp(self.runtime.handle(), session, jump, tx));
+        let app = self.app_handle.clone();
+        let tab_id = self.selected.clone().unwrap_or_default();
+        self.runtime.spawn(async move {
+            while let Some(event) = rx.recv().await {
+                let Some(app) = app.clone() else { break };
+                let event_tab = tab_id.clone();
+                app.update(move |state, tx| {
+                    state.apply_session_event(&event_tab, event);
+                    tx.instant();
+                });
+            }
+        });
     }
 }
 
@@ -574,6 +620,11 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 }),
         )
         .child(row().w_full().gap(8.0).child(command_input).child(send_command))
+        .child(text(if state.sftp_status.is_empty() {
+            "SFTP bootstrap waits for an SSH connection"
+        } else {
+            state.sftp_status.as_str()
+        }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
 
     row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main)
