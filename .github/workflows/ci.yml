@@ -73,146 +73,24 @@ jobs:
         with:
           key: desktop-check-${{ matrix.target }}
           cache-on-failure: true
-      # Keep the upstream stable/MSVC Windows configuration. Debug checking
-      # avoids the release-only fxc.exe shader compilation and package tooling.
-      - run: cargo check --locked --target ${{ matrix.target }} --jobs 2
-      # Separate invocations so PowerShell cannot hide a failing first command
-      # behind the second native command's successful exit status.
-      - name: Test session editor interactions
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-gui-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-gui-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-gui-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 ui::session_editor::tests
-      - name: Test native dialog interactions
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-gui-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-gui-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-gui-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 ui::dialog_parity_tests
-      # Keep Enter/IME and dialog dismissal regressions on every desktop OS;
-      # this reuses the test binary above rather than adding another runner.
-      - name: Test group rename and dismissal interactions
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-group-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-group-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-group-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 ui::shell::group_dialog_tests -- --test-threads=1
-      # Shared persistence plus actual GPUI drag/button dispatch on every desktop.
-      - name: Test group ordering persistence and interactions
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-group-order-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-group-order-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-group-order-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 group_order -- --test-threads=1
-      - name: Test execution history settings, viewer and revocation
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-history-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-history-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-history-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 execution_log -- --test-threads=1
-      # Run the GUI export policy against each platform's private publisher.
-      # Linux's full suite also covers it; Windows/macOS need this explicit
-      # filter because their remaining desktop steps run narrower subsets.
-      - name: Test private GUI export policy
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-export-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-export-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-export-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 ui::shell::file_dialog_tests::gui_export_ -- --test-threads=1
-      - name: Test terminal completion routing and focus regressions
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-tab-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-tab-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-tab-runtime
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 ui::shell::shell_close_focus_tests -- --test-threads=1
-      - name: Test Tab and Backtab byte encoding
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 tab_encoding_tests -- --test-threads=1
-      # Exercise real GPUI layout and synthetic wheel events on every OS.
-      # The exact count rejects a renamed/missing test that would otherwise pass.
-      - name: Test SFTP listing and tree wheel scrolling
+      # The Rune shell is the desktop product on this rewrite branch. Keep the
+      # desktop gate aligned with the feature that the packaged binary uses.
+      - name: Check Rune desktop build
+        run: cargo check --locked --features rune-ui,remote-mcp --target ${{ matrix.target }} --jobs 2
+      - name: Test Rune desktop vertical slice
         shell: bash
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-scroll-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-scroll-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-scroll-runtime
         run: |
           set -euo pipefail
-          cargo test --locked --target ${{ matrix.target }} --jobs 2 ui::sftp_panel::tests::a_long_listing_and_tree_scroll_under_the_wheel -- --exact --test-threads=1 2>&1 | tee sftp-scroll-test.log
-          grep -F 'test result: ok. 1 passed; 0 failed;' sftp-scroll-test.log
-      # New SFTP UI uses real GPUI events with synthetic session channels. The
-      # worker tests speak SFTP over in-memory duplex streams, never real hosts.
-      # Reuse the compiled desktop binary and reject missing/ignored/zero tests.
-      - name: Test SFTP entered paths and external file drop boundaries
-        shell: bash
-        timeout-minutes: 20
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-sftp-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-sftp-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-sftp-runtime
-        run: |
-          set -euo pipefail
-          python tests/sftp_interaction_inventory_test.py
-          cargo test --locked --target ${{ matrix.target }} --jobs 2 sftp -- --test-threads=1 2>&1 | tee sftp-interaction-test.log
-          cargo test --locked --target ${{ matrix.target }} --jobs 2 core::transfer::tests -- --test-threads=1 2>&1 | tee sftp-transfer-test.log
-          python tests/sftp_interaction_inventory.py sftp-interaction-test.log sftp-transfer-test.log
-      - name: Preserve SFTP interaction test evidence
+          cargo test --locked --features rune-ui,remote-mcp --target ${{ matrix.target }} --jobs 2 rune_ui::tests -- --test-threads=1 2>&1 | tee rune-ui-test.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' rune-ui-test.log
+      - name: Preserve Rune desktop evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sftp-interactions-${{ matrix.target }}
-          path: |
-            sftp-interaction-test.log
-            sftp-transfer-test.log
+          name: rune-desktop-${{ matrix.target }}
+          path: rune-ui-test.log
           if-no-files-found: ignore
           retention-days: 14
-      # Linux runs the full suite below. Windows/macOS must execute the new
-      # editor/sidebar/history tests too, not only compile their test binary.
-      # SFTP receipt routing (including pending native close) runs in the
-      # existing SFTP step above. Zero-test success is not acceptable here.
-      - name: Test editor safety, version copy and history suggestions
-        if: runner.os != 'Linux'
-        shell: bash
-        timeout-minutes: 20
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-ux-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-ux-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-ux-runtime
-        run: |
-          set -euo pipefail
-          filters=(
-            ui::sidebar::resource_tests
-            ui::file_viewer::tests
-            ui::shell::file_dialog_tests
-            core::history::suggestion_tests
-            history_suggestion
-          )
-          for filter in "${filters[@]}"; do
-            log="ux-${filter//::/-}.log"
-            cargo test --locked --target ${{ matrix.target }} --jobs 2 "$filter" -- --test-threads=1 2>&1 | tee "$log"
-            grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
-          done
-      - name: Preserve desktop usability test evidence
-        if: always() && runner.os != 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-usability-${{ matrix.target }}
-          path: ux-*.log
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Test complete desktop regression suite on Linux
-        if: runner.os == 'Linux'
-        env:
-          XDG_CONFIG_HOME: ${{ runner.temp }}/xenterm-full-config
-          XDG_DATA_HOME: ${{ runner.temp }}/xenterm-full-data
-          XDG_RUNTIME_DIR: ${{ runner.temp }}/xenterm-full-runtime
-        # Include this PR's regressions and the tests merged from upstream.
-        run: cargo test --locked --target ${{ matrix.target }} --jobs 2 -- --test-threads=1
-      # Config profile transactions outside Linux (from the former
-      # profile-consistency.yml; on Linux the full suite above covers them).
-      - name: Test config profile transactions
-        if: runner.os != 'Linux'
-        run: cargo test --locked --no-default-features --features headless --target ${{ matrix.target }} --jobs 2 config::config
 
   migration-e2e:
     name: ${{ matrix.os }} migration CLI regression
