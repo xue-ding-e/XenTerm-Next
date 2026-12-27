@@ -12,10 +12,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, PayloadHoverPhase, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, SidebarSection, TextInput};
+use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Sidebar, SidebarRow, SidebarSection, TextInput};
 
-use crate::config::{ConfigStore, Session, SessionKind};
+use crate::config::{ConfigStore, Secret, Session, SessionKind};
 use crate::session::protocol::{
     CredentialResponder, HostKeyResponder, MfaResponder, RemoteEntry, RuntimeTunnelInfo,
     SessionEvent, SessionHandle,
@@ -24,6 +24,50 @@ use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
+
+/// The protocol workbench shown by Xterminal. The manager changes protocol
+/// context before it changes the connection list, so each page keeps its own
+/// search, grouping and empty state in one predictable shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProtocolPage {
+    Ssh,
+    Rdp,
+    Telnet,
+    Forward,
+    Vnc,
+}
+
+impl ProtocolPage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::Rdp => "RDP",
+            Self::Telnet => "Telnet",
+            Self::Forward => "隧道",
+            Self::Vnc => "VNC",
+        }
+    }
+
+    fn empty_title(self) -> &'static str {
+        match self {
+            Self::Ssh => "暂无收藏连接",
+            Self::Rdp => "暂无RDP连接",
+            Self::Telnet => "暂无Telnet连接",
+            Self::Forward => "暂无运行中的隧道",
+            Self::Vnc => "暂无VNC连接",
+        }
+    }
+
+    fn new_label(self) -> &'static str {
+        match self {
+            Self::Ssh => "新建SSH连接",
+            Self::Rdp => "新建RDP连接",
+            Self::Telnet => "新建Telnet连接",
+            Self::Forward => "新建隧道",
+            Self::Vnc => "新建VNC连接",
+        }
+    }
+}
 
 /// A payload produced by a long press and drag on a saved session row.
 ///
@@ -40,6 +84,7 @@ struct SessionItem {
     id: String,
     name: String,
     detail: String,
+    kind: SessionKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +99,7 @@ struct State {
     app_handle: Option<AppHandle<State>>,
     handles: HashMap<String, SessionHandle>,
     groups: Vec<GroupItem>,
+    protocol_page: ProtocolPage,
     selected: Option<String>,
     open_tabs: Vec<String>,
     drag_over_group: Option<String>,
@@ -63,6 +109,12 @@ struct State {
     session_search: TextEdit,
     group_editor_open: bool,
     group_edit: TextEdit,
+    connection_editor_open: bool,
+    connection_name_edit: TextEdit,
+    connection_host_edit: TextEdit,
+    connection_port_edit: TextEdit,
+    connection_user_edit: TextEdit,
+    connection_password_edit: TextEdit,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
     terminal_screens: HashMap<String, BuiltScreen>,
     sftp_pending: Option<(Session, Vec<Session>)>,
@@ -109,6 +161,7 @@ impl State {
             app_handle: None,
             handles: HashMap::new(),
             groups: Vec::new(),
+            protocol_page: ProtocolPage::Ssh,
             selected: None,
             open_tabs: Vec::new(),
             drag_over_group: None,
@@ -118,6 +171,12 @@ impl State {
             session_search: TextEdit::default(),
             group_editor_open: false,
             group_edit: TextEdit::default(),
+            connection_editor_open: false,
+            connection_name_edit: TextEdit::default(),
+            connection_host_edit: TextEdit::default(),
+            connection_port_edit: TextEdit::default(),
+            connection_user_edit: TextEdit::default(),
+            connection_password_edit: TextEdit::default(),
             term_buffers: HashMap::new(),
             terminal_screens: HashMap::new(),
             sftp_pending: None,
@@ -305,6 +364,45 @@ impl State {
         handle.send_raw(format!("{command}\r").into_bytes());
         self.command_edit.replace_text("");
         self.status = format!("Sent: {command}");
+    }
+
+    /// Send raw terminal input from the focused Rune surface. The command bar is
+    /// still available as a convenience, but it is no longer the terminal's only
+    /// input path.
+    fn send_terminal_key(&mut self, event: &KeyEvent) -> bool {
+        let Some(session_id) = self.selected.clone() else { return false };
+        let Some(handle) = self.handles.get(&session_id) else { return false };
+        let mut bytes = match &event.key {
+            Key::Text(text) => text.as_bytes().to_vec(),
+            Key::Enter => vec![b'\r'],
+            Key::Tab => vec![b'\t'],
+            Key::Backspace => vec![0x7f],
+            Key::Escape => vec![0x1b],
+            Key::Delete => b"\x1b[3~".to_vec(),
+            Key::Insert => b"\x1b[2~".to_vec(),
+            Key::Home => b"\x1b[H".to_vec(),
+            Key::End => b"\x1b[F".to_vec(),
+            Key::PageUp => b"\x1b[5~".to_vec(),
+            Key::PageDown => b"\x1b[6~".to_vec(),
+            Key::Up => b"\x1b[A".to_vec(),
+            Key::Down => b"\x1b[B".to_vec(),
+            Key::Right => b"\x1b[C".to_vec(),
+            Key::Left => b"\x1b[D".to_vec(),
+            _ => return false,
+        };
+        if event.mods.ctrl || event.mods.cmd {
+            if let Key::Text(text) = &event.key {
+                if let Some(byte) = text.as_bytes().first().copied() {
+                    bytes = vec![byte.to_ascii_uppercase() & 0x1f];
+                }
+            }
+        } else if event.mods.alt {
+            let mut prefixed = vec![0x1b];
+            prefixed.extend(bytes);
+            bytes = prefixed;
+        }
+        handle.send_raw(bytes);
+        true
     }
 
     fn check_updates(&mut self) {
@@ -559,6 +657,49 @@ impl State {
         self.group_editor_open = false;
         self.refresh();
         self.status = "分组已保存".to_string();
+    }
+
+    fn open_connection_editor(&mut self) {
+        if !matches!(self.protocol_page, ProtocolPage::Ssh | ProtocolPage::Telnet) {
+            self.status = format!("{} 连接编辑器正在接入", self.protocol_page.label());
+            return;
+        }
+        self.connection_name_edit.replace_text("");
+        self.connection_host_edit.replace_text("");
+        self.connection_port_edit.replace_text(if self.protocol_page == ProtocolPage::Telnet { "23" } else { "22" });
+        self.connection_user_edit.replace_text("root");
+        self.connection_password_edit.replace_text("");
+        self.connection_editor_open = true;
+    }
+
+    fn save_connection(&mut self) {
+        let name = self.connection_name_edit.text.trim().to_string();
+        let host = self.connection_host_edit.text.trim().to_string();
+        if name.is_empty() || host.is_empty() {
+            self.status = "名称和地址不能为空".to_string();
+            return;
+        }
+        let port = self.connection_port_edit.text.trim().parse::<u16>().unwrap_or_else(|_| {
+            if self.protocol_page == ProtocolPage::Telnet { 23 } else { 22 }
+        });
+        let mut session = Session::new_empty();
+        session.name = name;
+        session.host = host;
+        session.port = port;
+        session.user = self.connection_user_edit.text.trim().to_string();
+        session.password = Secret::new(self.connection_password_edit.text.clone());
+        session.kind = if self.protocol_page == ProtocolPage::Telnet { SessionKind::Telnet } else { SessionKind::Ssh };
+        let id = session.id.clone();
+        let result = self.store.borrow_mut().upsert_and_save(session);
+        match result {
+            Ok(()) => {
+                self.connection_editor_open = false;
+                self.refresh();
+                self.selected = Some(id);
+                self.status = "连接已保存".to_string();
+            }
+            Err(error) => self.status = format!("保存连接失败: {error}"),
+        }
     }
 
     fn restart_after_update(&mut self) {
@@ -940,6 +1081,67 @@ fn group_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
     )
 }
 
+fn connection_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
+    if !state.connection_editor_open { return None }
+    let name = TextInput::new(&state.connection_name_edit)
+        .label("名称")
+        .placeholder("例如：月团团生产服务器")
+        .on_edit(|state: &mut State| &mut state.connection_name_edit)
+        .build(kit)
+        .key("connection-name");
+    let host = TextInput::new(&state.connection_host_edit)
+        .label("地址")
+        .placeholder("服务器地址或 IP")
+        .on_edit(|state: &mut State| &mut state.connection_host_edit)
+        .build(kit)
+        .key("connection-host");
+    let port = TextInput::new(&state.connection_port_edit)
+        .label("端口")
+        .placeholder("22")
+        .on_edit(|state: &mut State| &mut state.connection_port_edit)
+        .build(kit)
+        .key("connection-port");
+    let user = TextInput::new(&state.connection_user_edit)
+        .label("用户名")
+        .placeholder("root")
+        .on_edit(|state: &mut State| &mut state.connection_user_edit)
+        .build(kit)
+        .key("connection-user");
+    let secret = TextInput::new(&state.connection_password_edit)
+        .label("密码")
+        .placeholder("可选")
+        .secure()
+        .on_edit(|state: &mut State| &mut state.connection_password_edit)
+        .build(kit)
+        .key("connection-password");
+    Some(
+        el()
+            .key("connection-editor-overlay")
+            .absolute(220.0, 90.0)
+            .w(720.0)
+            .h(620.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.border_base)
+            .padding(20.0)
+            .child(col().w_full().h_full().gap(12.0)
+                .child(row().w_full().center_y()
+                    .child(text(format!("新建{}连接", state.protocol_page.label())).font(kit.ty.body_medium).color(kit.c.text_base))
+                    .child(el().grow(1.0))
+                    .child(Button::new("×").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.connection_editor_open = false).build(kit)))
+                .child(text("基础").font(kit.ty.text_small).color(kit.c.text_muted))
+                .child(name)
+                .child(row().w_full().gap(10.0).child(host).child(port))
+                .child(user)
+                .child(secret)
+                .child(el().grow(1.0))
+                .child(row().w_full().gap(8.0)
+                    .child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.connection_editor_open = false).build(kit))
+                    .child(Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.save_connection()).build(kit))))
+    )
+}
+
 fn credential_overlay(state: &State, kit: &Kit) -> Option<El> {
     let Some((_, host, _)) = &state.pending_credential else {
         return None;
@@ -1085,6 +1287,7 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
                 id: session.id.clone(),
                 name: session.name.clone(),
                 detail: session_detail(session),
+                kind: session.kind,
             });
             continue;
         };
@@ -1096,6 +1299,7 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
                 session.name.clone()
             },
             detail: session_detail(session),
+            kind: session.kind,
         });
     }
 
@@ -1159,169 +1363,187 @@ fn group_section(state: &State, group: &GroupItem, kit: &Kit) -> El {
     section
 }
 
-fn view(state: &State, _: &mut Cx<State>) -> El {
-    let kit = Kit::neutral(true);
+fn protocol_matches(page: ProtocolPage, kind: SessionKind) -> bool {
+    match page {
+        ProtocolPage::Ssh => matches!(kind, SessionKind::Ssh | SessionKind::Local | SessionKind::Serial),
+        ProtocolPage::Telnet => kind == SessionKind::Telnet,
+        ProtocolPage::Rdp | ProtocolPage::Forward | ProtocolPage::Vnc => false,
+    }
+}
+
+fn protocol_tabs(state: &State, kit: &Kit) -> El {
+    [ProtocolPage::Ssh, ProtocolPage::Rdp, ProtocolPage::Telnet, ProtocolPage::Forward, ProtocolPage::Vnc]
+        .into_iter()
+        .fold(row().key("protocol-tabs").w_full().h(42.0).gap(4.0).items_center(), |tabs, page| {
+            let active = state.protocol_page == page;
+            tabs.child(
+                Button::new(page.label())
+                    .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
+                    .on_press(move |state: &mut State| {
+                        state.protocol_page = page;
+                        state.selected = None;
+                        state.status = format!("{} 工作台", page.label());
+                    })
+                    .build(kit)
+                    .key(format!("protocol-tab-{}", page.label())),
+            )
+        })
+}
+
+fn filtered_groups(state: &State) -> Vec<GroupItem> {
     let query = state.session_search.text.trim().to_lowercase();
-    let visible_groups: Vec<GroupItem> = state.groups.iter().filter_map(|group| {
-        let sessions = group
-            .sessions
-            .iter()
-            .filter(|session| {
-                query.is_empty()
+    state.groups.iter().filter_map(|group| {
+        let sessions = group.sessions.iter().filter(|session| {
+            protocol_matches(state.protocol_page, session.kind)
+                && (query.is_empty()
                     || session.name.to_lowercase().contains(&query)
-                    || session.detail.to_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        (query.is_empty() || !sessions.is_empty()).then_some(GroupItem {
+                    || session.detail.to_lowercase().contains(&query))
+        }).cloned().collect::<Vec<_>>();
+        (!sessions.is_empty() || query.is_empty()).then_some(GroupItem {
             name: group.name.clone(),
             sessions,
         })
-    }).collect();
+    }).collect()
+}
+
+fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
     let search = TextInput::new(&state.session_search)
-        .label("搜索会话")
+        .label("搜索")
         .placeholder("搜索会话或地址")
-        .width(None)
         .on_edit(|state: &mut State| &mut state.session_search)
-        .build(&kit)
+        .build(kit)
         .key("session-search");
-    let sidebar_header = row()
+    let header = row()
         .w_full()
         .gap(6.0)
-        .child(search)
-        .child(Button::new("新分组").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.open_group_editor()).build(&kit).key("new-group"));
-    let sidebar = visible_groups
-        .iter()
-        .map(|group| group_section(state, group, &kit))
-        .fold(Sidebar::new().label("XenTerm sessions").header(sidebar_header), |sidebar, section| {
-            sidebar.child(section)
-        })
-        .build(&kit);
+        .child(search);
+    groups.iter().map(|group| group_section(state, group, kit))
+        .fold(Sidebar::new().label("全部").header(header), |sidebar, section| sidebar.child(section))
+        .build(kit)
+}
 
+fn connection_table(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
+    let header = row()
+        .key("connection-table-header")
+        .w_full()
+        .h(38.0)
+        .gap(10.0)
+        .padding(10.0)
+        .fill(kit.c.layer_02)
+        .child(text("系统").font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(text("延迟").font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(text("名称").font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(el().grow(1.0))
+        .child(text("地址").font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(text("信息").font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(text("操作").font(kit.ty.text_small).color(kit.c.text_muted));
+    let mut body = col().key("connection-table-body").w_full().gap(1.0);
+    let mut count = 0;
+    for item in groups.iter().flat_map(|group| group.sessions.iter()) {
+        count += 1;
+        let id = item.id.clone();
+        let connect_id = item.id.clone();
+        let selected = state.selected.as_deref() == Some(item.id.as_str());
+        let system = match item.kind {
+            SessionKind::Local => "本地",
+            SessionKind::Telnet => "Telnet",
+            SessionKind::Serial => "串口",
+            SessionKind::Ssh => "SSH",
+        };
+        let row_el = row()
+            .key(format!("connection-row-{}", item.id))
+            .w_full()
+            .h(52.0)
+            .gap(10.0)
+            .padding(10.0)
+            .fill(if selected { kit.c.layer_02 } else { kit.c.bg_base })
+            .on_press(move |state: &mut State| state.select(id.clone()))
+            .child(text(system).font(kit.ty.text_small).color(kit.c.text_muted))
+            .child(text("—").font(kit.ty.text_small).color(kit.c.text_faint))
+            .child(text(item.name.clone()).font(kit.ty.body_medium).color(kit.c.text_base))
+            .child(el().grow(1.0))
+            .child(text(item.detail.clone()).font(kit.ty.text_small).color(kit.c.text_muted))
+            .child(text(if state.handles.contains_key(&item.id) { "已连接" } else { "" }).font(kit.ty.text_small).color(kit.c.success.fg))
+            .child(Button::new("连接").variant(ButtonVariant::Contrast).on_press(move |state: &mut State| {
+                state.select(connect_id.clone());
+                state.connect_selected();
+            }).build(kit));
+        body = body.child(row_el);
+    }
+    if count == 0 {
+        body = body.child(col().key("connection-empty").w_full().h(280.0).padding(70.0)
+            .child(text(ProtocolPage::Ssh.empty_title()).font(kit.ty.body_medium).color(kit.c.text_base))
+            .child(text("点击表格星标收藏常用连接，或使用右上角新建按钮。").font(kit.ty.text_small).color(kit.c.text_muted)));
+    }
+    col().key("connection-table").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base)
+        .child(header).child(body)
+}
+
+fn manager_workspace(state: &State, kit: &Kit) -> El {
+    let groups = filtered_groups(state);
+    let new_label = state.protocol_page.new_label();
+    let toolbar = row()
+        .key("manager-toolbar")
+        .w_full()
+        .h(44.0)
+        .gap(8.0)
+        .center_y()
+        .child(Button::new("全部").variant(ButtonVariant::GhostMuted).build(kit))
+        .child(Button::new("+ 分组").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.open_group_editor()).build(kit).w(76.0))
+        .child(el().grow(1.0))
+        .child(Button::new("刷新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit))
+        .child(Button::new(new_label).variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.open_connection_editor()).build(kit));
+    row().key("manager-body").w_full().h_full().gap(12.0)
+        .child(col().key("manager-sidebar").w(300.0).h_full().child(session_sidebar(state, &groups, kit)))
+        .child(col().key("manager-content").w_full().h_full().grow(1.0).gap(12.0)
+            .child(toolbar)
+            .child(connection_table(state, &groups, kit)))
+}
+
+fn terminal_workspace(state: &State, kit: &Kit) -> El {
     let selected = state.selected_session();
-    let title = selected
-        .map(|session| session.name.as_str())
-        .unwrap_or("选择一个会话");
-    let detail = selected
-        .map(|session| session.detail.as_str())
-        .unwrap_or("从左侧分组选择会话，长按并拖拽到另一个分组即可移动");
-    let connect = Button::new("连接")
-        .variant(ButtonVariant::Contrast)
-        .on_press(|state: &mut State| state.connect_selected())
-        .build(&kit)
-        .key("connect");
-    let refresh = Button::new("刷新")
-        .variant(ButtonVariant::Ghost)
-        .on_press(|state: &mut State| {
-            state.refresh();
-            state.status = "Session list refreshed".to_string();
-        })
-        .build(&kit)
-        .key("refresh");
-    let progress = Progress::new(Some(1.0))
-        .label("Rune rewrite foundation")
-        .value_text("核心能力保持在共享后端")
-        .build(&kit);
+    let title = selected.map(|session| session.name.as_str()).unwrap_or("选择一个会话");
+    let detail = selected.map(|session| session.detail.as_str()).unwrap_or("终端");
+    let active_screen = state.selected.as_deref().and_then(|id| state.terminal_screens.get(id));
     let command_input = TextInput::new(&state.command_edit)
         .label("Command")
         .placeholder("输入命令，按 Enter 发送")
         .on_edit(|state: &mut State| &mut state.command_edit)
         .on_key_preview(|state: &mut State, event, _| {
-            if event.key == Key::Enter {
-                state.submit_command();
-                true
-            } else {
-                false
-            }
+            if event.key == Key::Enter { state.submit_command(); true } else { false }
         })
-        .build(&kit)
+        .build(kit)
         .key("command-input");
-    let send_command = Button::new("发送")
-        .variant(ButtonVariant::Contrast)
-        .on_press(|state: &mut State| state.submit_command())
-        .build(&kit)
-        .key("send-command");
-    let update_check = Button::new("检查更新")
-        .variant(ButtonVariant::Ghost)
-        .on_press(|state: &mut State| state.check_updates())
-        .build(&kit)
-        .key("check-updates");
-    let update_download = state.update_offer.as_ref().map(|_| {
-        Button::new("下载更新")
-            .variant(ButtonVariant::Contrast)
-            .on_press(|state: &mut State| state.download_update())
-            .build(&kit)
-            .key("download-update")
-    });
-    let active_screen = state
-        .selected
-        .as_deref()
-        .and_then(|id| state.terminal_screens.get(id));
-    let restart_button = state.restart_ready.then(|| {
-        Button::new("立即重启")
-            .variant(ButtonVariant::Contrast)
-            .on_press(|state: &mut State| state.restart_after_update())
-            .build(&kit)
-            .key("restart-after-update")
-    });
-
-    let main = col()
-        .key("main-pane")
-        .w_full()
-        .h_full()
-        .grow(1.0)
-        .padding(28.0)
-        .gap(18.0)
-        .fill(kit.c.bg_base)
-        .child(row().w_full().gap(12.0).center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(refresh).child(connect))
-        .child(tab_strip(state, &kit))
-        .child(text(detail).font(kit.ty.body).color(kit.c.text_muted))
-        .child(progress)
-        .child(
-            col()
-                .key("terminal-surface")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .radius(kit.radius.md)
-                .fill(kit.c.bg_deep)
-                .padding(20.0)
-                .child(text("Rune terminal surface").font(kit.ty.mono).color(kit.c.text_muted))
-                .child(match active_screen {
-                    Some(screen) => terminal_grid(screen, &kit),
-                    None => text(if state.terminal_output.is_empty() {
-                        "SSH / SFTP / 跳板 / SOCKS / CLI / MCP 将共用现有 automation 与 session 层"
-                    } else {
-                        state.terminal_output.as_str()
-                    }).font(kit.ty.mono).color(kit.c.text_faint),
-                }),
-        )
-        .child(row().w_full().gap(8.0).child(command_input).child(send_command))
-        .child(row().w_full().gap(8.0).child(update_check).children(update_download).children(restart_button))
-        .child(Progress::new(state.update_progress)
-            .label("更新")
-            .value_text(state.update_status.clone())
-            .build(&kit))
-        .child(sftp_panel(state, &kit))
-        .child(tunnel_panel(state, &kit))
-        .child(resource_panel(state, &kit))
-        .child(text(if state.sftp_status.is_empty() {
-            "SFTP bootstrap waits for an SSH connection"
-        } else {
-            state.sftp_status.as_str()
-        }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
+    let restart_button = state.restart_ready.then(|| Button::new("立即重启").variant(ButtonVariant::Contrast)
+        .on_press(|state: &mut State| state.restart_after_update()).build(kit));
+    let main = col().key("terminal-workspace").w_full().h_full().grow(1.0).padding(20.0).gap(12.0)
+        .child(row().w_full().center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("刷新").variant(ButtonVariant::Ghost).build(kit)).child(Button::new("断开").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(id) = state.selected.clone() { if let Some(handle) = state.handles.remove(&id) { handle.close(); } } }).build(kit)))
+        .child(tab_strip(state, kit))
+        .child(text(detail).font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
+            .focusable(true)
+            .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
+            .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(state.terminal_output.as_str()).font(kit.ty.mono).color(kit.c.text_faint) }))
+        .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
+        .child(row().w_full().gap(8.0).child(Button::new("检查更新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.check_updates()).build(kit)).children(restart_button))
+        .child(sftp_panel(state, kit)).child(tunnel_panel(state, kit)).child(resource_panel(state, kit))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
+    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit))).child(main)
+}
 
+fn view(state: &State, _: &mut Cx<State>) -> El {
+    let kit = Kit::neutral(true);
+    let body = if state.open_tabs.is_empty() { manager_workspace(state, &kit) } else { terminal_workspace(state, &kit) };
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
         .or_else(|| file_view_overlay(state, &kit))
+        .or_else(|| connection_editor_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
-    let shell = row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main);
-    match overlay {
-        Some(overlay) => shell.child(overlay),
-        None => shell,
-    }
+    let shell = col().key("rune-shell").w_full().h_full().fill(kit.c.page)
+        .child(protocol_tabs(state, &kit))
+        .child(body);
+    match overlay { Some(overlay) => shell.child(overlay), None => shell }
 }
 
 pub(crate) fn run() -> Result<()> {
