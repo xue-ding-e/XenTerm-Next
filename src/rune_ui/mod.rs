@@ -9,14 +9,15 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use rune::{App, AppHandle, AppSpec, Cx, DragPayload, El, Key, PayloadHoverPhase, TextEdit, col, el, row, text};
+use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, PayloadHoverPhase, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, SidebarSection, TextInput};
 
 use crate::config::{ConfigStore, Session, SessionKind};
 use crate::session::protocol::{SessionEvent, SessionHandle};
+use crate::terminal::{BuiltScreen, TermBuffer};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
 
@@ -54,6 +55,8 @@ struct State {
     status: String,
     terminal_output: String,
     command_edit: TextEdit,
+    term_buffer: Option<Arc<Mutex<TermBuffer>>>,
+    terminal_screen: Option<BuiltScreen>,
 }
 
 thread_local! {
@@ -83,6 +86,8 @@ impl State {
             status: "Rune shell ready".to_string(),
             terminal_output: String::new(),
             command_edit: TextEdit::default(),
+            term_buffer: None,
+            terminal_screen: None,
         };
         state.refresh();
         state
@@ -195,6 +200,8 @@ impl State {
         handle.set_resource_monitoring(false);
         self.handles.insert(tab_id.clone(), handle);
         self.terminal_output.clear();
+        self.term_buffer = Some(Arc::new(Mutex::new(TermBuffer::new(40, 120))));
+        self.terminal_screen = None;
         self.status = "Connecting".to_string();
 
         let app = self.app_handle.clone();
@@ -233,6 +240,21 @@ impl State {
             SessionEvent::Status(status) => self.status = status,
             SessionEvent::Connected => self.status = "Connected".to_string(),
             SessionEvent::Output(chunk) => {
+                let reply = self
+                    .term_buffer
+                    .as_ref()
+                    .and_then(|buffer| {
+                        let mut buffer = buffer.lock().ok()?;
+                        let reply = buffer.ingest(chunk.as_bytes());
+                        self.terminal_screen = Some(buffer.render());
+                        Some(reply)
+                    })
+                    .unwrap_or_default();
+                if !reply.is_empty() {
+                    if let Some(handle) = self.handles.get(tab_id) {
+                        handle.send_raw(reply);
+                    }
+                }
                 self.terminal_output.push_str(&strip_terminal_controls(&chunk));
                 const MAX_RUNE_OUTPUT: usize = 256 * 1024;
                 if self.terminal_output.len() > MAX_RUNE_OUTPUT {
@@ -306,6 +328,51 @@ fn strip_terminal_controls(input: &str) -> String {
         i += ch.len_utf8();
     }
     output
+}
+
+fn terminal_grid(screen: &BuiltScreen, kit: &Kit) -> El {
+    let mut lines: Vec<El> = Vec::new();
+    let mut current_row = -1;
+    let mut current_col = 0;
+    let mut line = row().key("terminal-row-0").w_full().h(18.0).font(kit.ty.mono);
+    for span in &screen.spans {
+        if span.row != current_row {
+            if current_row >= 0 {
+                lines.push(line);
+            }
+            current_row = span.row;
+            current_col = 0;
+            line = row()
+                .key(format!("terminal-row-{current_row}"))
+                .w_full()
+                .h(18.0)
+                .font(kit.ty.mono);
+        }
+        if span.col > current_col {
+            line = line.child(text(" ".repeat((span.col - current_col) as usize)).font(kit.ty.mono));
+        }
+        let color = Color {
+            r: f32::from(span.fg.r) / 255.0,
+            g: f32::from(span.fg.g) / 255.0,
+            b: f32::from(span.fg.b) / 255.0,
+            a: f32::from(span.fg.a) / 255.0,
+        };
+        let font = if span.bold { kit.ty.body_medium } else { kit.ty.mono };
+        line = line.child(text(span.text.clone()).font(font).color(color));
+        current_col = span.col + span.cells;
+    }
+    if current_row >= 0 {
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(text(" ").font(kit.ty.mono));
+    }
+    col()
+        .key("terminal-grid")
+        .w_full()
+        .h_full()
+        .gap(0.0)
+        .children(lines)
 }
 
 fn session_detail(session: &Session) -> String {
@@ -497,11 +564,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .fill(kit.c.bg_deep)
                 .padding(20.0)
                 .child(text("Rune terminal surface").font(kit.ty.mono).color(kit.c.text_muted))
-                .child(text(if state.terminal_output.is_empty() {
-                    "SSH / SFTP / 跳板 / SOCKS / CLI / MCP 将共用现有 automation 与 session 层"
-                } else {
-                    state.terminal_output.as_str()
-                }).font(kit.ty.mono).color(kit.c.text_faint)),
+                .child(match &state.terminal_screen {
+                    Some(screen) => terminal_grid(screen, &kit),
+                    None => text(if state.terminal_output.is_empty() {
+                        "SSH / SFTP / 跳板 / SOCKS / CLI / MCP 将共用现有 automation 与 session 层"
+                    } else {
+                        state.terminal_output.as_str()
+                    }).font(kit.ty.mono).color(kit.c.text_faint),
+                }),
         )
         .child(row().w_full().gap(8.0).child(command_input).child(send_command))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
