@@ -832,6 +832,10 @@ impl State {
     }
 
     fn open_connection_editor(&mut self) {
+        if self.protocol_page == ProtocolPage::Forward {
+            self.status = "隧道编辑器正在接入，已连接 SSH 的动态转发面板可用".to_string();
+            return;
+        }
         self.connection_editing_id = None;
         self.connection_name_edit.replace_text("");
         self.connection_host_edit.replace_text("");
