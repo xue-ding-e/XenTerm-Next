@@ -421,6 +421,46 @@ fn terminal_grid(screen: &BuiltScreen, kit: &Kit) -> El {
         .children(lines)
 }
 
+fn sftp_panel(state: &State, kit: &Kit) -> El {
+    let title = if state.sftp_entries.is_empty() {
+        "SFTP"
+    } else {
+        "SFTP 目录"
+    };
+    let mut body = col().key("sftp-list").w_full().gap(2.0);
+    if state.sftp_entries.is_empty() {
+        body = body.child(text(if state.sftp_status.is_empty() {
+            "连接 SSH 后将显示远程目录"
+        } else {
+            state.sftp_status.as_str()
+        }).font(kit.ty.text_xsmall).color(kit.c.text_faint));
+    } else {
+        for entry in state.sftp_entries.iter().take(24) {
+            let marker = if entry.is_dir { "▸" } else { " " };
+            body = body.child(
+                row()
+                    .key(format!("sftp-entry-{}", entry.full_path))
+                    .w_full()
+                    .h(20.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(marker).font(kit.ty.mono).color(kit.c.icon_muted))
+                    .child(text(entry.name.clone()).font(kit.ty.text_small).color(kit.c.text_muted)),
+            );
+        }
+    }
+    col()
+        .key("sftp-panel")
+        .w_full()
+        .max_h(220.0)
+        .gap(8.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .padding(12.0)
+        .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(body)
+}
+
 fn session_detail(session: &Session) -> String {
     match session.kind {
         SessionKind::Ssh => format!("{}@{}:{}", session.user, session.host, session.port),
@@ -620,6 +660,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 }),
         )
         .child(row().w_full().gap(8.0).child(command_input).child(send_command))
+        .child(sftp_panel(state, &kit))
         .child(text(if state.sftp_status.is_empty() {
             "SFTP bootstrap waits for an SSH connection"
         } else {
