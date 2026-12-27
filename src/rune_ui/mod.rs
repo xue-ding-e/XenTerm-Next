@@ -6,14 +6,15 @@
 
 #![cfg(feature = "rune-ui")]
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, ScrollSpec, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Sidebar, SidebarRow, SidebarSection, TextInput};
+use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, ScrollSpec, TextEdit, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Cell, Kit, Sidebar, SidebarRow, SidebarSection, Table, TableColumn, TableState, TextInput};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
 use crate::session::protocol::{
@@ -100,6 +101,7 @@ struct State {
     handles: HashMap<String, SessionHandle>,
     groups: Vec<GroupItem>,
     protocol_page: ProtocolPage,
+    connection_table: TableState,
     selected: Option<String>,
     open_tabs: Vec<String>,
     drag_over_group: Option<String>,
@@ -162,6 +164,7 @@ impl State {
             handles: HashMap::new(),
             groups: Vec::new(),
             protocol_page: ProtocolPage::Ssh,
+            connection_table: TableState::new(),
             selected: None,
             open_tabs: Vec::new(),
             drag_over_group: None,
@@ -1423,62 +1426,53 @@ fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
         .build(kit)
 }
 
-fn connection_table(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
-    let header = row()
-        .key("connection-table-header")
-        .w_full()
-        .h(38.0)
-        .gap(10.0)
-        .padding(10.0)
-        .fill(kit.c.layer_02)
-        .child(text("系统").font(kit.ty.text_small).color(kit.c.text_muted))
-        .child(text("延迟").font(kit.ty.text_small).color(kit.c.text_muted))
-        .child(text("名称").font(kit.ty.text_small).color(kit.c.text_muted))
-        .child(el().grow(1.0))
-        .child(text("地址").font(kit.ty.text_small).color(kit.c.text_muted))
-        .child(text("信息").font(kit.ty.text_small).color(kit.c.text_muted))
-        .child(text("操作").font(kit.ty.text_small).color(kit.c.text_muted));
-    let mut body = col().key("connection-table-body").w_full().gap(1.0);
-    let mut count = 0;
-    for item in groups.iter().flat_map(|group| group.sessions.iter()) {
-        count += 1;
-        let id = item.id.clone();
-        let connect_id = item.id.clone();
-        let selected = state.selected.as_deref() == Some(item.id.as_str());
-        let system = match item.kind {
-            SessionKind::Local => "本地",
-            SessionKind::Telnet => "Telnet",
-            SessionKind::Serial => "串口",
-            SessionKind::Ssh => "SSH",
-        };
-        let row_el = row()
-            .key(format!("connection-row-{}", item.id))
-            .w_full()
-            .h(52.0)
-            .gap(10.0)
-            .padding(10.0)
-            .fill(if selected { kit.c.layer_02 } else { kit.c.bg_base })
-            .on_press(move |state: &mut State| state.select(id.clone()))
-            .child(text(system).font(kit.ty.text_small).color(kit.c.text_muted))
-            .child(text("—").font(kit.ty.text_small).color(kit.c.text_faint))
-            .child(text(item.name.clone()).font(kit.ty.body_medium).color(kit.c.text_base))
-            .child(el().grow(1.0))
-            .child(text(item.detail.clone()).font(kit.ty.text_small).color(kit.c.text_muted))
-            .child(text(if state.handles.contains_key(&item.id) { "已连接" } else { "" }).font(kit.ty.text_small).color(kit.c.success.fg))
-            .child(Button::new("连接").variant(ButtonVariant::Contrast).on_press(move |state: &mut State| {
-                state.select(connect_id.clone());
-                state.connect_selected();
-            }).build(kit));
-        body = body.child(row_el);
-    }
-    if count == 0 {
-        body = body.child(col().key("connection-empty").w_full().h(280.0).padding(70.0)
+fn manager_rows(state: &State) -> Vec<SessionItem> {
+    filtered_groups(state).into_iter().flat_map(|group| group.sessions).collect()
+}
+
+fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
+    let rows = manager_rows(state);
+    if rows.is_empty() {
+        return col().key("connection-table-empty").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base)
+            .padding(70.0)
             .child(text(state.protocol_page.empty_title()).font(kit.ty.body_medium).color(kit.c.text_base))
-            .child(text(format!("点击右上角“{}”按钮添加首个连接。", state.protocol_page.new_label())).font(kit.ty.text_small).color(kit.c.text_muted)));
+            .child(text(format!("点击右上角“{}”按钮添加首个连接。", state.protocol_page.new_label())).font(kit.ty.text_small).color(kit.c.text_muted));
     }
-    col().key("connection-table").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base)
-        .child(header)
-        .child(col().key("connection-table-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+    let table = Table::new(
+        |state: &State| &state.connection_table,
+        |state: &mut State| &mut state.connection_table,
+        |state: &State| manager_rows(state).len(),
+        |state: &State, index| Cow::Owned(manager_rows(state)[index].id.clone()),
+    )
+        .key("connection-table")
+        .name("连接列表")
+        .column(TableColumn::new("system", "系统").width(76.0).resizable(false))
+        .column(TableColumn::new("latency", "延迟").width(84.0).resizable(false))
+        .column(TableColumn::new("name", "名称").flex(2.0).min(180.0).sortable())
+        .column(TableColumn::new("address", "地址").flex(2.0).min(160.0).sortable())
+        .column(TableColumn::new("info", "信息").flex(1.0).min(130.0))
+        .column(TableColumn::new("operation", "操作").width(82.0).resizable(false).align(Align::End))
+        .cell(|state: &State, index, column| {
+            let row = manager_rows(state)[index].clone();
+            let system = match row.kind { SessionKind::Local => "本地", SessionKind::Telnet => "Telnet", SessionKind::Serial => "串口", SessionKind::Ssh => "SSH" };
+            match column {
+                "system" => Cell::text(system),
+                "latency" => Cell::text("—").muted(),
+                "name" => Cell::text(row.name),
+                "address" => Cell::text(row.detail).mono(),
+                "info" => Cell::text(if state.handles.contains_key(&row.id) { "已连接" } else { "" }).muted(),
+                "operation" => Cell::text("连接"),
+                _ => Cell::text(""),
+            }
+        })
+        .on_select(|state: &mut State, id, _| state.select(id.to_string()))
+        .on_open(|state: &mut State, id, _| { state.select(id.to_string()); state.connect_selected(); })
+        .zebra(true)
+        .build(state, kit)
+        .w_full()
+        .h_full()
+        .min_h(0.0);
+    col().key("connection-table-frame").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base).child(table)
 }
 
 fn manager_workspace(state: &State, kit: &Kit) -> El {
