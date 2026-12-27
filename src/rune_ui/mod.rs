@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +25,10 @@ use crate::session::protocol::{
 };
 use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
+#[cfg(feature = "remote-desktop")]
+use crate::remote_desktop::{DesktopFrame, KeyEvent as DesktopKeyEvent, RemoteDesktopInput, RemoteDesktopOutput, RemoteDesktopSession};
+#[cfg(feature = "remote-desktop")]
+use crate::remote_desktop::vnc::{spawn_vnc, VncSession};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
 
@@ -122,7 +126,12 @@ struct State {
     runtime: Arc<tokio::runtime::Runtime>,
     app_handle: Option<AppHandle<State>>,
     handles: HashMap<String, SessionHandle>,
+    #[cfg(feature = "remote-desktop")]
+    vnc_handles: HashMap<String, VncSession>,
+    #[cfg(feature = "remote-desktop")]
+    desktop_pixels: HashMap<String, rune::Pixels>,
     groups: Vec<GroupItem>,
+    collapsed_groups: HashSet<String>,
     protocol_page: ProtocolPage,
     workspace: Workspace,
     browse_scope: BrowseScope,
@@ -189,7 +198,12 @@ impl State {
             runtime,
             app_handle: None,
             handles: HashMap::new(),
+            #[cfg(feature = "remote-desktop")]
+            vnc_handles: HashMap::new(),
+            #[cfg(feature = "remote-desktop")]
+            desktop_pixels: HashMap::new(),
             groups: Vec::new(),
+            collapsed_groups: HashSet::new(),
             protocol_page: ProtocolPage::Ssh,
             workspace: Workspace::Manager,
             browse_scope: BrowseScope::All,
@@ -315,13 +329,40 @@ impl State {
         // Clicking an already opened connection focuses its existing tab. This
         // keeps the SSH PTY alive and matches Xterminal's default single-tab
         // behaviour for a saved connection.
-        if self.handles.contains_key(&session_id) {
+        let already_open = self.handles.contains_key(&session_id)
+            || {
+                #[cfg(feature = "remote-desktop")]
+                {
+                    self.vnc_handles.contains_key(&session_id)
+                }
+                #[cfg(not(feature = "remote-desktop"))]
+                {
+                    false
+                }
+            };
+        if already_open {
             if !self.open_tabs.iter().any(|id| id == &session_id) {
                 self.open_tabs.push(session_id.clone());
             }
             self.selected = Some(session_id);
             self.workspace = Workspace::Terminal;
             self.status = "已切换到已打开的会话".to_string();
+            return;
+        }
+
+        if session.kind == SessionKind::Rdp {
+            self.status = "RDP 连接 worker 尚未接入，配置可以先保存".to_string();
+            return;
+        }
+        if session.kind == SessionKind::Vnc {
+            #[cfg(feature = "remote-desktop")]
+            {
+                self.connect_vnc(session);
+            }
+            #[cfg(not(feature = "remote-desktop"))]
+            {
+                self.status = "当前构建未启用 VNC 支持".to_string();
+            }
             return;
         }
 
@@ -361,6 +402,7 @@ impl State {
             SessionKind::Serial => crate::terminal::serial::spawn_serial_session(
                 self.runtime.handle(), tab_id.clone(), session,
             ),
+            SessionKind::Rdp | SessionKind::Vnc => unreachable!("remote desktop sessions handled above"),
         };
         handle.set_resource_monitoring(true);
         self.handles.insert(tab_id.clone(), handle);
@@ -398,6 +440,63 @@ impl State {
         });
     }
 
+    #[cfg(feature = "remote-desktop")]
+    fn connect_vnc(&mut self, session: Session) {
+        let id = session.id.clone();
+        let (handle, mut outputs) = spawn_vnc(
+            self.runtime.handle(),
+            id.clone(),
+            session.host.clone(),
+            session.port,
+            (!session.password.is_empty()).then(|| session.password.as_str().to_string()),
+        );
+        self.vnc_handles.insert(id.clone(), handle);
+        if !self.open_tabs.iter().any(|tab| tab == &id) {
+            self.open_tabs.push(id.clone());
+        }
+        self.selected = Some(id.clone());
+        self.workspace = Workspace::Terminal;
+        self.status = "正在连接 VNC".to_string();
+        let app = self.app_handle.clone();
+        self.runtime.spawn(async move {
+            while let Some(output) = outputs.recv().await {
+                let Some(app) = app.clone() else { break };
+                let event_tab = id.clone();
+                app.update(move |state, tx| {
+                    state.apply_remote_desktop_event(&event_tab, output);
+                    tx.instant();
+                });
+            }
+        });
+    }
+
+    #[cfg(feature = "remote-desktop")]
+    fn apply_remote_desktop_event(&mut self, tab_id: &str, output: RemoteDesktopOutput) {
+        match output {
+            RemoteDesktopOutput::Connected(info) => {
+                self.status = format!("VNC 已连接 {}", info.protocol);
+            }
+            RemoteDesktopOutput::Resized(size) => {
+                self.status = format!("VNC 画面 {}×{}", size.width, size.height);
+            }
+            RemoteDesktopOutput::Frame(frame) => {
+                self.desktop_pixels.insert(tab_id.to_string(), pixels_from_frame(&frame));
+                self.status = "VNC 画面已更新".to_string();
+            }
+            RemoteDesktopOutput::Clipboard(value) => {
+                self.status = format!("VNC 剪贴板已更新（{} 字符）", value.chars().count());
+            }
+            RemoteDesktopOutput::Error(error) => {
+                self.status = format!("VNC 错误: {error}");
+            }
+            RemoteDesktopOutput::Disconnected => {
+                self.vnc_handles.remove(tab_id);
+                self.status = "VNC 已断开，标签页已保留".to_string();
+            }
+            RemoteDesktopOutput::Cursor { .. } | RemoteDesktopOutput::AuthenticationRequired(_) => {}
+        }
+    }
+
     fn submit_command(&mut self) {
         let command = self.command_edit.text.trim().to_string();
         if command.is_empty() {
@@ -421,6 +520,29 @@ impl State {
     /// input path.
     fn send_terminal_key(&mut self, event: &KeyEvent) -> bool {
         let Some(session_id) = self.selected.clone() else { return false };
+        #[cfg(feature = "remote-desktop")]
+        if let Some(handle) = self.vnc_handles.get(&session_id) {
+            let code = match &event.key {
+                Key::Text(value) => value.chars().next().map(u32::from),
+                Key::Enter => Some(0xFF0D),
+                Key::Escape => Some(0xFF1B),
+                Key::Backspace => Some(0xFF08),
+                Key::Tab => Some(0xFF09),
+                Key::Up => Some(0xFF52),
+                Key::Down => Some(0xFF54),
+                Key::Left => Some(0xFF51),
+                Key::Right => Some(0xFF53),
+                _ => None,
+            };
+            if let Some(code) = code {
+                let _ = handle.send_input(RemoteDesktopInput::Key(DesktopKeyEvent::new(
+                    code,
+                    true,
+                    Default::default(),
+                )));
+                return true;
+            }
+        }
         let Some(handle) = self.handles.get(&session_id) else { return false };
         let key = match &event.key {
             Key::Text(value) => value.clone(),
@@ -710,14 +832,15 @@ impl State {
     }
 
     fn open_connection_editor(&mut self) {
-        if !matches!(self.protocol_page, ProtocolPage::Ssh | ProtocolPage::Telnet) {
-            self.status = format!("{} 连接编辑器正在接入", self.protocol_page.label());
-            return;
-        }
         self.connection_editing_id = None;
         self.connection_name_edit.replace_text("");
         self.connection_host_edit.replace_text("");
-        self.connection_port_edit.replace_text(if self.protocol_page == ProtocolPage::Telnet { "23" } else { "22" });
+        self.connection_port_edit.replace_text(match self.protocol_page {
+            ProtocolPage::Telnet => "23",
+            ProtocolPage::Rdp => "3389",
+            ProtocolPage::Vnc => "5900",
+            _ => "22",
+        });
         self.connection_user_edit.replace_text("root");
         self.connection_password_edit.replace_text("");
         self.connection_editor_open = true;
@@ -730,6 +853,8 @@ impl State {
         };
         self.protocol_page = match session.kind {
             SessionKind::Telnet => ProtocolPage::Telnet,
+            SessionKind::Rdp => ProtocolPage::Rdp,
+            SessionKind::Vnc => ProtocolPage::Vnc,
             _ => ProtocolPage::Ssh,
         };
         self.connection_editing_id = Some(id);
@@ -748,8 +873,11 @@ impl State {
             self.status = "名称和地址不能为空".to_string();
             return;
         }
-        let port = self.connection_port_edit.text.trim().parse::<u16>().unwrap_or_else(|_| {
-            if self.protocol_page == ProtocolPage::Telnet { 23 } else { 22 }
+        let port = self.connection_port_edit.text.trim().parse::<u16>().unwrap_or_else(|_| match self.protocol_page {
+            ProtocolPage::Telnet => 23,
+            ProtocolPage::Rdp => 3389,
+            ProtocolPage::Vnc => 5900,
+            _ => 22,
         });
         let mut session = self
             .connection_editing_id
@@ -767,7 +895,12 @@ impl State {
         } else {
             Secret::new(entered_secret)
         };
-        session.kind = if self.protocol_page == ProtocolPage::Telnet { SessionKind::Telnet } else { SessionKind::Ssh };
+        session.kind = match self.protocol_page {
+            ProtocolPage::Telnet => SessionKind::Telnet,
+            ProtocolPage::Rdp => SessionKind::Rdp,
+            ProtocolPage::Vnc => SessionKind::Vnc,
+            _ => SessionKind::Ssh,
+        };
         let id = session.id.clone();
         let result = self.store.borrow_mut().upsert_and_save(session);
         match result {
@@ -807,10 +940,16 @@ impl State {
         if let Some(handle) = self.handles.remove(&id) {
             handle.close();
         }
+        #[cfg(feature = "remote-desktop")]
+        if let Some(handle) = self.vnc_handles.remove(&id) {
+            let _ = handle.close();
+        }
         self.open_tabs.retain(|tab| tab != &id);
         self.term_buffers.remove(&id);
         self.terminal_screens.remove(&id);
         self.terminal_outputs.remove(&id);
+        #[cfg(feature = "remote-desktop")]
+        self.desktop_pixels.remove(&id);
         if self.selected.as_deref() == Some(id.as_str()) {
             self.selected = self.open_tabs.last().cloned();
         }
@@ -952,6 +1091,17 @@ fn terminal_grid(screen: &BuiltScreen, kit: &Kit) -> El {
         .h_full()
         .gap(0.0)
         .children(lines)
+}
+
+#[cfg(feature = "remote-desktop")]
+fn pixels_from_frame(frame: &DesktopFrame) -> rune::Pixels {
+    let mut rgba = frame.pixels.clone();
+    if matches!(frame.format, crate::remote_desktop::PixelFormat::Bgra8) {
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    rune::Pixels::from_rgba(frame.size.width, frame.size.height, rgba)
 }
 
 fn sftp_panel(state: &State, kit: &Kit) -> El {
@@ -1337,6 +1487,8 @@ fn session_detail(session: &Session) -> String {
         SessionKind::Telnet => format!("telnet://{}:{}", session.host, session.port),
         SessionKind::Serial => format!("{} · {} baud", session.serial_port, session.baud_rate),
         SessionKind::Local => "本地终端".to_string(),
+        SessionKind::Rdp => format!("rdp://{}:{}", session.host, session.port),
+        SessionKind::Vnc => format!("vnc://{}:{}", session.host, session.port),
     }
 }
 
@@ -1455,6 +1607,8 @@ fn group_section(state: &State, group: &GroupItem, kit: &Kit) -> El {
     let group_name = group.name.clone();
     let group_name_for_drop = group_name.clone();
     let group_name_for_hover = group_name.clone();
+    let group_name_for_toggle = group_name.clone();
+    let collapsed = state.collapsed_groups.contains(&group_name);
     let rows = group
         .sessions
         .iter()
@@ -1463,6 +1617,12 @@ fn group_section(state: &State, group: &GroupItem, kit: &Kit) -> El {
     let mut section = SidebarSection::new(group_name.clone())
         .key(format!("group-{}", group_name))
         .count(group.sessions.len())
+        .collapsed(collapsed)
+        .on_toggle(move |state: &mut State, _| {
+            if !state.collapsed_groups.insert(group_name_for_toggle.clone()) {
+                state.collapsed_groups.remove(&group_name_for_toggle);
+            }
+        })
         .rows(rows)
         .build(kit)
         .accepts_payload(|_: &State, payload| payload.is::<SessionDrag>())
@@ -1489,7 +1649,9 @@ fn protocol_matches(page: ProtocolPage, kind: SessionKind) -> bool {
     match page {
         ProtocolPage::Ssh => matches!(kind, SessionKind::Ssh | SessionKind::Local | SessionKind::Serial),
         ProtocolPage::Telnet => kind == SessionKind::Telnet,
-        ProtocolPage::Rdp | ProtocolPage::Forward | ProtocolPage::Vnc => false,
+        ProtocolPage::Rdp => kind == SessionKind::Rdp,
+        ProtocolPage::Forward => false,
+        ProtocolPage::Vnc => kind == SessionKind::Vnc,
     }
 }
 
@@ -1602,7 +1764,14 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
         .column(TableColumn::new("operation", "操作").width(220.0).resizable(false).align(Align::End))
         .cell(move |state: &State, index, column| {
             let item = manager_rows(state)[index].clone();
-            let system = match item.kind { SessionKind::Local => "本地", SessionKind::Telnet => "Telnet", SessionKind::Serial => "串口", SessionKind::Ssh => "SSH" };
+            let system = match item.kind {
+                SessionKind::Local => "本地",
+                SessionKind::Telnet => "Telnet",
+                SessionKind::Serial => "串口",
+                SessionKind::Ssh => "SSH",
+                SessionKind::Rdp => "RDP",
+                SessionKind::Vnc => "VNC",
+            };
             match column {
                 "favorite" => {
                     let id = item.id.clone();
@@ -1705,6 +1874,22 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
     let detail = selected.map(|session| session.detail.as_str()).unwrap_or("终端");
     let active_screen = state.selected.as_deref().and_then(|id| state.terminal_screens.get(id));
     let active_output = state.selected.as_deref().and_then(|id| state.terminal_outputs.get(id)).map(String::as_str).unwrap_or("");
+    #[cfg(feature = "remote-desktop")]
+    let active_pixels = state.selected.as_deref().and_then(|id| state.desktop_pixels.get(id)).cloned();
+    #[cfg(feature = "remote-desktop")]
+    let terminal_content = if let Some(pixels) = active_pixels {
+        el().key("remote-desktop-surface").w_full().h_full().pixels(&pixels)
+    } else {
+        match active_screen {
+            Some(screen) => terminal_grid(screen, kit),
+            None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
+        }
+    };
+    #[cfg(not(feature = "remote-desktop"))]
+    let terminal_content = match active_screen {
+        Some(screen) => terminal_grid(screen, kit),
+        None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
+    };
     let command_input = TextInput::new(&state.command_edit)
         .label("Command")
         .placeholder("输入命令，按 Enter 发送")
@@ -1723,13 +1908,19 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .on_press(move |state: &mut State| { state.aux_panel = if state.aux_panel == panel { AuxPanel::None } else { panel }; })
         .build(kit);
     let main = col().key("terminal-workspace").w_full().h_full().grow(1.0).padding(20.0).gap(12.0)
-        .child(row().w_full().center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(text(detail).font(kit.ty.text_small).color(kit.c.text_muted)).child(el().grow(1.0)).child(toggle_panel(AuxPanel::Sftp)).child(toggle_panel(AuxPanel::Tunnels)).child(toggle_panel(AuxPanel::Resources)).child(Button::new("刷新").variant(ButtonVariant::Ghost).build(kit)).child(Button::new("断开").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(id) = state.selected.clone() { if let Some(handle) = state.handles.remove(&id) { handle.close(); } } }).build(kit)))
+        .child(row().w_full().center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(text(detail).font(kit.ty.text_small).color(kit.c.text_muted)).child(el().grow(1.0)).child(toggle_panel(AuxPanel::Sftp)).child(toggle_panel(AuxPanel::Tunnels)).child(toggle_panel(AuxPanel::Resources)).child(Button::new("刷新").variant(ButtonVariant::Ghost).build(kit)).child(Button::new("断开").variant(ButtonVariant::Ghost).on_press(|state: &mut State| {
+            if let Some(id) = state.selected.clone() {
+                if let Some(handle) = state.handles.remove(&id) { handle.close(); }
+                #[cfg(feature = "remote-desktop")]
+                if let Some(handle) = state.vnc_handles.remove(&id) { let _ = handle.close(); }
+            }
+        }).build(kit)))
         .child(tab_strip(state, kit))
         .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
             .focusable(true)
             .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
-            .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint) }))
+            .child(terminal_content))
         .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
         .child(col().key("update-card").w_full().gap(6.0).radius(kit.radius.md).fill(kit.c.layer_01).padding(10.0)
             .child(row().w_full().center_y()

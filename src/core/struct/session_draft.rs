@@ -44,7 +44,7 @@ pub struct SessionDraft {
     /// The id being edited, or empty for a new session.
     pub id: String,
     pub name: String,
-    /// `"ssh"`, `"serial"` or `"telnet"`; parsed leniently, like every other field.
+    /// `"ssh"`, `"serial"`, `"telnet"`, `"rdp"` or `"vnc"`; parsed leniently, like every other field.
     pub kind: String,
     pub host: String,
     pub port: String,
@@ -211,7 +211,7 @@ impl SessionDraft {
     /// when connecting. A blank network port explicitly selects the protocol default.
     pub fn validate(&self) -> Result<(), SessionDraftError> {
         match SessionKind::from_str(&self.kind) {
-            SessionKind::Ssh | SessionKind::Telnet => {
+            SessionKind::Ssh | SessionKind::Telnet | SessionKind::Rdp | SessionKind::Vnc => {
                 if !valid_host(&self.host) {
                     return Err(SessionDraftError::Host);
                 }
@@ -326,7 +326,12 @@ impl SessionDraft {
             _ if self.user.trim().is_empty() => self.host.trim().to_string(),
             _ => format!("{}@{}", self.user.trim(), self.host.trim()),
         };
-        let default_port = if kind == SessionKind::Telnet { 23 } else { 22 };
+        let default_port = match kind {
+            SessionKind::Telnet => 23,
+            SessionKind::Rdp => 3389,
+            SessionKind::Vnc => 5900,
+            _ => 22,
+        };
 
         Session {
             id: self.id.clone(),
@@ -386,7 +391,7 @@ mod tests {
     #[test]
     fn network_validation_requires_only_a_local_address_and_valid_port() {
         let mut draft = SessionDraft::new_ssh();
-        for kind in ["ssh", "telnet"] {
+        for kind in ["ssh", "telnet", "rdp", "vnc"] {
             draft.kind = kind.into();
             for host in [
                 "",
@@ -451,7 +456,12 @@ mod tests {
             assert_eq!(draft.validate(), Ok(()));
             assert_eq!(
                 draft.to_session(None).port,
-                if kind == "telnet" { 23 } else { 22 }
+                match kind {
+                    "telnet" => 23,
+                    "rdp" => 3389,
+                    "vnc" => 5900,
+                    _ => 22,
+                }
             );
         }
     }
@@ -588,7 +598,8 @@ mod tests {
         assert_eq!(draft.to_session(None).name, "example.com");
     }
 
-    /// The port defaults per kind rather than to one number, because telnet is not ssh.
+    /// The port defaults per kind rather than to one number, because each
+    /// network protocol has its own conventional endpoint.
     #[test]
     fn a_blank_port_defaults_per_kind() {
         let mut draft = SessionDraft::new_ssh();
@@ -597,6 +608,12 @@ mod tests {
 
         draft.kind = "telnet".to_string();
         assert_eq!(draft.to_session(None).port, 23);
+
+        draft.kind = "rdp".to_string();
+        assert_eq!(draft.to_session(None).port, 3389);
+
+        draft.kind = "vnc".to_string();
+        assert_eq!(draft.to_session(None).port, 5900);
     }
 
     /// A forward row the user abandoned is dropped rather than written as a listener

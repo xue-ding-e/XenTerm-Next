@@ -122,8 +122,8 @@ fn compatibility_warnings(value: &serde_json::Value) -> Result<Vec<ImportWarning
     }
     for session in sessions {
         if let Some(kind) = session.get("kind").and_then(serde_json::Value::as_str) {
-            if !matches!(kind, "ssh" | "serial" | "telnet" | "local") {
-                bail!("import contains an unsupported session transport; supported kinds are ssh, serial, telnet and local; no sessions were imported");
+            if !matches!(kind, "ssh" | "serial" | "telnet" | "local" | "rdp" | "vnc") {
+                bail!("import contains an unsupported session transport; supported kinds are ssh, serial, telnet, local, rdp and vnc; no sessions were imported");
             }
         }
     }
@@ -139,12 +139,21 @@ pub(super) fn validate_session_fields(session: &Session, index: usize) -> Result
         );
     }
     match session.kind {
-        SessionKind::Ssh | SessionKind::Telnet => {
+        SessionKind::Ssh | SessionKind::Telnet | SessionKind::Rdp | SessionKind::Vnc => {
             // A single final dot is a valid absolute DNS name. Keep
             // the original spelling, while validating its DNS labels.
             let host = session.host.strip_suffix('.').unwrap_or(&session.host);
             if !super::super::validation::is_valid_hostname(host) || session.port == 0 {
                 bail!("import entry {} has an invalid host or port", index + 1);
+            }
+            if matches!(session.kind, SessionKind::Rdp | SessionKind::Vnc)
+                && (!session.jump_session_id.trim().is_empty()
+                    || !session.jump_session_ids.is_empty())
+            {
+                bail!(
+                    "import entry {} has an SSH jump route on a remote desktop session; RDP/VNC jump routing is not supported yet",
+                    index + 1
+                );
             }
         }
         SessionKind::Serial if session.serial_port.trim().is_empty() => {

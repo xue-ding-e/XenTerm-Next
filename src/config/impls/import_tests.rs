@@ -151,6 +151,8 @@ fn portable_roundtrip_preserves_every_supported_session_field_across_keys_and_di
         ("serial", SessionKind::Serial, AuthMethod::Password),
         ("telnet", SessionKind::Telnet, AuthMethod::Password),
         ("local", SessionKind::Local, AuthMethod::Password),
+        ("rdp", SessionKind::Rdp, AuthMethod::Password),
+        ("vnc", SessionKind::Vnc, AuthMethod::Password),
     ]
     .into_iter()
     .enumerate()
@@ -228,7 +230,7 @@ fn portable_roundtrip_preserves_every_supported_session_field_across_keys_and_di
     source.save().unwrap();
     let source = reload(&source);
     let (export, count) = source.export_json().unwrap();
-    assert_eq!(count, 6);
+    assert_eq!(count, 8);
     let exported: serde_json::Value = serde_json::from_str(&export).unwrap();
     assert_eq!(exported.as_object().unwrap().len(), 2);
     assert_eq!(exported["meatshell_export"], 1);
@@ -244,11 +246,11 @@ fn portable_roundtrip_preserves_every_supported_session_field_across_keys_and_di
     destination.cache.language = "synthetic-destination-setting".into();
     destination.save().unwrap();
     let preview = destination.import_json_preview(&export, true).unwrap();
-    assert_eq!((preview.added, preview.skipped), (6, 0));
+    assert_eq!((preview.added, preview.skipped), (8, 0));
     assert_eq!(preview.warnings.len(), 1);
     assert_eq!(preview.warnings[0].code, "local_permission_reset");
     assert_eq!(preview.warnings[0].field, "allow_secret_reveal");
-    assert_eq!(preview.warnings[0].entries, 6);
+    assert_eq!(preview.warnings[0].entries, 8);
     assert_eq!(
         destination.import_json_preview(&export, false).unwrap(),
         preview
@@ -333,11 +335,11 @@ fn portable_roundtrip_preserves_every_supported_session_field_across_keys_and_di
     reloaded.cache.sessions[0].allow_secret_reveal = true;
     reloaded.save().unwrap();
     let before_repeat = disk(&reloaded);
-    assert_eq!(reloaded.import_json(&export).unwrap(), (0, 6));
+    assert_eq!(reloaded.import_json(&export).unwrap(), (0, 8));
     assert_eq!(disk(&reloaded), before_repeat);
     let (second_export, second_count) = reloaded.export_json().unwrap();
-    assert_eq!(second_count, 6);
-    assert_eq!(reloaded.import_json(&second_export).unwrap(), (0, 6));
+    assert_eq!(second_count, 8);
+    assert_eq!(reloaded.import_json(&second_export).unwrap(), (0, 8));
     assert!(reloaded.sessions()[0].allow_secret_reveal);
     cleanup(&source);
     cleanup(&reloaded);
@@ -2260,4 +2262,67 @@ fn ordinary_keyring_partial_saves_preserve_legacy_ordinals_and_explicit_reorders
         assert_eq!(raw_disk_snapshot(&store)["sessions"][0][0], "0");
     }
     fake_keyring::clear();
+}
+
+#[test]
+fn remote_desktop_kinds_serde_and_import_round_trip_without_transport_access() {
+    for (kind, expected_port) in [(SessionKind::Rdp, 3389), (SessionKind::Vnc, 5900)] {
+        let mut source = temp_store();
+        let mut saved = session(kind.as_str());
+        saved.kind = kind;
+        saved.port = expected_port;
+        saved.host = "remote.example.invalid".into();
+        source.cache.sessions.push(saved.clone());
+
+        let encoded = serde_json::to_value(&saved).unwrap();
+        assert_eq!(encoded["kind"], kind.as_str());
+        assert_eq!(
+            serde_json::from_value::<Session>(encoded).unwrap().kind,
+            kind
+        );
+
+        let (export, count) = source.export_json().unwrap();
+        assert_eq!(count, 1);
+        let mut destination = temp_store();
+        let preview = destination.import_json_preview(&export, true).unwrap();
+        assert_eq!((preview.added, preview.skipped), (1, 0));
+        assert_eq!(destination.import_json(&export).unwrap(), (1, 0));
+        assert_eq!(destination.sessions()[0].kind, kind);
+        assert_eq!(destination.sessions()[0].port, expected_port);
+        cleanup(&source);
+        cleanup(&destination);
+    }
+}
+
+#[test]
+fn remote_desktop_import_requires_network_endpoint_and_rejects_ssh_jumps() {
+    for kind in ["rdp", "vnc"] {
+        let mut invalid_host = session(&format!("{kind}-invalid-host"));
+        invalid_host.kind = SessionKind::from_str(kind);
+        invalid_host.host = "bad host".into();
+        let mut store = temp_store();
+        assert!(store
+            .import_json_preview(&native(vec![invalid_host]), true)
+            .is_err());
+        cleanup(&store);
+
+        let mut invalid_port = session(&format!("{kind}-invalid-port"));
+        invalid_port.kind = SessionKind::from_str(kind);
+        invalid_port.port = 0;
+        let mut store = temp_store();
+        assert!(store
+            .import_json_preview(&native(vec![invalid_port]), true)
+            .is_err());
+        cleanup(&store);
+
+        let mut jumped = session(&format!("{kind}-jumped"));
+        jumped.kind = SessionKind::from_str(kind);
+        jumped.jump_session_id = "ssh-hop".into();
+        let mut store = temp_store();
+        let error = store
+            .import_json_preview(&native(vec![jumped]), true)
+            .unwrap_err();
+        assert!(error.to_string().contains("jump route"));
+        cleanup(&store);
+    }
 }

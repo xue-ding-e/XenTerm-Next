@@ -16,6 +16,10 @@ pub enum SessionKind {
     Telnet,
     /// Local shell process on this machine (PowerShell/CMD/WSL/$SHELL).
     Local,
+    /// Remote Desktop Protocol endpoint. The transport worker is added separately.
+    Rdp,
+    /// Virtual Network Computing endpoint. The transport worker is added separately.
+    Vnc,
 }
 
 impl SessionKind {
@@ -25,6 +29,8 @@ impl SessionKind {
             SessionKind::Serial => "serial",
             SessionKind::Telnet => "telnet",
             SessionKind::Local => "local",
+            SessionKind::Rdp => "rdp",
+            SessionKind::Vnc => "vnc",
         }
     }
 
@@ -33,6 +39,8 @@ impl SessionKind {
             "serial" => SessionKind::Serial,
             "telnet" => SessionKind::Telnet,
             "local" => SessionKind::Local,
+            "rdp" => SessionKind::Rdp,
+            "vnc" => SessionKind::Vnc,
             _ => SessionKind::Ssh,
         }
     }
