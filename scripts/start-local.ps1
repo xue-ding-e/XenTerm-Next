@@ -1,8 +1,17 @@
-param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+param(
+    [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+    [int]$WaitForProcessId = 0
+)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'local-runtime.ps1')
 $runtimeLock = $null
 try {
+    if ($WaitForProcessId -gt 0) {
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            if (-not (Get-Process -Id $WaitForProcessId -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 100
+        }
+    }
     $runtimeLock = Enter-LocalRuntimeLock $WorkspaceRoot
     $null = Publish-LocalPending $WorkspaceRoot
     $exe = Assert-LocalChildPath $WorkspaceRoot (Join-Path $WorkspaceRoot 'runtime\current\xenterm.exe')

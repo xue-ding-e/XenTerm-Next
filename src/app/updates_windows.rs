@@ -159,6 +159,36 @@ pub(super) fn start_installer(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Start the local launcher after this process exits so it can publish a staged
+/// `runtime\pending` package without racing the executable that is still mapped.
+pub(super) fn restart_managed_runtime() -> Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let current = exe
+        .parent()
+        .filter(|path| path.file_name().and_then(|name| name.to_str()) == Some("current"))
+        .context("the running executable is not inside runtime\\current")?;
+    let root = current
+        .parent()
+        .and_then(Path::parent)
+        .context("could not resolve the local workspace root")?;
+    let script = root.join("scripts").join("start-local.ps1");
+    ensure!(script.is_file(), "local restart launcher is missing");
+    Command::new(system_tool("WindowsPowerShell\\v1.0\\powershell.exe")?)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .arg("-WorkspaceRoot")
+        .arg(root)
+        .arg("-WaitForProcessId")
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .context("start the local XenTerm restart launcher")?;
+    Ok(())
+}
+
 fn plain_path(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(

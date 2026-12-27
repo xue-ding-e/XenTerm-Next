@@ -68,6 +68,7 @@ struct State {
     update_status: String,
     update_offer: Option<Box<crate::updates::Update>>,
     update_progress: Option<f32>,
+    restart_ready: bool,
     pending_host_key: Option<(String, u16, String, bool, HostKeyResponder)>,
     pending_credential: Option<(String, String, CredentialResponder)>,
     credential_user: TextEdit,
@@ -113,6 +114,7 @@ impl State {
             update_status: "更新检查未开始".to_string(),
             update_offer: None,
             update_progress: None,
+            restart_ready: false,
             pending_host_key: None,
             pending_credential: None,
             credential_user: TextEdit::default(),
@@ -284,6 +286,7 @@ impl State {
         }
         self.update_offer = None;
         self.update_progress = None;
+        self.restart_ready = false;
         self.update_status = "正在检查更新".to_string();
         let Some(app) = self.app_handle.clone() else { return };
         self.runtime.spawn_blocking(move || {
@@ -353,6 +356,7 @@ impl State {
                         state.update_status = "更新已就绪，请重启 XenTerm".to_string();
                         state.update_offer = None;
                         state.update_progress = None;
+                        state.restart_ready = true;
                     }
                     Err(error) => {
                         tracing::warn!("Rune update download failed: {error:#}");
@@ -489,6 +493,27 @@ impl State {
         } else {
             "MFA response rejected".to_string()
         };
+    }
+
+    fn restart_after_update(&mut self) {
+        if !self.restart_ready {
+            return;
+        }
+        for handle in self.handles.values() {
+            handle.close();
+        }
+        if let Some(handle) = self.sftp_handle.take() {
+            let _ = handle.commands.send(SftpCommand::Close);
+        }
+        #[cfg(windows)]
+        match crate::updates::restart_managed_runtime() {
+            Ok(()) => std::process::exit(0),
+            Err(error) => self.update_status = format!("无法自动重启: {error}"),
+        }
+        #[cfg(not(windows))]
+        {
+            self.update_status = "当前平台不支持一键重启".to_string();
+        }
     }
 }
 
@@ -927,6 +952,13 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             .build(&kit)
             .key("download-update")
     });
+    let restart_button = state.restart_ready.then(|| {
+        Button::new("立即重启")
+            .variant(ButtonVariant::Contrast)
+            .on_press(|state: &mut State| state.restart_after_update())
+            .build(&kit)
+            .key("restart-after-update")
+    });
 
     let main = col()
         .key("main-pane")
@@ -959,7 +991,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 }),
         )
         .child(row().w_full().gap(8.0).child(command_input).child(send_command))
-        .child(row().w_full().gap(8.0).child(update_check).children(update_download))
+        .child(row().w_full().gap(8.0).child(update_check).children(update_download).children(restart_button))
         .child(Progress::new(state.update_progress)
             .label("更新")
             .value_text(state.update_status.clone())

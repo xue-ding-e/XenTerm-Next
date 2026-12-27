@@ -345,6 +345,11 @@ pub(crate) fn check() -> Result<Check> {
     check_latest(version::VERSION, Install::current())
 }
 
+#[cfg(windows)]
+pub(crate) fn restart_managed_runtime() -> Result<()> {
+    windows::restart_managed_runtime()
+}
+
 fn read_release(agent: &ureq::Agent) -> Result<Release> {
     let response = agent
         .get(RELEASE_API)
