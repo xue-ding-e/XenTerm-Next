@@ -104,7 +104,7 @@ struct State {
     open_tabs: Vec<String>,
     drag_over_group: Option<String>,
     status: String,
-    terminal_output: String,
+    terminal_outputs: HashMap<String, String>,
     command_edit: TextEdit,
     session_search: TextEdit,
     group_editor_open: bool,
@@ -166,7 +166,7 @@ impl State {
             open_tabs: Vec::new(),
             drag_over_group: None,
             status: "Rune shell ready".to_string(),
-            terminal_output: String::new(),
+            terminal_outputs: HashMap::new(),
             command_edit: TextEdit::default(),
             session_search: TextEdit::default(),
             group_editor_open: false,
@@ -318,7 +318,7 @@ impl State {
         if !self.open_tabs.iter().any(|id| id == &tab_id) {
             self.open_tabs.push(tab_id.clone());
         }
-        self.terminal_output.clear();
+        self.terminal_outputs.insert(tab_id.clone(), String::new());
         self.term_buffers.insert(tab_id.clone(), Arc::new(Mutex::new(TermBuffer::new(40, 120))));
         self.terminal_screens.remove(&tab_id);
         self.sftp_pending = (session_kind == SessionKind::Ssh).then_some(sftp_session);
@@ -517,16 +517,17 @@ impl State {
                         handle.send_raw(reply);
                     }
                 }
-                self.terminal_output.push_str(&strip_terminal_controls(&chunk));
+                let output = self.terminal_outputs.entry(tab_id.to_string()).or_default();
+                output.push_str(&strip_terminal_controls(&chunk));
                 const MAX_RUNE_OUTPUT: usize = 256 * 1024;
-                if self.terminal_output.len() > MAX_RUNE_OUTPUT {
-                    let keep_from = self.terminal_output.len() - MAX_RUNE_OUTPUT;
-                    let boundary = self.terminal_output[keep_from..]
+                if output.len() > MAX_RUNE_OUTPUT {
+                    let keep_from = output.len() - MAX_RUNE_OUTPUT;
+                    let boundary = output[keep_from..]
                         .char_indices()
                         .next()
                         .map(|(offset, _)| keep_from + offset)
                         .unwrap_or(keep_from);
-                    self.terminal_output.drain(..boundary);
+                    output.drain(..boundary);
                 }
             }
             SessionEvent::Closed(reason) => {
@@ -534,6 +535,7 @@ impl State {
                 self.open_tabs.retain(|id| id != tab_id);
                 self.term_buffers.remove(tab_id);
                 self.terminal_screens.remove(tab_id);
+                self.terminal_outputs.remove(tab_id);
                 self.status = format!("Closed: {reason}");
             }
             SessionEvent::HostKeyPrompt { host, port, fingerprint, changed, responder, .. } => {
@@ -1505,6 +1507,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
     let title = selected.map(|session| session.name.as_str()).unwrap_or("选择一个会话");
     let detail = selected.map(|session| session.detail.as_str()).unwrap_or("终端");
     let active_screen = state.selected.as_deref().and_then(|id| state.terminal_screens.get(id));
+    let active_output = state.selected.as_deref().and_then(|id| state.terminal_outputs.get(id)).map(String::as_str).unwrap_or("");
     let command_input = TextInput::new(&state.command_edit)
         .label("Command")
         .placeholder("输入命令，按 Enter 发送")
@@ -1523,7 +1526,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
             .focusable(true)
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
-            .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(state.terminal_output.as_str()).font(kit.ty.mono).color(kit.c.text_faint) }))
+            .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint) }))
         .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
         .child(row().w_full().gap(8.0).child(Button::new("检查更新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.check_updates()).build(kit)).children(restart_button))
         .child(sftp_panel(state, kit)).child(tunnel_panel(state, kit)).child(resource_panel(state, kit))
