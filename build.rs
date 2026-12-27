@@ -57,6 +57,19 @@ fn inject_version() {
     println!("cargo:rerun-if-changed=.git/refs");
     println!("cargo:rerun-if-changed=.git/packed-refs");
 
+    // Keep the documented prepared-build path usable on Windows machines that
+    // intentionally do not install Git Bash. The resolver remains the normal
+    // authority when no override is supplied, while a supplied value still
+    // receives the same format gate before it reaches rustc.
+    if let Some(version) = std::env::var_os("XT_VERSION") {
+        let version = version.to_string_lossy();
+        if !is_valid_version(&version) {
+            panic!("XT_VERSION={version:?} does not match the version contract");
+        }
+        println!("cargo:rustc-env=XT_VERSION={version}");
+        return;
+    }
+
     let bash = find_bash().unwrap_or_else(|e| {
         panic!(
             "cannot locate bash for scripts/version.sh: {e}; \
@@ -88,6 +101,36 @@ fn inject_version() {
         panic!("scripts/version.sh printed {stdout:?} instead of a single version line");
     }
     println!("cargo:rustc-env=XT_VERSION={version}");
+}
+
+fn is_valid_version(version: &str) -> bool {
+    let Some(rest) = version.strip_prefix("xt-") else {
+        return false;
+    };
+    if let Some(stable) = rest.strip_prefix('v') {
+        let mut parts = stable.split('.');
+        return parts.next().is_some_and(decimal)
+            && parts.next().is_some_and(decimal)
+            && parts.next().is_some_and(decimal)
+            && parts.next().is_none();
+    }
+    let mut parts = rest.split('-');
+    let channel = parts.next();
+    let hash = parts.next();
+    let timestamp = parts.next();
+    channel.is_some_and(|channel| matches!(channel, "beta" | "alpha" | "dev"))
+        && hash.is_some_and(|hash| hash.len() == 7 && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        && timestamp.is_some_and(|timestamp| {
+            let Some(timestamp) = timestamp.strip_prefix('T') else {
+                return false;
+            };
+            timestamp.len() == 10 && decimal(timestamp)
+        })
+        && parts.next().is_none()
+}
+
+fn decimal(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Resolve the bash that runs scripts/version.sh.

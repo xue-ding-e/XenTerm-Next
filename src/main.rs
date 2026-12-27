@@ -2,7 +2,10 @@
 // SSH session manager.
 
 #![cfg_attr(
-    all(not(debug_assertions), feature = "desktop"),
+    all(
+        not(debug_assertions),
+        any(feature = "desktop", feature = "rune-ui")
+    ),
     windows_subsystem = "windows"
 )]
 
@@ -12,6 +15,8 @@ mod allocator;
 static GLOBAL: allocator::Allocator = allocator::Allocator;
 #[cfg(feature = "desktop")]
 mod app;
+#[cfg(feature = "rune-ui")]
+mod rune_ui;
 // The layering rules, asserted rather than assumed. Test-only: the module is
 // nothing but `#[cfg(test)]` readers of this source tree.
 #[cfg(test)]
@@ -101,9 +106,12 @@ fn main() -> anyhow::Result<()> {
     match mode {
         StartMode::Mcp => mcp::run(&args),
         StartMode::Cli => cli::run(&args),
+        #[cfg(feature = "rune-ui")]
+        StartMode::Ui => rune_ui::run(),
+        #[cfg(all(not(feature = "rune-ui"), feature = "desktop"))]
         #[cfg(feature = "desktop")]
         StartMode::Ui => ui::run(),
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(all(not(feature = "rune-ui"), not(feature = "desktop")))]
         StartMode::Ui => anyhow::bail!("headless build: use xenterm cli help or xenterm mcp serve"),
         StartMode::Version => unreachable!("handled above"),
     }

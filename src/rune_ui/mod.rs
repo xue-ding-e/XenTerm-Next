@@ -1,0 +1,616 @@
+//! Rune desktop shell for the rewrite branch.
+//!
+//! The shell owns presentation state and delegates persistence to the existing
+//! config store. SSH, SFTP, tunnel, CLI and MCP implementations stay below this
+//! layer so the Rune migration cannot silently create a GUI-only capability.
+
+#![cfg(feature = "rune-ui")]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use rune::{App, AppHandle, AppSpec, Cx, DragPayload, El, Key, PayloadHoverPhase, TextEdit, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, SidebarSection, TextInput};
+
+use crate::config::{ConfigStore, Session, SessionKind};
+use crate::session::protocol::{SessionEvent, SessionHandle};
+
+const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
+
+/// A payload produced by a long press and drag on a saved session row.
+///
+/// Rune's payload drag starts after the platform's drag threshold. On touch-like
+/// input the same handler is armed by a long press, which gives the group switch
+/// the interaction requested by the desktop design without a second gesture path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionDrag {
+    id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionItem {
+    id: String,
+    name: String,
+    detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GroupItem {
+    name: String,
+    sessions: Vec<SessionItem>,
+}
+
+struct State {
+    store: Rc<RefCell<ConfigStore>>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    app_handle: Option<AppHandle<State>>,
+    handles: HashMap<String, SessionHandle>,
+    groups: Vec<GroupItem>,
+    selected: Option<String>,
+    drag_over_group: Option<String>,
+    status: String,
+    terminal_output: String,
+    command_edit: TextEdit,
+}
+
+thread_local! {
+    static INITIAL_STATE: RefCell<Option<(Rc<RefCell<ConfigStore>>, Arc<tokio::runtime::Runtime>)>> = const { RefCell::new(None) };
+}
+
+fn initial_state() -> State {
+    INITIAL_STATE.with(|slot| {
+        let (store, runtime) = slot
+            .borrow_mut()
+            .take()
+            .expect("Rune state initializer was called without a prepared runtime");
+        State::new(store, runtime)
+    })
+}
+
+impl State {
+    fn new(store: Rc<RefCell<ConfigStore>>, runtime: Arc<tokio::runtime::Runtime>) -> Self {
+        let mut state = Self {
+            store,
+            runtime,
+            app_handle: None,
+            handles: HashMap::new(),
+            groups: Vec::new(),
+            selected: None,
+            drag_over_group: None,
+            status: "Rune shell ready".to_string(),
+            terminal_output: String::new(),
+            command_edit: TextEdit::default(),
+        };
+        state.refresh();
+        state
+    }
+
+    fn refresh(&mut self) {
+        let store = self.store.borrow();
+        self.groups = grouped_sessions(&store);
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| !self.groups.iter().any(|group| {
+                group.sessions.iter().any(|session| &session.id == selected)
+            }))
+        {
+            self.selected = None;
+        }
+    }
+
+    fn select(&mut self, id: String) {
+        self.selected = Some(id);
+        self.status = "Session selected".to_string();
+    }
+
+    fn move_session_to_group(&mut self, drag: SessionDrag, target_group: String) {
+        let target = if target_group == "default" {
+            String::new()
+        } else {
+            target_group
+        };
+        let mut store = self.store.borrow_mut();
+        let Some(mut session) = store.get(&drag.id).cloned() else {
+            self.status = "The dragged session no longer exists".to_string();
+            return;
+        };
+        if session.group == target {
+            self.status = "Session is already in this group".to_string();
+            return;
+        }
+        session.group = target;
+        match store.upsert_and_save(session) {
+            Ok(()) => {
+                drop(store);
+                self.refresh();
+                self.status = "Session moved".to_string();
+            }
+            Err(error) => {
+                self.status = format!("Could not move session: {error}");
+            }
+        }
+    }
+
+    fn selected_session(&self) -> Option<&SessionItem> {
+        let id = self.selected.as_deref()?;
+        self.groups
+            .iter()
+            .flat_map(|group| group.sessions.iter())
+            .find(|session| session.id == id)
+    }
+
+    fn connect_selected(&mut self) {
+        let Some(session_id) = self.selected.clone() else {
+            self.status = "Select a session first".to_string();
+            return;
+        };
+        let Some(session) = self.store.borrow().get(&session_id).cloned() else {
+            self.status = "The selected session is no longer saved".to_string();
+            return;
+        };
+
+        if let Some(previous) = self.handles.remove(&session_id) {
+            previous.close();
+        }
+        let jump = match self.store.borrow().resolve_jump_chain(&session) {
+            Ok(jump) => jump,
+            Err(error) => {
+                self.status = format!("Invalid jump route: {error}");
+                return;
+            }
+        };
+        let tab_id = session_id.clone();
+        let (handle, mut events) = match session.kind {
+            SessionKind::Ssh => crate::ssh::spawn_session(
+                self.runtime.handle(),
+                tab_id.clone(),
+                session,
+                jump,
+                120,
+                40,
+            ),
+            SessionKind::Local => crate::terminal::local::spawn_local_session(
+                self.runtime.handle(),
+                tab_id.clone(),
+                session,
+                120,
+                40,
+            ),
+            SessionKind::Telnet => crate::terminal::telnet::spawn_telnet_session(
+                self.runtime.handle(),
+                tab_id.clone(),
+                session,
+                120,
+                40,
+            ),
+            SessionKind::Serial => {
+                self.status = "Serial sessions will be wired after the desktop transport feature is enabled".to_string();
+                return;
+            }
+        };
+        handle.set_resource_monitoring(false);
+        self.handles.insert(tab_id.clone(), handle);
+        self.terminal_output.clear();
+        self.status = "Connecting".to_string();
+
+        let app = self.app_handle.clone();
+        self.runtime.spawn(async move {
+            while let Some(event) = events.recv().await {
+                let Some(app) = app.clone() else { break };
+                let event_tab = tab_id.clone();
+                app.update(move |state, tx| {
+                    state.apply_session_event(&event_tab, event);
+                    tx.instant();
+                });
+            }
+        });
+    }
+
+    fn submit_command(&mut self) {
+        let command = self.command_edit.text.trim().to_string();
+        if command.is_empty() {
+            return;
+        }
+        let Some(session_id) = self.selected.clone() else {
+            self.status = "Select a session first".to_string();
+            return;
+        };
+        let Some(handle) = self.handles.get(&session_id) else {
+            self.status = "Connect the selected session first".to_string();
+            return;
+        };
+        handle.send_raw(format!("{command}\r").into_bytes());
+        self.command_edit.replace_text("");
+        self.status = format!("Sent: {command}");
+    }
+
+    fn apply_session_event(&mut self, tab_id: &str, event: SessionEvent) {
+        match event {
+            SessionEvent::Status(status) => self.status = status,
+            SessionEvent::Connected => self.status = "Connected".to_string(),
+            SessionEvent::Output(chunk) => {
+                self.terminal_output.push_str(&strip_terminal_controls(&chunk));
+                const MAX_RUNE_OUTPUT: usize = 256 * 1024;
+                if self.terminal_output.len() > MAX_RUNE_OUTPUT {
+                    let keep_from = self.terminal_output.len() - MAX_RUNE_OUTPUT;
+                    let boundary = self.terminal_output[keep_from..]
+                        .char_indices()
+                        .next()
+                        .map(|(offset, _)| keep_from + offset)
+                        .unwrap_or(keep_from);
+                    self.terminal_output.drain(..boundary);
+                }
+            }
+            SessionEvent::Closed(reason) => {
+                self.handles.remove(tab_id);
+                self.status = format!("Closed: {reason}");
+            }
+            SessionEvent::HostKeyPrompt { host, port, .. } => {
+                self.status = format!("Host key confirmation required for {host}:{port}");
+            }
+            SessionEvent::CredentialPrompt { host, .. } => {
+                self.status = format!("Credentials required for {host}");
+            }
+            SessionEvent::MfaPrompt { host, prompt, .. } => {
+                self.status = format!("MFA required for {host}: {prompt}");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Keep the first Rune terminal surface readable while the full cell-grid
+/// renderer is being ported. The worker still receives and sends raw bytes.
+/// This only removes common CSI and OSC presentation sequences from the text
+/// preview, preserving line breaks, tabs and ordinary Unicode output.
+fn strip_terminal_controls(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut output = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            if bytes.get(i + 1) == Some(&b'[') {
+                i += 2;
+                while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                    i += 1;
+                }
+                i += usize::from(i < bytes.len());
+                continue;
+            }
+            if bytes.get(i + 1) == Some(&b']') {
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let Some(ch) = input[i..].chars().next() else { break };
+        if ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control() {
+            output.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    output
+}
+
+fn session_detail(session: &Session) -> String {
+    match session.kind {
+        SessionKind::Ssh => format!("{}@{}:{}", session.user, session.host, session.port),
+        SessionKind::Telnet => format!("telnet://{}:{}", session.host, session.port),
+        SessionKind::Serial => format!("{} · {} baud", session.serial_port, session.baud_rate),
+        SessionKind::Local => "本地终端".to_string(),
+    }
+}
+
+fn display_group(session: &Session) -> &str {
+    if session.group.trim().is_empty() || crate::config::is_reserved_session_group(&session.group) {
+        "default"
+    } else {
+        session.group.trim()
+    }
+}
+
+fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
+    let mut groups: Vec<GroupItem> = store
+        .ordered_session_groups()
+        .into_iter()
+        .map(|name| GroupItem {
+            name,
+            sessions: Vec::new(),
+        })
+        .collect();
+
+    for session in store.sessions() {
+        let group_name = display_group(session);
+        let Some(group) = groups.iter_mut().find(|group| group.name == group_name) else {
+            groups.push(GroupItem {
+                name: group_name.to_string(),
+                sessions: Vec::new(),
+            });
+            let group = groups.last_mut().expect("group was just pushed");
+            group.sessions.push(SessionItem {
+                id: session.id.clone(),
+                name: session.name.clone(),
+                detail: session_detail(session),
+            });
+            continue;
+        };
+        group.sessions.push(SessionItem {
+            id: session.id.clone(),
+            name: if session.name.trim().is_empty() {
+                session.host.clone()
+            } else {
+                session.name.clone()
+            },
+            detail: session_detail(session),
+        });
+    }
+
+    groups
+}
+
+fn session_row(item: &SessionItem, selected: bool) -> El {
+    let id = item.id.clone();
+    let payload_id = item.id.clone();
+    SidebarRow::new(item.name.clone())
+        .subtitle(item.detail.clone())
+        .selected(selected)
+        .on_select(move |state: &mut State, _| state.select(id.clone()))
+        .build(&Kit::neutral(true))
+        .key(format!("session-{}", item.id))
+        .w_full()
+        .h(40.0)
+        .drag_threshold(5.0)
+        .on_drag_payload(move |_: &State| Some(DragPayload::new(SessionDrag {
+            id: payload_id.clone(),
+        })))
+        .on_payload_drag_start(|state: &mut State, _, _| {
+            state.status = "Dragging session".to_string();
+        })
+        .on_payload_drag_end(|state: &mut State, _, _| {
+            state.status = "Drag finished".to_string();
+        })
+}
+
+fn group_section(state: &State, group: &GroupItem, kit: &Kit) -> El {
+    let group_name = group.name.clone();
+    let group_name_for_drop = group_name.clone();
+    let group_name_for_hover = group_name.clone();
+    let rows = group
+        .sessions
+        .iter()
+        .map(|item| session_row(item, state.selected.as_deref() == Some(item.id.as_str())))
+        .collect::<Vec<_>>();
+    let mut section = SidebarSection::new(group_name.clone())
+        .key(format!("group-{}", group_name))
+        .count(group.sessions.len())
+        .rows(rows)
+        .build(kit)
+        .accepts_payload(|_: &State, payload| payload.is::<SessionDrag>())
+        .on_payload_hover(move |state: &mut State, hover, _| match hover.phase() {
+            PayloadHoverPhase::Enter | PayloadHoverPhase::Over => {
+                state.drag_over_group = Some(group_name_for_hover.clone());
+            }
+            PayloadHoverPhase::Leave => {
+                if state.drag_over_group.as_deref() == Some(group_name_for_hover.as_str()) {
+                    state.drag_over_group = None;
+                }
+            }
+        })
+        .on_payload_drop_as(move |state: &mut State, drag: &SessionDrag, _, _| {
+            state.move_session_to_group(drag.clone(), group_name_for_drop.clone());
+        });
+    if state.drag_over_group.as_deref() == Some(group_name.as_str()) {
+        section = section.fill(kit.c.pressed);
+    }
+    section
+}
+
+fn view(state: &State, _: &mut Cx<State>) -> El {
+    let kit = Kit::neutral(true);
+    let sidebar = state
+        .groups
+        .iter()
+        .map(|group| group_section(state, group, &kit))
+        .fold(Sidebar::new().label("XenTerm sessions"), |sidebar, section| {
+            sidebar.child(section)
+        })
+        .build(&kit);
+
+    let selected = state.selected_session();
+    let title = selected
+        .map(|session| session.name.as_str())
+        .unwrap_or("选择一个会话");
+    let detail = selected
+        .map(|session| session.detail.as_str())
+        .unwrap_or("从左侧分组选择会话，长按并拖拽到另一个分组即可移动");
+    let connect = Button::new("连接")
+        .variant(ButtonVariant::Contrast)
+        .on_press(|state: &mut State| state.connect_selected())
+        .build(&kit)
+        .key("connect");
+    let refresh = Button::new("刷新")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| {
+            state.refresh();
+            state.status = "Session list refreshed".to_string();
+        })
+        .build(&kit)
+        .key("refresh");
+    let progress = Progress::new(Some(1.0))
+        .label("Rune rewrite foundation")
+        .value_text("核心能力保持在共享后端")
+        .build(&kit);
+    let command_input = TextInput::new(&state.command_edit)
+        .label("Command")
+        .placeholder("输入命令，按 Enter 发送")
+        .on_edit(|state: &mut State| &mut state.command_edit)
+        .on_key_preview(|state: &mut State, event, _| {
+            if event.key == Key::Enter {
+                state.submit_command();
+                true
+            } else {
+                false
+            }
+        })
+        .build(&kit)
+        .key("command-input");
+    let send_command = Button::new("发送")
+        .variant(ButtonVariant::Contrast)
+        .on_press(|state: &mut State| state.submit_command())
+        .build(&kit)
+        .key("send-command");
+
+    let main = col()
+        .key("main-pane")
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .padding(28.0)
+        .gap(18.0)
+        .fill(kit.c.bg_base)
+        .child(row().w_full().gap(12.0).center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(refresh).child(connect))
+        .child(text(detail).font(kit.ty.body).color(kit.c.text_muted))
+        .child(progress)
+        .child(
+            col()
+                .key("terminal-surface")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .radius(kit.radius.md)
+                .fill(kit.c.bg_deep)
+                .padding(20.0)
+                .child(text("Rune terminal surface").font(kit.ty.mono).color(kit.c.text_muted))
+                .child(text(if state.terminal_output.is_empty() {
+                    "SSH / SFTP / 跳板 / SOCKS / CLI / MCP 将共用现有 automation 与 session 层"
+                } else {
+                    state.terminal_output.as_str()
+                }).font(kit.ty.mono).color(kit.c.text_faint)),
+        )
+        .child(row().w_full().gap(8.0).child(command_input).child(send_command))
+        .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
+
+    row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main)
+}
+
+pub(crate) fn run() -> Result<()> {
+    let store = ConfigStore::load().context("load XenTerm sessions for the Rune shell")?;
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("create the Rune session runtime")?,
+    );
+    INITIAL_STATE.with(|slot| {
+        *slot.borrow_mut() = Some((Rc::new(RefCell::new(store)), runtime));
+    });
+    let spec = AppSpec::<State> {
+        scenes: &[("default", |_| {})],
+        ..AppSpec::new(
+            "XenTerm",
+            RUNE_WINDOW_SIZE,
+            initial_state,
+            view,
+        )
+    };
+    let app = App::new(spec);
+    let handle = app.handle();
+    app.init(move || {
+        let mut state = initial_state();
+        state.app_handle = Some(handle.clone());
+        state
+    })
+    .run();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn reserved_and_empty_session_groups_are_displayed_as_default() {
+        let mut session = Session::new_empty();
+        session.group = String::new();
+        assert_eq!(display_group(&session), "default");
+        session.group = "system".to_string();
+        assert_eq!(display_group(&session), "default");
+        session.group = "月团团".to_string();
+        assert_eq!(display_group(&session), "月团团");
+    }
+
+    #[test]
+    fn session_drag_payload_keeps_the_stable_session_id() {
+        let payload = SessionDrag { id: "stable-id".to_string() };
+        assert_eq!(payload.id, "stable-id");
+    }
+
+    #[test]
+    fn terminal_preview_removes_common_ansi_sequences_but_keeps_text() {
+        let input = "\x1b[2J\x1b[HPS C:\\>\x1b]0;PowerShell\x07echo rune\r\n";
+        assert_eq!(strip_terminal_controls(input), "PS C:\\>echo rune\r\n");
+    }
+
+    #[derive(Default)]
+    struct DragProbe {
+        starts: usize,
+        drops: usize,
+    }
+
+    fn drag_probe_view(_: &DragProbe, _: &mut Cx<DragProbe>) -> El {
+        let kit = Kit::neutral(true);
+        let source = SidebarRow::new("source")
+            .subtitle("root@source:22")
+            .build(&kit)
+            .key("source")
+            .w(180.0)
+            .h(40.0)
+            .drag_threshold(5.0)
+            .on_drag_payload(|_: &DragProbe| Some(DragPayload::new(SessionDrag { id: "source".into() })))
+            .on_payload_drag_start(|state: &mut DragProbe, _, _| state.starts += 1);
+        let target = SidebarSection::new("target")
+            .count(0)
+            .build(&kit)
+            .key("target")
+            .w(180.0)
+            .h(40.0)
+            .accepts_payload(|_: &DragProbe, payload| payload.is::<SessionDrag>())
+            .on_payload_hover(|_: &mut DragProbe, _, _| {})
+            .on_payload_drop_as(|state: &mut DragProbe, _: &SessionDrag, _, _| state.drops += 1);
+        row().gap(8.0).child(source).child(target)
+    }
+
+    #[test]
+    fn sidebar_drag_source_reaches_a_group_drop_target() {
+        let mut runtime = Runtime::new(DragProbe::default(), drag_probe_view, (400.0, 100.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (source_x, source_y) = runtime.find("source").expect("source row is mounted");
+        let (target_x, target_y) = runtime.find("target").expect("target group is mounted");
+        runtime.pointer_down(source_x, source_y);
+        runtime.pointer_move(source_x + 20.0, source_y);
+        assert!(runtime.is_app_dragging(), "source row should enter Rune payload drag");
+        runtime.pointer_move(target_x, target_y);
+        runtime.frame(2.0 / 60.0);
+        runtime.pointer_up(target_x, target_y);
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.state.starts, 1);
+        assert_eq!(runtime.state.drops, 1);
+    }
+}

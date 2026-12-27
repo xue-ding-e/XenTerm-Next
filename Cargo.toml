@@ -12,16 +12,26 @@ readme = "README.md"
 rust-version = "1.88"
 
 [features]
-# The default remains the complete GPUI application. Servers can exclude all
-# native window/dialog libraries with --no-default-features --features headless.
-default = ["desktop", "remote-mcp"]
+# Rune is the default desktop shell on this rewrite branch. Servers can exclude
+# all native window/dialog libraries with --no-default-features --features headless.
+# Rune is the new desktop shell on this rewrite branch. The legacy GPUI shell
+# remains available through the existing `desktop` feature while the feature
+# complete Rune replacement is brought across in vertical slices.
+default = ["rune-ui", "remote-mcp"]
 desktop = ["dep:gpui-kit", "dep:rfd", "dep:serialport", "dep:url", "keyring/apple-native", "keyring/windows-native", "keyring/sync-secret-service"]
+rune-ui = ["dep:rune", "dep:rune-kit"]
 headless = ["remote-mcp"]
 remote-mcp = ["dep:rmcp", "dep:axum", "dep:jsonwebtoken", "dep:tokio-util", "dep:url"]
 
 [dependencies]
 # The UI toolkit.
 gpui-kit = { version = "=0.7.1", optional = true, features = ["test-support"] }
+
+# Rune is pre-1.0 and changes quickly. Keep one exact revision for the core
+# framework and component kit so headless tests and the desktop shell use the
+# same retained-tree implementation.
+rune = { git = "https://github.com/anomalyco/rune", rev = "6b715f7bde6d0a0b0f8811bc3742d66cfd0b09d8", optional = true }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6b715f7bde6d0a0b0f8811bc3742d66cfd0b09d8", default-features = false, features = ["shell-layout"], optional = true }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
