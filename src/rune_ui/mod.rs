@@ -308,10 +308,9 @@ impl State {
                 120,
                 40,
             ),
-            SessionKind::Serial => {
-                self.status = "Serial sessions will be wired after the desktop transport feature is enabled".to_string();
-                return;
-            }
+            SessionKind::Serial => crate::terminal::serial::spawn_serial_session(
+                self.runtime.handle(), tab_id.clone(), session,
+            ),
         };
         handle.set_resource_monitoring(true);
         self.handles.insert(tab_id.clone(), handle);

@@ -19,7 +19,7 @@ rust-version = "1.88"
 # complete Rune replacement is brought across in vertical slices.
 default = ["rune-ui", "remote-mcp"]
 desktop = ["dep:gpui-kit", "dep:rfd", "dep:serialport", "dep:url", "keyring/apple-native", "keyring/windows-native", "keyring/sync-secret-service"]
-rune-ui = ["dep:rune", "dep:rune-kit"]
+rune-ui = ["dep:rune", "dep:rune-kit", "dep:rfd", "dep:serialport", "dep:url"]
 headless = ["remote-mcp"]
 remote-mcp = ["dep:rmcp", "dep:axum", "dep:jsonwebtoken", "dep:tokio-util", "dep:url"]
 
@@ -31,7 +31,7 @@ gpui-kit = { version = "=0.7.1", optional = true, features = ["test-support"] }
 # framework and component kit so headless tests and the desktop shell use the
 # same retained-tree implementation.
 rune = { git = "https://github.com/anomalyco/rune", rev = "6b715f7bde6d0a0b0f8811bc3742d66cfd0b09d8", optional = true }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6b715f7bde6d0a0b0f8811bc3742d66cfd0b09d8", default-features = false, features = ["shell-layout"], optional = true }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6b715f7bde6d0a0b0f8811bc3742d66cfd0b09d8", default-features = false, features = ["shell-layout", "table", "menu", "chart"], optional = true }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
