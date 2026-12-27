@@ -67,6 +67,7 @@ struct State {
     sftp_status: String,
     update_status: String,
     update_offer: Option<Box<crate::updates::Update>>,
+    update_progress: Option<f32>,
     pending_host_key: Option<(String, u16, String, bool, HostKeyResponder)>,
     pending_credential: Option<(String, String, CredentialResponder)>,
     credential_user: TextEdit,
@@ -111,6 +112,7 @@ impl State {
             sftp_status: String::new(),
             update_status: "更新检查未开始".to_string(),
             update_offer: None,
+            update_progress: None,
             pending_host_key: None,
             pending_credential: None,
             credential_user: TextEdit::default(),
@@ -281,6 +283,7 @@ impl State {
             return;
         }
         self.update_offer = None;
+        self.update_progress = None;
         self.update_status = "正在检查更新".to_string();
         let Some(app) = self.app_handle.clone() else { return };
         self.runtime.spawn_blocking(move || {
@@ -290,16 +293,20 @@ impl State {
                     Ok(crate::updates::Check::Available(offer)) => {
                         state.update_status = format!("发现新版 {}", offer.version);
                         state.update_offer = Some(offer);
+                        state.update_progress = None;
                     }
                     Ok(crate::updates::Check::Current) => {
                         state.update_status = "当前已经是最新版本".to_string();
+                        state.update_progress = None;
                     }
                     Ok(crate::updates::Check::Unavailable) => {
                         state.update_status = "当前版本没有可用更新渠道".to_string();
+                        state.update_progress = None;
                     }
                     Err(error) => {
                         tracing::warn!("Rune update check failed: {error:#}");
                         state.update_status = "更新检查失败".to_string();
+                        state.update_progress = None;
                     }
                 }
                 tx.instant();
@@ -313,28 +320,44 @@ impl State {
             return;
         }
         self.update_status = "正在下载更新".to_string();
+        self.update_progress = Some(0.0);
         let Some(app) = self.app_handle.clone() else { return };
+        let progress_app = app.clone();
         self.runtime.spawn_blocking(move || {
-            let result = offer.download(None);
+            let result = offer.download_with_progress(None, move |done, total| {
+                if total == 0 {
+                    return;
+                }
+                let progress = (done as f32 / total as f32).clamp(0.0, 1.0);
+                progress_app.update_if(move |state, tx| {
+                    state.update_progress = Some(progress);
+                    tx.instant();
+                    true
+                });
+            });
             app.update(move |state, tx| {
                 match result {
                     Ok(crate::updates::Download::Saved(path)) => {
                         state.update_status = format!("更新包已校验并保存到 {}", path.display());
                         state.update_offer = None;
+                        state.update_progress = None;
                     }
                     #[cfg(windows)]
                     Ok(crate::updates::Download::InstallerStarted) => {
                         state.update_status = "安装程序已启动".to_string();
                         state.update_offer = None;
+                        state.update_progress = None;
                     }
                     #[cfg(windows)]
                     Ok(crate::updates::Download::RestartToApply) => {
                         state.update_status = "更新已就绪，请重启 XenTerm".to_string();
                         state.update_offer = None;
+                        state.update_progress = None;
                     }
                     Err(error) => {
                         tracing::warn!("Rune update download failed: {error:#}");
                         state.update_status = "更新下载失败".to_string();
+                        state.update_progress = None;
                     }
                 }
                 tx.instant();
@@ -937,7 +960,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         )
         .child(row().w_full().gap(8.0).child(command_input).child(send_command))
         .child(row().w_full().gap(8.0).child(update_check).children(update_download))
-        .child(Progress::new((state.update_status == "正在检查更新" || state.update_status == "正在下载更新").then_some(0.0))
+        .child(Progress::new(state.update_progress)
             .label("更新")
             .value_text(state.update_status.clone())
             .build(&kit))

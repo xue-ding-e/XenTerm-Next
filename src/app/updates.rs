@@ -227,6 +227,16 @@ fn copy_verified(
     output: &mut impl Write,
     limit: u64,
 ) -> Result<()> {
+    copy_verified_with_progress(asset, input, output, limit, |_, _| {})
+}
+
+fn copy_verified_with_progress(
+    asset: &Asset,
+    input: impl Read,
+    output: &mut impl Write,
+    limit: u64,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<()> {
     let max_size = asset.size.unwrap_or(limit);
     ensure!(max_size <= limit, "update asset exceeds its size limit");
     let mut input = input.take(max_size + 1);
@@ -242,6 +252,7 @@ fn copy_verified(
         ensure!(size <= max_size, "update asset exceeds its size limit");
         hasher.update(&buffer[..count]);
         output.write_all(&buffer[..count])?;
+        progress(size, max_size);
     }
     ensure!(
         size != 0 && asset.size.is_none_or(|expected| size == expected),
@@ -413,6 +424,14 @@ fn check_latest(current: &str, install: Install) -> Result<Check> {
 
 impl Update {
     pub(crate) fn download(&self, directory: Option<&Path>) -> Result<Download> {
+        self.download_with_progress(directory, |_, _| {})
+    }
+
+    pub(crate) fn download_with_progress(
+        &self,
+        directory: Option<&Path>,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<Download> {
         // Keep the installer on disk so Windows Installer can open it after spawning.
         let staging = if directory.is_none() {
             Some(
@@ -430,11 +449,13 @@ impl Update {
         let mut temporary = tempfile::NamedTempFile::new_in(destination)?;
         let agent = https_agent(Duration::from_secs(300));
         let response = agent.get(&self.asset.browser_download_url).call()?;
-        copy_verified(
+        progress(0, self.asset.size.unwrap_or(MAX_PACKAGE));
+        copy_verified_with_progress(
             &self.asset,
             response.into_reader(),
             &mut temporary,
             MAX_PACKAGE,
+            |done, total| progress(done, total),
         )?;
         temporary.as_file().sync_all()?;
         temporary.persist_noclobber(&path)?;
