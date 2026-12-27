@@ -39,6 +39,13 @@ enum ProtocolPage {
     Vnc,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowseScope {
+    All,
+    Favorites,
+    Recent,
+}
+
 impl ProtocolPage {
     fn label(self) -> &'static str {
         match self {
@@ -102,6 +109,7 @@ struct State {
     handles: HashMap<String, SessionHandle>,
     groups: Vec<GroupItem>,
     protocol_page: ProtocolPage,
+    browse_scope: BrowseScope,
     connection_table: TableState,
     selected: Option<String>,
     open_tabs: Vec<String>,
@@ -165,6 +173,7 @@ impl State {
             handles: HashMap::new(),
             groups: Vec::new(),
             protocol_page: ProtocolPage::Ssh,
+            browse_scope: BrowseScope::All,
             connection_table: TableState::new(),
             selected: None,
             open_tabs: Vec::new(),
@@ -1409,7 +1418,12 @@ fn filtered_groups(state: &State) -> Vec<GroupItem> {
     let query = state.session_search.text.trim().to_lowercase();
     state.groups.iter().filter_map(|group| {
         let sessions = group.sessions.iter().filter(|session| {
-            protocol_matches(state.protocol_page, session.kind)
+            let scope_matches = match state.browse_scope {
+                BrowseScope::All => true,
+                BrowseScope::Favorites => state.store.borrow().is_session_favorite(&session.id),
+                BrowseScope::Recent => state.store.borrow().session_recent().iter().any(|id| id == &session.id),
+            };
+            scope_matches && protocol_matches(state.protocol_page, session.kind)
                 && (query.is_empty()
                     || session.name.to_lowercase().contains(&query)
                     || session.detail.to_lowercase().contains(&query))
@@ -1513,7 +1527,9 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
         .h(44.0)
         .gap(8.0)
         .center_y()
-        .child(Button::new("全部").variant(ButtonVariant::GhostMuted).build(kit))
+        .child(Button::new("全部").variant(if state.browse_scope == BrowseScope::All { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::All).build(kit))
+        .child(Button::new("收藏").variant(if state.browse_scope == BrowseScope::Favorites { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Favorites).build(kit))
+        .child(Button::new("最近").variant(if state.browse_scope == BrowseScope::Recent { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Recent).build(kit))
         .child(Button::new("+ 分组").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.open_group_editor()).build(kit).w(76.0))
         .child(el().grow(1.0))
         .child(Button::new("刷新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit))
