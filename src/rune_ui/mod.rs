@@ -191,7 +191,7 @@ impl State {
             self.status = "Select a session first".to_string();
             return;
         };
-        let Some(session) = self.store.borrow().get(&session_id).cloned() else {
+        let Some(session) = resolve_ui_session(&self.store.borrow(), &session_id) else {
             self.status = "The selected session is no longer saved".to_string();
             return;
         };
@@ -852,6 +852,43 @@ fn session_detail(session: &Session) -> String {
     }
 }
 
+fn builtin_local_sessions() -> Vec<Session> {
+    let mut sessions = Vec::new();
+    #[cfg(windows)]
+    {
+        for (id, name, host) in [
+            ("system:powershell", "PowerShell", "powershell"),
+            ("system:cmd", "CMD", "cmd"),
+        ] {
+            let mut session = Session::new_empty();
+            session.id = id.to_string();
+            session.name = name.to_string();
+            session.host = host.to_string();
+            session.group = "system".to_string();
+            session.kind = SessionKind::Local;
+            sessions.push(session);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut session = Session::new_empty();
+        session.id = "system:shell".to_string();
+        session.name = "Shell".to_string();
+        session.host = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        session.group = "system".to_string();
+        session.kind = SessionKind::Local;
+        sessions.push(session);
+    }
+    sessions
+}
+
+fn resolve_ui_session(store: &ConfigStore, id: &str) -> Option<Session> {
+    store
+        .get(id)
+        .cloned()
+        .or_else(|| builtin_local_sessions().into_iter().find(|session| session.id == id))
+}
+
 fn display_group(session: &Session) -> &str {
     if session.group.trim().is_empty() || crate::config::is_reserved_session_group(&session.group) {
         "default"
@@ -870,7 +907,8 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
         })
         .collect();
 
-    for session in store.sessions() {
+    let builtins = builtin_local_sessions();
+    for session in store.sessions().iter().chain(builtins.iter()) {
         let group_name = display_group(session);
         let Some(group) = groups.iter_mut().find(|group| group.name == group_name) else {
             groups.push(GroupItem {
