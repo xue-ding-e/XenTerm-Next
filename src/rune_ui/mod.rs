@@ -65,6 +65,7 @@ struct State {
     sftp_entries: Vec<RemoteEntry>,
     sftp_path: String,
     sftp_status: String,
+    file_view: Option<(String, String)>,
     update_status: String,
     update_offer: Option<Box<crate::updates::Update>>,
     update_progress: Option<f32>,
@@ -111,6 +112,7 @@ impl State {
             sftp_entries: Vec::new(),
             sftp_path: String::new(),
             sftp_status: String::new(),
+            file_view: None,
             update_status: "更新检查未开始".to_string(),
             update_offer: None,
             update_progress: None,
@@ -244,6 +246,7 @@ impl State {
         self.sftp_entries.clear();
         self.sftp_path.clear();
         self.sftp_status.clear();
+        self.file_view = None;
         self.pending_host_key = None;
         self.pending_credential = None;
         self.pending_mfa = None;
@@ -430,6 +433,10 @@ impl State {
             }
             SessionEvent::SftpStatus(status) => self.sftp_status = status,
             SessionEvent::SftpError(error) => self.sftp_status = error,
+            SessionEvent::SftpFileText { path, name, content, error, .. } => {
+                self.file_view = Some((name, if error.is_empty() { content } else { error }));
+                self.sftp_status = format!("已读取 {path}");
+            }
             _ => {}
         }
     }
@@ -660,6 +667,13 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                         handle.list_dir(path.clone());
                     }
                 });
+            } else {
+                let path = entry.full_path.clone();
+                item = item.on_press(move |state: &mut State| {
+                    if let Some(handle) = &state.sftp_handle {
+                        let _ = handle.commands.send(SftpCommand::ReadText { remote: path.clone(), edit: false });
+                    }
+                });
             }
             body = body.child(item);
         }
@@ -674,6 +688,24 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
         .padding(12.0)
         .child(row().w_full().center_y().child(text(format!("{title} {}", state.sftp_path)).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(up))
         .child(body)
+}
+
+fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let Some((name, content)) = &state.file_view else { return None };
+    Some(
+        el()
+            .key("file-view-overlay")
+            .absolute(260.0, 110.0)
+            .w(760.0)
+            .h(560.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.border_base)
+            .padding(20.0)
+            .child(col().w_full().h_full().gap(12.0)
+                .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.file_view = None).build(kit)))
+                .child(col().key("file-view-content").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(content.clone()).font(kit.ty.mono).color(kit.c.text_muted))))
+    )
 }
 
 fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
@@ -1006,7 +1038,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
 
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
-        .or_else(|| mfa_overlay(state, &kit));
+        .or_else(|| mfa_overlay(state, &kit))
+        .or_else(|| file_view_overlay(state, &kit));
     let shell = row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main);
     match overlay {
         Some(overlay) => shell.child(overlay),
