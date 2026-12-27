@@ -61,6 +61,7 @@ struct State {
     sftp_pending: Option<(Session, Vec<Session>)>,
     sftp_handle: Option<SftpHandle>,
     sftp_entries: Vec<RemoteEntry>,
+    sftp_path: String,
     sftp_status: String,
 }
 
@@ -96,6 +97,7 @@ impl State {
             sftp_pending: None,
             sftp_handle: None,
             sftp_entries: Vec::new(),
+            sftp_path: String::new(),
             sftp_status: String::new(),
         };
         state.refresh();
@@ -218,6 +220,7 @@ impl State {
         self.terminal_screen = None;
         self.sftp_pending = (session_kind == SessionKind::Ssh).then_some(sftp_session);
         self.sftp_entries.clear();
+        self.sftp_path.clear();
         self.sftp_status.clear();
         self.status = "Connecting".to_string();
 
@@ -300,7 +303,8 @@ impl State {
             SessionEvent::MfaPrompt { host, prompt, .. } => {
                 self.status = format!("MFA required for {host}: {prompt}");
             }
-            SessionEvent::SftpEntries { entries, .. } => {
+            SessionEvent::SftpEntries { path, entries } => {
+                self.sftp_path = path;
                 self.sftp_entries = entries;
                 self.sftp_status = format!("{} entries", self.sftp_entries.len());
             }
@@ -329,6 +333,18 @@ impl State {
             }
         });
     }
+}
+
+fn parent_remote_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/" {
+        return "/".to_string();
+    }
+    trimmed
+        .rsplit_once('/')
+        .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+        .unwrap_or("/")
+        .to_string()
 }
 
 /// Keep the first Rune terminal surface readable while the full cell-grid
@@ -427,6 +443,16 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
     } else {
         "SFTP 目录"
     };
+    let up = Button::new("上级")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| {
+            let path = parent_remote_path(&state.sftp_path);
+            if let Some(handle) = &state.sftp_handle {
+                handle.list_dir(path);
+            }
+        })
+        .build(kit)
+        .key("sftp-up");
     let mut body = col().key("sftp-list").w_full().gap(2.0);
     if state.sftp_entries.is_empty() {
         body = body.child(text(if state.sftp_status.is_empty() {
@@ -437,16 +463,23 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
     } else {
         for entry in state.sftp_entries.iter().take(24) {
             let marker = if entry.is_dir { "▸" } else { " " };
-            body = body.child(
-                row()
+            let mut item = row()
                     .key(format!("sftp-entry-{}", entry.full_path))
                     .w_full()
                     .h(20.0)
                     .gap(8.0)
                     .center_y()
                     .child(text(marker).font(kit.ty.mono).color(kit.c.icon_muted))
-                    .child(text(entry.name.clone()).font(kit.ty.text_small).color(kit.c.text_muted)),
-            );
+                    .child(text(entry.name.clone()).font(kit.ty.text_small).color(kit.c.text_muted));
+            if entry.is_dir {
+                let path = entry.full_path.clone();
+                item = item.on_press(move |state: &mut State| {
+                    if let Some(handle) = &state.sftp_handle {
+                        handle.list_dir(path.clone());
+                    }
+                });
+            }
+            body = body.child(item);
         }
     }
     col()
@@ -457,7 +490,7 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
         .radius(kit.radius.md)
         .fill(kit.c.layer_01)
         .padding(12.0)
-        .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(row().w_full().center_y().child(text(format!("{title} {}", state.sftp_path)).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(up))
         .child(body)
 }
 
@@ -728,6 +761,14 @@ mod tests {
     fn terminal_preview_removes_common_ansi_sequences_but_keeps_text() {
         let input = "\x1b[2J\x1b[HPS C:\\>\x1b]0;PowerShell\x07echo rune\r\n";
         assert_eq!(strip_terminal_controls(input), "PS C:\\>echo rune\r\n");
+    }
+
+    #[test]
+    fn parent_remote_path_handles_root_and_nested_directories() {
+        assert_eq!(parent_remote_path("/"), "/");
+        assert_eq!(parent_remote_path("/root"), "/");
+        assert_eq!(parent_remote_path("/root/projects"), "/root");
+        assert_eq!(parent_remote_path("/root/projects/"), "/root");
     }
 
     #[derive(Default)]
