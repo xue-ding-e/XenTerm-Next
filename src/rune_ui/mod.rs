@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, col, el, row, text};
+use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, ScrollSpec, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Sidebar, SidebarRow, SidebarSection, TextInput};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
@@ -1474,11 +1474,12 @@ fn connection_table(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
     }
     if count == 0 {
         body = body.child(col().key("connection-empty").w_full().h(280.0).padding(70.0)
-            .child(text(ProtocolPage::Ssh.empty_title()).font(kit.ty.body_medium).color(kit.c.text_base))
-            .child(text("点击表格星标收藏常用连接，或使用右上角新建按钮。").font(kit.ty.text_small).color(kit.c.text_muted)));
+            .child(text(state.protocol_page.empty_title()).font(kit.ty.body_medium).color(kit.c.text_base))
+            .child(text(format!("点击右上角“{}”按钮添加首个连接。", state.protocol_page.new_label())).font(kit.ty.text_small).color(kit.c.text_muted)));
     }
     col().key("connection-table").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base)
-        .child(header).child(body)
+        .child(header)
+        .child(col().key("connection-table-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
 }
 
 fn manager_workspace(state: &State, kit: &Kit) -> El {
