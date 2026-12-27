@@ -71,6 +71,9 @@ struct State {
     sftp_status: String,
     file_view: Option<(String, String)>,
     tunnels: Vec<RuntimeTunnelInfo>,
+    resource_cpu: Option<f32>,
+    resource_memory: Option<(u64, u64)>,
+    resource_user: String,
     update_status: String,
     update_offer: Option<Box<crate::updates::Update>>,
     update_progress: Option<f32>,
@@ -122,6 +125,9 @@ impl State {
             sftp_status: String::new(),
             file_view: None,
             tunnels: Vec::new(),
+            resource_cpu: None,
+            resource_memory: None,
+            resource_user: String::new(),
             update_status: "更新检查未开始".to_string(),
             update_offer: None,
             update_progress: None,
@@ -246,7 +252,7 @@ impl State {
                 return;
             }
         };
-        handle.set_resource_monitoring(false);
+        handle.set_resource_monitoring(true);
         self.handles.insert(tab_id.clone(), handle);
         self.terminal_output.clear();
         self.term_buffer = Some(Arc::new(Mutex::new(TermBuffer::new(40, 120))));
@@ -257,6 +263,9 @@ impl State {
         self.sftp_status.clear();
         self.file_view = None;
         self.tunnels.clear();
+        self.resource_cpu = None;
+        self.resource_memory = None;
+        self.resource_user.clear();
         self.pending_host_key = None;
         self.pending_credential = None;
         self.pending_mfa = None;
@@ -448,6 +457,13 @@ impl State {
                 self.sftp_status = format!("已读取 {path}");
             }
             SessionEvent::TunnelUpdate(tunnels) => self.tunnels = tunnels,
+            SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, .. } => {
+                if cpu_sampled {
+                    self.resource_cpu = Some(cpu_percent);
+                }
+                self.resource_memory = Some((mem_used_kib, mem_total_kib));
+                self.resource_user = current_user;
+            }
             _ => {}
         }
     }
@@ -774,6 +790,24 @@ fn tunnel_panel(state: &State, kit: &Kit) -> El {
         .padding(12.0)
         .child(text("动态隧道 / SOCKS").font(kit.ty.ui_medium).color(kit.c.text_base))
         .child(body)
+}
+
+fn resource_panel(state: &State, kit: &Kit) -> El {
+    let cpu = state.resource_cpu.map(|value| format!("CPU {:.1}%", value)).unwrap_or_else(|| "CPU 等待采样".to_string());
+    let memory = state.resource_memory.map(|(used, total)| {
+        format!("内存 {:.1} / {:.1} GiB", used as f64 / 1_048_576.0, total as f64 / 1_048_576.0)
+    }).unwrap_or_else(|| "内存等待采样".to_string());
+    col()
+        .key("resource-panel")
+        .w_full()
+        .max_h(120.0)
+        .gap(6.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .padding(12.0)
+        .child(text("远端资源").font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(text(format!("{cpu} · {memory}")).font(kit.ty.text_small).color(kit.c.text_muted))
+        .child(text(if state.resource_user.is_empty() { "等待远端用户" } else { state.resource_user.as_str() }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
 }
 
 fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
@@ -1201,6 +1235,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             .build(&kit))
         .child(sftp_panel(state, &kit))
         .child(tunnel_panel(state, &kit))
+        .child(resource_panel(state, &kit))
         .child(text(if state.sftp_status.is_empty() {
             "SFTP bootstrap waits for an SSH connection"
         } else {
