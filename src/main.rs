@@ -36,6 +36,8 @@ mod sftp;
 mod ssh;
 mod terminal;
 mod tunnel;
+#[path = "app/updates.rs"]
+mod updates;
 #[cfg(feature = "desktop")]
 mod ui;
 mod version;

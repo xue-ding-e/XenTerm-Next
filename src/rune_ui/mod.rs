@@ -65,6 +65,8 @@ struct State {
     sftp_entries: Vec<RemoteEntry>,
     sftp_path: String,
     sftp_status: String,
+    update_status: String,
+    update_offer: Option<Box<crate::updates::Update>>,
     pending_host_key: Option<(String, u16, String, bool, HostKeyResponder)>,
     pending_credential: Option<(String, String, CredentialResponder)>,
     credential_user: TextEdit,
@@ -107,6 +109,8 @@ impl State {
             sftp_entries: Vec::new(),
             sftp_path: String::new(),
             sftp_status: String::new(),
+            update_status: "更新检查未开始".to_string(),
+            update_offer: None,
             pending_host_key: None,
             pending_credential: None,
             credential_user: TextEdit::default(),
@@ -270,6 +274,72 @@ impl State {
         handle.send_raw(format!("{command}\r").into_bytes());
         self.command_edit.replace_text("");
         self.status = format!("Sent: {command}");
+    }
+
+    fn check_updates(&mut self) {
+        if self.update_status == "正在检查更新" || self.update_status == "正在下载更新" {
+            return;
+        }
+        self.update_offer = None;
+        self.update_status = "正在检查更新".to_string();
+        let Some(app) = self.app_handle.clone() else { return };
+        self.runtime.spawn_blocking(move || {
+            let result = crate::updates::check();
+            app.update(move |state, tx| {
+                match result {
+                    Ok(crate::updates::Check::Available(offer)) => {
+                        state.update_status = format!("发现新版 {}", offer.version);
+                        state.update_offer = Some(offer);
+                    }
+                    Ok(crate::updates::Check::Current) => {
+                        state.update_status = "当前已经是最新版本".to_string();
+                    }
+                    Ok(crate::updates::Check::Unavailable) => {
+                        state.update_status = "当前版本没有可用更新渠道".to_string();
+                    }
+                    Err(error) => {
+                        tracing::warn!("Rune update check failed: {error:#}");
+                        state.update_status = "更新检查失败".to_string();
+                    }
+                }
+                tx.instant();
+            });
+        });
+    }
+
+    fn download_update(&mut self) {
+        let Some(offer) = self.update_offer.clone() else { return };
+        if self.update_status == "正在下载更新" {
+            return;
+        }
+        self.update_status = "正在下载更新".to_string();
+        let Some(app) = self.app_handle.clone() else { return };
+        self.runtime.spawn_blocking(move || {
+            let result = offer.download(None);
+            app.update(move |state, tx| {
+                match result {
+                    Ok(crate::updates::Download::Saved(path)) => {
+                        state.update_status = format!("更新包已校验并保存到 {}", path.display());
+                        state.update_offer = None;
+                    }
+                    #[cfg(windows)]
+                    Ok(crate::updates::Download::InstallerStarted) => {
+                        state.update_status = "安装程序已启动".to_string();
+                        state.update_offer = None;
+                    }
+                    #[cfg(windows)]
+                    Ok(crate::updates::Download::RestartToApply) => {
+                        state.update_status = "更新已就绪，请重启 XenTerm".to_string();
+                        state.update_offer = None;
+                    }
+                    Err(error) => {
+                        tracing::warn!("Rune update download failed: {error:#}");
+                        state.update_status = "更新下载失败".to_string();
+                    }
+                }
+                tx.instant();
+            });
+        });
     }
 
     fn apply_session_event(&mut self, tab_id: &str, event: SessionEvent) {
@@ -822,6 +892,18 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .on_press(|state: &mut State| state.submit_command())
         .build(&kit)
         .key("send-command");
+    let update_check = Button::new("检查更新")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| state.check_updates())
+        .build(&kit)
+        .key("check-updates");
+    let update_download = state.update_offer.as_ref().map(|_| {
+        Button::new("下载更新")
+            .variant(ButtonVariant::Contrast)
+            .on_press(|state: &mut State| state.download_update())
+            .build(&kit)
+            .key("download-update")
+    });
 
     let main = col()
         .key("main-pane")
@@ -854,6 +936,11 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 }),
         )
         .child(row().w_full().gap(8.0).child(command_input).child(send_command))
+        .child(row().w_full().gap(8.0).child(update_check).children(update_download))
+        .child(Progress::new((state.update_status == "正在检查更新" || state.update_status == "正在下载更新").then_some(0.0))
+            .label("更新")
+            .value_text(state.update_status.clone())
+            .build(&kit))
         .child(sftp_panel(state, &kit))
         .child(text(if state.sftp_status.is_empty() {
             "SFTP bootstrap waits for an SSH connection"
