@@ -59,6 +59,7 @@ struct State {
     status: String,
     terminal_output: String,
     command_edit: TextEdit,
+    session_search: TextEdit,
     term_buffer: Option<Arc<Mutex<TermBuffer>>>,
     terminal_screen: Option<BuiltScreen>,
     sftp_pending: Option<(Session, Vec<Session>)>,
@@ -107,6 +108,7 @@ impl State {
             status: "Rune shell ready".to_string(),
             terminal_output: String::new(),
             command_edit: TextEdit::default(),
+            session_search: TextEdit::default(),
             term_buffer: None,
             terminal_screen: None,
             sftp_pending: None,
@@ -996,11 +998,33 @@ fn group_section(state: &State, group: &GroupItem, kit: &Kit) -> El {
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = Kit::neutral(true);
-    let sidebar = state
-        .groups
+    let query = state.session_search.text.trim().to_lowercase();
+    let visible_groups: Vec<GroupItem> = state.groups.iter().filter_map(|group| {
+        let sessions = group
+            .sessions
+            .iter()
+            .filter(|session| {
+                query.is_empty()
+                    || session.name.to_lowercase().contains(&query)
+                    || session.detail.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        (query.is_empty() || !sessions.is_empty()).then_some(GroupItem {
+            name: group.name.clone(),
+            sessions,
+        })
+    }).collect();
+    let search = TextInput::new(&state.session_search)
+        .label("搜索会话")
+        .placeholder("搜索会话或地址")
+        .on_edit(|state: &mut State| &mut state.session_search)
+        .build(&kit)
+        .key("session-search");
+    let sidebar = visible_groups
         .iter()
         .map(|group| group_section(state, group, &kit))
-        .fold(Sidebar::new().label("XenTerm sessions"), |sidebar, section| {
+        .fold(Sidebar::new().label("XenTerm sessions").header(search), |sidebar, section| {
             sidebar.child(section)
         })
         .build(&kit);
