@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, col, el, row, text};
+use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Cell, Kit, Sidebar, SidebarRow, SidebarSection, Table, TableColumn, TableState, TextInput};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
@@ -1564,6 +1564,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .child(text(detail).font(kit.ty.text_small).color(kit.c.text_muted))
         .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
             .focusable(true)
+            .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
             .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint) }))
         .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
