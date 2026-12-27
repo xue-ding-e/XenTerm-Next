@@ -97,6 +97,13 @@ pub(crate) fn default_quick_panel_height() -> f32 {
 pub struct ConfigFile {
     #[serde(default)]
     pub sessions: Vec<Session>,
+    /// Connection-center favorites. These are local browsing references and
+    /// do not change the saved connection itself.
+    #[serde(default)]
+    pub session_favorites: Vec<String>,
+    /// Most recently opened connection IDs, newest first.
+    #[serde(default)]
+    pub session_recent: Vec<String>,
     /// User-managed WSL launch entries. An empty list keeps the implicit default
     /// WSL entry for backwards compatibility.
     #[serde(default)]

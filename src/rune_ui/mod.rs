@@ -227,6 +227,14 @@ impl State {
         self.status = "Session selected".to_string();
     }
 
+    fn toggle_favorite(&mut self, id: String) {
+        let result = self.store.borrow_mut().toggle_session_favorite(&id);
+        self.status = match result {
+            Ok(()) => "收藏状态已更新".to_string(),
+            Err(error) => format!("收藏保存失败: {error}"),
+        };
+    }
+
     fn move_session_to_group(&mut self, drag: SessionDrag, target_group: String) {
         let target = if target_group == "default" {
             String::new()
@@ -272,6 +280,7 @@ impl State {
             self.status = "The selected session is no longer saved".to_string();
             return;
         };
+        let _ = self.store.borrow_mut().mark_session_recent(&session_id);
 
         if let Some(previous) = self.handles.remove(&session_id) {
             previous.close();
@@ -1449,6 +1458,7 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
     )
         .key("connection-table")
         .name("连接列表")
+        .column(TableColumn::new("favorite", "收藏").width(62.0).resizable(false))
         .column(TableColumn::new("system", "系统").width(76.0).resizable(false))
         .column(TableColumn::new("latency", "延迟").width(84.0).resizable(false))
         .column(TableColumn::new("name", "名称").flex(2.0).min(180.0).sortable())
@@ -1459,6 +1469,13 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
             let row = manager_rows(state)[index].clone();
             let system = match row.kind { SessionKind::Local => "本地", SessionKind::Telnet => "Telnet", SessionKind::Serial => "串口", SessionKind::Ssh => "SSH" };
             match column {
+                "favorite" => {
+                    let id = row.id.clone();
+                    Cell::el(Button::new(if state.store.borrow().is_session_favorite(&row.id) { "★" } else { "☆" })
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(move |state: &mut State| state.toggle_favorite(id.clone()))
+                        .build(&cell_kit))
+                }
                 "system" => Cell::text(system),
                 "latency" => Cell::text("—").muted(),
                 "name" => Cell::text(row.name),

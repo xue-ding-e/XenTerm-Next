@@ -1108,6 +1108,37 @@ impl ConfigStore {
         self.cache.sessions.iter().find(|s| s.id == id)
     }
 
+    pub fn session_favorites(&self) -> &[String] {
+        &self.cache.session_favorites
+    }
+
+    pub fn session_recent(&self) -> &[String] {
+        &self.cache.session_recent
+    }
+
+    pub fn is_session_favorite(&self, id: &str) -> bool {
+        self.cache.session_favorites.iter().any(|saved| saved == id)
+    }
+
+    pub fn toggle_session_favorite(&mut self, id: &str) -> Result<()> {
+        if let Some(pos) = self.cache.session_favorites.iter().position(|saved| saved == id) {
+            self.cache.session_favorites.remove(pos);
+        } else if self.get(id).is_some() {
+            self.cache.session_favorites.push(id.to_string());
+        }
+        self.save()
+    }
+
+    pub fn mark_session_recent(&mut self, id: &str) -> Result<()> {
+        if self.get(id).is_none() {
+            return Ok(());
+        }
+        self.cache.session_recent.retain(|saved| saved != id);
+        self.cache.session_recent.insert(0, id.to_string());
+        self.cache.session_recent.truncate(50);
+        self.save()
+    }
+
     pub fn download_dir(&self) -> &str {
         &self.cache.download_dir
     }
