@@ -16,7 +16,9 @@ use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, PayloadHove
 use rune_kit::{Button, ButtonVariant, Kit, Progress, Sidebar, SidebarRow, SidebarSection, TextInput};
 
 use crate::config::{ConfigStore, Session, SessionKind};
-use crate::session::protocol::{HostKeyResponder, RemoteEntry, SessionEvent, SessionHandle};
+use crate::session::protocol::{
+    CredentialResponder, HostKeyResponder, MfaResponder, RemoteEntry, SessionEvent, SessionHandle,
+};
 use crate::sftp::{spawn_sftp, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
@@ -64,6 +66,11 @@ struct State {
     sftp_path: String,
     sftp_status: String,
     pending_host_key: Option<(String, u16, String, bool, HostKeyResponder)>,
+    pending_credential: Option<(String, String, CredentialResponder)>,
+    credential_user: TextEdit,
+    credential_secret: TextEdit,
+    pending_mfa: Option<(String, String, bool, MfaResponder)>,
+    mfa_edit: TextEdit,
 }
 
 thread_local! {
@@ -101,6 +108,11 @@ impl State {
             sftp_path: String::new(),
             sftp_status: String::new(),
             pending_host_key: None,
+            pending_credential: None,
+            credential_user: TextEdit::default(),
+            credential_secret: TextEdit::default(),
+            pending_mfa: None,
+            mfa_edit: TextEdit::default(),
         };
         state.refresh();
         state
@@ -225,6 +237,8 @@ impl State {
         self.sftp_path.clear();
         self.sftp_status.clear();
         self.pending_host_key = None;
+        self.pending_credential = None;
+        self.pending_mfa = None;
         self.status = "Connecting".to_string();
 
         let app = self.app_handle.clone();
@@ -301,10 +315,15 @@ impl State {
                 self.pending_host_key = Some((host.clone(), port, fingerprint, changed, responder));
                 self.status = format!("Host key confirmation required for {host}:{port}");
             }
-            SessionEvent::CredentialPrompt { host, .. } => {
+            SessionEvent::CredentialPrompt { session_id, host, user, responder, .. } => {
+                self.credential_user.replace_text(user);
+                self.credential_secret.replace_text("");
+                self.pending_credential = Some((session_id, host.clone(), responder));
                 self.status = format!("Credentials required for {host}");
             }
-            SessionEvent::MfaPrompt { host, prompt, .. } => {
+            SessionEvent::MfaPrompt { session_id, host, prompt, echo, responder } => {
+                self.mfa_edit.replace_text("");
+                self.pending_mfa = Some((session_id, prompt.clone(), echo, responder));
                 self.status = format!("MFA required for {host}: {prompt}");
             }
             SessionEvent::SftpEntries { path, entries } => {
@@ -347,6 +366,35 @@ impl State {
             format!("Host key accepted for {host}:{port}")
         } else {
             format!("Host key rejected for {host}:{port}")
+        };
+    }
+
+    fn answer_credentials(&mut self, accept: bool) {
+        let Some((_, host, responder)) = self.pending_credential.take() else {
+            return;
+        };
+        if accept {
+            responder.respond(Some((
+                self.credential_user.text.clone(),
+                self.credential_secret.text.clone(),
+                false,
+            )));
+            self.status = format!("Credentials submitted for {host}");
+        } else {
+            responder.respond(None);
+            self.status = format!("Credentials rejected for {host}");
+        }
+    }
+
+    fn answer_mfa(&mut self, accept: bool) {
+        let Some((_, _, _, responder)) = self.pending_mfa.take() else {
+            return;
+        };
+        responder.respond(accept.then(|| self.mfa_edit.text.clone()));
+        self.status = if accept {
+            "MFA response submitted".to_string()
+        } else {
+            "MFA response rejected".to_string()
         };
     }
 }
@@ -536,6 +584,74 @@ fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
                 .child(row().gap(8.0).child(el().grow(1.0))
                     .child(Button::new("拒绝").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_host_key(false)).build(kit))
                     .child(Button::new("接受并记住").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_host_key(true)).build(kit))))
+    )
+}
+
+fn credential_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let Some((_, host, _)) = &state.pending_credential else {
+        return None;
+    };
+    let user = TextInput::new(&state.credential_user)
+        .label("用户名")
+        .placeholder("用户名")
+        .on_edit(|state: &mut State| &mut state.credential_user)
+        .build(kit)
+        .key("credential-user");
+    let secret = TextInput::new(&state.credential_secret)
+        .label("密码")
+        .placeholder("密码")
+        .secure()
+        .on_edit(|state: &mut State| &mut state.credential_secret)
+        .build(kit)
+        .key("credential-secret");
+    Some(
+        el()
+            .key("credential-overlay")
+            .absolute(330.0, 150.0)
+            .w(620.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.warning.border)
+            .padding(20.0)
+            .child(col().gap(12.0)
+                .child(text("SSH 凭据").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(format!("请输入 {host} 的登录凭据")).font(kit.ty.body).color(kit.c.text_muted))
+                .child(user)
+                .child(secret)
+                .child(row().gap(8.0).child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_credentials(false)).build(kit))
+                    .child(Button::new("继续连接").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_credentials(true)).build(kit))))
+    )
+}
+
+fn mfa_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let Some((_, prompt, echo, _)) = &state.pending_mfa else {
+        return None;
+    };
+    let mut input = TextInput::new(&state.mfa_edit)
+        .label("验证码")
+        .placeholder("输入验证码")
+        .on_edit(|state: &mut State| &mut state.mfa_edit);
+    if !*echo {
+        input = input.secure();
+    }
+    let input = input.build(kit).key("mfa-input");
+    Some(
+        el()
+            .key("mfa-overlay")
+            .absolute(330.0, 180.0)
+            .w(620.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.warning.border)
+            .padding(20.0)
+            .child(col().gap(12.0)
+                .child(text("MFA 验证").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(prompt.clone()).font(kit.ty.body).color(kit.c.text_muted))
+                .child(input)
+                .child(row().gap(8.0).child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_mfa(false)).build(kit))
+                    .child(Button::new("提交").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_mfa(true)).build(kit))))
     )
 }
 
@@ -746,7 +862,9 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
 
-    let overlay = host_key_overlay(state, &kit);
+    let overlay = host_key_overlay(state, &kit)
+        .or_else(|| credential_overlay(state, &kit))
+        .or_else(|| mfa_overlay(state, &kit));
     let shell = row().key("rune-shell").w_full().h_full().fill(kit.c.page).child(el().w(300.0).h_full().child(sidebar)).child(main);
     match overlay {
         Some(overlay) => shell.child(overlay),
