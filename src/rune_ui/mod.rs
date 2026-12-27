@@ -46,6 +46,14 @@ enum BrowseScope {
     Recent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuxPanel {
+    None,
+    Sftp,
+    Tunnels,
+    Resources,
+}
+
 impl ProtocolPage {
     fn label(self) -> &'static str {
         match self {
@@ -110,6 +118,7 @@ struct State {
     groups: Vec<GroupItem>,
     protocol_page: ProtocolPage,
     browse_scope: BrowseScope,
+    aux_panel: AuxPanel,
     connection_table: TableState,
     selected: Option<String>,
     open_tabs: Vec<String>,
@@ -174,6 +183,7 @@ impl State {
             groups: Vec::new(),
             protocol_page: ProtocolPage::Ssh,
             browse_scope: BrowseScope::All,
+            aux_panel: AuxPanel::None,
             connection_table: TableState::new(),
             selected: None,
             open_tabs: Vec::new(),
@@ -1558,10 +1568,13 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .key("command-input");
     let restart_button = state.restart_ready.then(|| Button::new("立即重启").variant(ButtonVariant::Contrast)
         .on_press(|state: &mut State| state.restart_after_update()).build(kit));
+    let toggle_panel = |panel: AuxPanel| Button::new(match panel { AuxPanel::Sftp => "SFTP", AuxPanel::Tunnels => "转发", AuxPanel::Resources => "资源", AuxPanel::None => "" })
+        .variant(if state.aux_panel == panel { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
+        .on_press(move |state: &mut State| { state.aux_panel = if state.aux_panel == panel { AuxPanel::None } else { panel }; })
+        .build(kit);
     let main = col().key("terminal-workspace").w_full().h_full().grow(1.0).padding(20.0).gap(12.0)
-        .child(row().w_full().center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("刷新").variant(ButtonVariant::Ghost).build(kit)).child(Button::new("断开").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(id) = state.selected.clone() { if let Some(handle) = state.handles.remove(&id) { handle.close(); } } }).build(kit)))
+        .child(row().w_full().center_y().child(text(title).font(kit.ty.body_medium).color(kit.c.text_base)).child(text(detail).font(kit.ty.text_small).color(kit.c.text_muted)).child(el().grow(1.0)).child(toggle_panel(AuxPanel::Sftp)).child(toggle_panel(AuxPanel::Tunnels)).child(toggle_panel(AuxPanel::Resources)).child(Button::new("刷新").variant(ButtonVariant::Ghost).build(kit)).child(Button::new("断开").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(id) = state.selected.clone() { if let Some(handle) = state.handles.remove(&id) { handle.close(); } } }).build(kit)))
         .child(tab_strip(state, kit))
-        .child(text(detail).font(kit.ty.text_small).color(kit.c.text_muted))
         .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
             .focusable(true)
             .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
@@ -1569,9 +1582,15 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
             .child(match active_screen { Some(screen) => terminal_grid(screen, kit), None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint) }))
         .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
         .child(row().w_full().gap(8.0).child(Button::new("检查更新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.check_updates()).build(kit)).children(restart_button))
-        .child(sftp_panel(state, kit)).child(tunnel_panel(state, kit)).child(resource_panel(state, kit))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
-    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit))).child(main)
+    let side = match state.aux_panel {
+        AuxPanel::Sftp => Some(col().key("aux-sftp").w(340.0).h_full().padding(12.0).child(sftp_panel(state, kit))),
+        AuxPanel::Tunnels => Some(col().key("aux-tunnels").w(340.0).h_full().padding(12.0).child(tunnel_panel(state, kit))),
+        AuxPanel::Resources => Some(col().key("aux-resources").w(340.0).h_full().padding(12.0).child(resource_panel(state, kit))),
+        AuxPanel::None => None,
+    };
+    let workspace = row().key("terminal-workspace-row").w_full().h_full().child(main).children(side);
+    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit))).child(workspace)
 }
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
