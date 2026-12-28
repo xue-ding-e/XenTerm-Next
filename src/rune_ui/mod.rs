@@ -1970,6 +1970,16 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
             .focusable(true)
             .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
+            .on_wheel(|state: &mut State, event, _| {
+                let Some(id) = state.selected.clone() else { return false };
+                let Some(buffer) = state.term_buffers.get(&id) else { return false };
+                let Ok(mut buffer) = buffer.lock() else { return false };
+                let moved = buffer.scroll_by_lines((-event.dy / 18.0).clamp(-24.0, 24.0));
+                if moved {
+                    state.terminal_screens.insert(id, buffer.render());
+                }
+                moved
+            })
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
             .child(terminal_content))
         .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
