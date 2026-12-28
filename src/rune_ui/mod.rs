@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextInput};
+use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextInput};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
@@ -1799,6 +1799,10 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
                         .items_center()
                         .child(Button::new(if connected { "打开" } else { "连接" })
                             .variant(ButtonVariant::Contrast)
+                            .skin_with(|skin: ButtonSkin| skin
+                                .fill(Color { r: 0.12, g: 0.62, b: 0.34, a: 1.0 })
+                                .ink(Color::WHITE)
+                                .icon(Color::WHITE))
                             .on_press(move |state: &mut State| {
                                 state.select(connect_id.clone());
                                 state.connect_selected();
@@ -1838,7 +1842,14 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
         .child(Button::new("+ 分组").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.open_group_editor()).build(kit).w(76.0))
         .child(el().grow(1.0))
         .child(Button::new("刷新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit))
-        .child(Button::new(new_label).variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.open_connection_editor()).build(kit));
+        .child(Button::new(new_label)
+            .variant(ButtonVariant::Contrast)
+            .skin_with(|skin: ButtonSkin| skin
+                .fill(Color { r: 0.12, g: 0.62, b: 0.34, a: 1.0 })
+                .ink(Color::WHITE)
+                .icon(Color::WHITE))
+            .on_press(|state: &mut State| state.open_connection_editor())
+            .build(kit));
     row().key("manager-body").w_full().h_full().gap(12.0)
         .child(col().key("manager-sidebar").w(300.0).h_full().child(session_sidebar(state, &groups, kit)))
         .child(col().key("manager-content").w_full().h_full().grow(1.0).gap(12.0)
