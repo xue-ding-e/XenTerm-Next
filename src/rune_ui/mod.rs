@@ -143,6 +143,7 @@ struct State {
     status: String,
     terminal_outputs: HashMap<String, String>,
     command_edit: TextEdit,
+    terminal_find_edit: TextEdit,
     session_search: TextEdit,
     group_editor_open: bool,
     group_edit: TextEdit,
@@ -217,6 +218,7 @@ impl State {
             status: "Rune shell ready".to_string(),
             terminal_outputs: HashMap::new(),
             command_edit: TextEdit::default(),
+            terminal_find_edit: TextEdit::default(),
             session_search: TextEdit::default(),
             group_editor_open: false,
             group_edit: TextEdit::default(),
@@ -517,6 +519,23 @@ impl State {
         handle.send_raw(format!("{command}\r").into_bytes());
         self.command_edit.replace_text("");
         self.status = format!("Sent: {command}");
+    }
+
+    fn find_terminal(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        let query = self.terminal_find_edit.text.trim().to_string();
+        let Some(buffer) = self.term_buffers.get(&id) else { return };
+        let Ok(mut buffer) = buffer.lock() else { return };
+        buffer.set_find_query(&query);
+        let found = buffer.scroll_to_first_find_match(&query);
+        self.terminal_screens.insert(id, buffer.render());
+        self.status = if query.is_empty() {
+            "已清除终端查找".to_string()
+        } else if found {
+            format!("已定位终端查找结果: {query}")
+        } else {
+            format!("未找到: {query}")
+        };
     }
 
     /// Send raw terminal input from the focused Rune surface. The command bar is
@@ -1954,6 +1973,14 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .on_press(|state: &mut State| state.restart_after_update()).build(kit));
     let download_button = state.update_offer.is_some().then(|| Button::new("下载更新").variant(ButtonVariant::Contrast)
         .on_press(|state: &mut State| state.download_update()).build(kit));
+    let terminal_find = TextInput::new(&state.terminal_find_edit)
+        .placeholder("查找终端输出")
+        .on_edit(|state: &mut State| &mut state.terminal_find_edit)
+        .on_key_preview(|state: &mut State, event, _| {
+            if event.key == Key::Enter { state.find_terminal(); true } else { false }
+        })
+        .build(kit)
+        .key("terminal-find");
     let toggle_panel = |panel: AuxPanel| Button::new(match panel { AuxPanel::Sftp => "SFTP", AuxPanel::Tunnels => "转发", AuxPanel::Resources => "资源", AuxPanel::None => "" })
         .variant(if state.aux_panel == panel { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
         .on_press(move |state: &mut State| { state.aux_panel = if state.aux_panel == panel { AuxPanel::None } else { panel }; })
@@ -1982,7 +2009,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
             })
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
             .child(terminal_content))
-        .child(row().w_full().gap(8.0).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
+        .child(row().w_full().gap(8.0).child(terminal_find).child(Button::new("查找").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.find_terminal()).build(kit)).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
         .child(col().key("update-card").w_full().gap(6.0).radius(kit.radius.md).fill(kit.c.layer_01).padding(10.0)
             .child(row().w_full().center_y()
                 .child(text(state.update_status.clone()).font(kit.ty.text_small).color(kit.c.text_muted))
