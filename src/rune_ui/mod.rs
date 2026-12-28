@@ -148,10 +148,12 @@ struct State {
     group_edit: TextEdit,
     connection_editor_open: bool,
     connection_editing_id: Option<String>,
+    connection_editor_section: usize,
     connection_name_edit: TextEdit,
     connection_host_edit: TextEdit,
     connection_port_edit: TextEdit,
     connection_user_edit: TextEdit,
+    connection_note_edit: TextEdit,
     connection_password_edit: TextEdit,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
     terminal_screens: HashMap<String, BuiltScreen>,
@@ -220,10 +222,12 @@ impl State {
             group_edit: TextEdit::default(),
             connection_editor_open: false,
             connection_editing_id: None,
+            connection_editor_section: 0,
             connection_name_edit: TextEdit::default(),
             connection_host_edit: TextEdit::default(),
             connection_port_edit: TextEdit::default(),
             connection_user_edit: TextEdit::default(),
+            connection_note_edit: TextEdit::default(),
             connection_password_edit: TextEdit::default(),
             term_buffers: HashMap::new(),
             terminal_screens: HashMap::new(),
@@ -837,6 +841,7 @@ impl State {
             return;
         }
         self.connection_editing_id = None;
+        self.connection_editor_section = 0;
         self.connection_name_edit.replace_text("");
         self.connection_host_edit.replace_text("");
         self.connection_port_edit.replace_text(match self.protocol_page {
@@ -846,6 +851,7 @@ impl State {
             _ => "22",
         });
         self.connection_user_edit.replace_text("root");
+        self.connection_note_edit.replace_text("");
         self.connection_password_edit.replace_text("");
         self.connection_editor_open = true;
     }
@@ -862,10 +868,12 @@ impl State {
             _ => ProtocolPage::Ssh,
         };
         self.connection_editing_id = Some(id);
+        self.connection_editor_section = 0;
         self.connection_name_edit.replace_text(session.name);
         self.connection_host_edit.replace_text(session.host);
         self.connection_port_edit.replace_text(session.port.to_string());
         self.connection_user_edit.replace_text(session.user);
+        self.connection_note_edit.replace_text(session.note);
         self.connection_password_edit.replace_text("");
         self.connection_editor_open = true;
     }
@@ -893,6 +901,7 @@ impl State {
         session.host = host;
         session.port = port;
         session.user = self.connection_user_edit.text.trim().to_string();
+        session.note = self.connection_note_edit.text.trim().to_string();
         let entered_secret = self.connection_password_edit.text.clone();
         session.password = if entered_secret.is_empty() {
             Secret::new(editing_existing_secret)
@@ -1389,6 +1398,35 @@ fn connection_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
         .on_edit(|state: &mut State| &mut state.connection_password_edit)
         .build(kit)
         .key("connection-password");
+    let note = TextInput::new(&state.connection_note_edit)
+        .label("备注")
+        .placeholder("可选")
+        .on_edit(|state: &mut State| &mut state.connection_note_edit)
+        .build(kit)
+        .key("connection-note");
+    let remote_desktop_editor = matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc);
+    let section_tabs = remote_desktop_editor.then(|| row().w_full().gap(6.0)
+        .child(Button::new("基础").variant(if state.connection_editor_section == 0 { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.connection_editor_section = 0).build(kit))
+        .child(Button::new("显示").variant(if state.connection_editor_section == 1 { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.connection_editor_section = 1).build(kit))
+        .child(Button::new("高级").variant(if state.connection_editor_section == 2 { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.connection_editor_section = 2).build(kit)));
+    let section_hint = if !remote_desktop_editor || state.connection_editor_section == 0 {
+        text("基础").font(kit.ty.text_small).color(kit.c.text_muted)
+    } else if state.connection_editor_section == 1 {
+        text(if state.protocol_page == ProtocolPage::Vnc { "显示与画质" } else { "显示、分辨率与色深" }).font(kit.ty.text_small).color(kit.c.text_muted)
+    } else {
+        text("高级连接选项").font(kit.ty.text_small).color(kit.c.text_muted)
+    };
+    let section_content = if !remote_desktop_editor || state.connection_editor_section == 0 {
+        col().w_full().gap(10.0).child(name).child(row().w_full().gap(10.0).child(host).child(port)).child(user).child(secret).child(note)
+    } else if state.connection_editor_section == 1 {
+        col().w_full().gap(10.0)
+            .child(text(if state.protocol_page == ProtocolPage::Vnc { "认证方式：VNC 密码" } else { "认证方式：用户名 + 密码" }).font(kit.ty.text_small).color(kit.c.text_muted))
+            .child(text(if state.protocol_page == ProtocolPage::Vnc { "画质、压缩和缩放参数将在远程桌面 worker 接入后使用" } else { "分辨率和色深参数将在 RDP worker 接入后使用" }).font(kit.ty.text_small).color(kit.c.text_faint))
+    } else {
+        col().w_full().gap(10.0)
+            .child(text("跳板链与代理配置可在 SSH 连接编辑器中设置" ).font(kit.ty.text_small).color(kit.c.text_muted))
+            .child(text("RDP/VNC 跳板路由目前会被配置校验明确拒绝，避免静默直连" ).font(kit.ty.text_small).color(kit.c.text_faint))
+    };
     Some(
         el()
             .key("connection-editor-overlay")
@@ -1404,11 +1442,9 @@ fn connection_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
                     .child(text(format!("新建{}连接", state.protocol_page.label())).font(kit.ty.body_medium).color(kit.c.text_base))
                     .child(el().grow(1.0))
                     .child(Button::new("×").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.connection_editor_open = false).build(kit)))
-                .child(text("基础").font(kit.ty.text_small).color(kit.c.text_muted))
-                .child(name)
-                .child(row().w_full().gap(10.0).child(host).child(port))
-                .child(user)
-                .child(secret)
+                .children(section_tabs)
+                .child(section_hint)
+                .child(section_content)
                 .child(el().grow(1.0))
                 .child(row().w_full().gap(8.0)
                     .child(el().grow(1.0))
