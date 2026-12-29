@@ -2564,13 +2564,16 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
                 .children(restart_button))
             .children(state.update_progress.map(|value| Progress::new(Some(value)).show_value().build(kit).key("update-progress"))))
         .child(text(state.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint));
-    let side = match state.aux_panel {
+    let left_side = match state.aux_panel {
         AuxPanel::Sftp => Some(col().key("aux-sftp").w(340.0).h_full().padding(12.0).child(sftp_panel(state, kit))),
+        _ => None,
+    };
+    let right_side = match state.aux_panel {
         AuxPanel::Tunnels => Some(col().key("aux-tunnels").w(340.0).h_full().padding(12.0).child(tunnel_panel(state, kit))),
         AuxPanel::Resources => Some(col().key("aux-resources").w(340.0).h_full().padding(12.0).child(resource_panel(state, kit))),
-        AuxPanel::None => None,
+        _ => None,
     };
-    let workspace = row().key("terminal-workspace-row").w_full().h_full().child(main).children(side);
+    let workspace = row().key("terminal-workspace-row").w_full().h_full().children(left_side).child(main).children(right_side);
     row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit))).child(workspace)
 }
 
