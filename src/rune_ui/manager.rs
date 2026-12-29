@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 mod address;
 mod batch;
+mod concurrent;
 mod groups;
 mod menus;
 mod platform;
@@ -44,6 +45,7 @@ impl BrowseScope {
 pub(super) struct Manager {
     group_ui: groups::GroupUi,
     batch: Option<batch::Draft>,
+    concurrent: Option<concurrent::Console>,
     search: search::Search,
     protocols: preferences::Protocols,
     protocol_draft: Option<preferences::Protocols>,

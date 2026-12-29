@@ -9,15 +9,16 @@
 mod chrome;
 mod editor;
 mod files;
-mod monitor;
-mod prompts;
-mod workspace;
 mod icons;
 mod manager;
-mod theme;
+mod monitor;
+mod prompts;
+mod quick;
 mod terminal_grid;
+mod theme;
 #[cfg(feature = "remote-desktop")]
 mod viewer;
+mod workspace;
 
 #[cfg(test)]
 mod visual;
@@ -31,22 +32,25 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
+use rune::{
+    col, el, row, text, App, AppHandle, AppSpec, Color, Cx, DragPayload, El, Ime, Key, KeyEvent,
+    PayloadHoverPhase, Phase, TextEdit, Tx,
+};
+use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 use rune_kit::{Button, ButtonVariant, Kit, Progress, TabStrip, TableState, TextInput};
 #[cfg(test)]
 use rune_kit::{SidebarRow, SidebarSection};
-use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
+#[cfg(feature = "remote-desktop")]
+use crate::remote_desktop::RemoteDesktopSession;
 use crate::session::protocol::{
     CredentialResponder, HostKeyResponder, MfaResponder, RemoteEntry, RuntimeTunnelInfo,
     SessionEvent, SessionHandle,
 };
-use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::sftp::browser_state::SftpBrowserState;
+use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
-#[cfg(feature = "remote-desktop")]
-use crate::remote_desktop::RemoteDesktopSession;
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1600.0, 900.0);
 const TERMINAL_CELL_WIDTH: f32 = 7.2;
@@ -156,6 +160,7 @@ struct SessionAuxState {
     monitor: monitor::MonitorData,
     round_trip_ms: Option<u64>,
     tunnels: Vec<RuntimeTunnelInfo>,
+    connected: bool,
     tunnels_ready: bool,
     system: Option<String>,
     cores: Option<u32>,
@@ -173,11 +178,12 @@ struct State {
     #[cfg(feature = "remote-desktop")]
     desktop_handles: HashMap<String, Box<dyn RemoteDesktopSession>>,
     #[cfg(feature = "remote-desktop")]
-    desktop_login:Option<viewer::Login>,
+    desktop_login: Option<viewer::Login>,
     #[cfg(feature = "remote-desktop")]
     desktops: HashMap<String, viewer::Desktop>,
     groups: Vec<GroupItem>,
     manager: Manager,
+    quick: quick::Commands,
     protocol_page: ProtocolPage,
     workspace: Workspace,
     browse_scope: BrowseScope,
@@ -205,7 +211,6 @@ struct State {
     restart_ready: bool,
     prompts: std::collections::VecDeque<prompts::Prompt>,
     ime_preedit: String,
-
 }
 
 thread_local! {
@@ -232,11 +237,12 @@ impl State {
             #[cfg(feature = "remote-desktop")]
             desktop_handles: HashMap::new(),
             #[cfg(feature = "remote-desktop")]
-            desktop_login:None,
+            desktop_login: None,
             #[cfg(feature = "remote-desktop")]
             desktops: HashMap::new(),
             groups: Vec::new(),
             manager: Manager::default(),
+            quick: quick::Commands::default(),
             protocol_page: ProtocolPage::Ssh,
             workspace: Workspace::Manager,
             browse_scope: BrowseScope::All,
@@ -264,7 +270,6 @@ impl State {
             restart_ready: false,
             prompts: std::collections::VecDeque::new(),
             ime_preedit: String::new(),
-
         };
         state.refresh();
         state.load_manager_display();
@@ -277,13 +282,12 @@ impl State {
     fn refresh(&mut self) {
         let store = self.store.borrow();
         self.groups = grouped_sessions(&store);
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|selected| !self.groups.iter().any(|group| {
-                group.sessions.iter().any(|session| &session.id == selected)
-            }))
-        {
+        if self.selected.as_ref().is_some_and(|selected| {
+            !self
+                .groups
+                .iter()
+                .any(|group| group.sessions.iter().any(|session| &session.id == selected))
+        }) {
             self.selected = None;
         }
     }
@@ -310,7 +314,9 @@ impl State {
     }
 
     fn active_sftp_view(&self) -> Option<&SftpTabState> {
-        self.selected.as_deref().and_then(|id| self.sftp_views.get(id))
+        self.selected
+            .as_deref()
+            .and_then(|id| self.sftp_views.get(id))
     }
 
     fn active_sftp_view_mut(&mut self) -> Option<&mut SftpTabState> {
@@ -319,27 +325,30 @@ impl State {
     }
 
     fn active_sftp_handle(&self) -> Option<&SftpHandle> {
-        self.selected.as_deref().and_then(|id| self.sftp_handles.get(id))
+        self.selected
+            .as_deref()
+            .and_then(|id| self.sftp_handles.get(id))
     }
 
     fn active_aux(&self) -> Option<&SessionAuxState> {
-        self.selected.as_deref().and_then(|id| self.session_aux.get(id))
+        self.selected
+            .as_deref()
+            .and_then(|id| self.session_aux.get(id))
     }
 
     fn navigate_sftp(&mut self, path: String) {
-        let Some(id) = self.selected.clone() else { return };
-        let changed = self
-            .sftp_views
-            .get_mut(&id)
-            .is_some_and(|view| {
-                let changed = view.browser.navigate_to(&path);
-                if changed {
-                    view.path = view.browser.current_path().to_string();
-                    view.entries.clear();
-                    view.status = format!("正在读取 {}", view.path);
-                }
-                changed
-            });
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let changed = self.sftp_views.get_mut(&id).is_some_and(|view| {
+            let changed = view.browser.navigate_to(&path);
+            if changed {
+                view.path = view.browser.current_path().to_string();
+                view.entries.clear();
+                view.status = format!("正在读取 {}", view.path);
+            }
+            changed
+        });
         if changed {
             if let Some(handle) = self.sftp_handles.get(&id) {
                 handle.list_dir(path);
@@ -348,7 +357,9 @@ impl State {
     }
 
     fn navigate_sftp_history(&mut self, forward: bool) {
-        let Some(id) = self.selected.clone() else { return };
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
         let path = self.sftp_views.get_mut(&id).and_then(|view| {
             let path = if forward {
                 view.browser.go_forward()
@@ -368,7 +379,9 @@ impl State {
     }
 
     fn refresh_sftp(&mut self) {
-        let Some(id) = self.selected.clone() else { return };
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
         let path = self.sftp_views.get(&id).map(|view| view.path.clone());
         if let Some(path) = path {
             if let Some(handle) = self.sftp_handles.get(&id) {
@@ -378,15 +391,24 @@ impl State {
     }
 
     fn upload_sftp_files(&mut self, files: &[std::path::PathBuf]) {
-        let Some(id) = self.selected.clone() else { return };
-        let Some(remote_dir) = self.sftp_views.get(&id).map(|view| view.path.clone()) else { return };
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let Some(remote_dir) = self.sftp_views.get(&id).map(|view| view.path.clone()) else {
+            return;
+        };
         if files.is_empty() || !self.sftp_handles.contains_key(&id) {
             return;
         }
         let mut jobs = Vec::new();
         if let Some(view) = self.sftp_views.get_mut(&id) {
             for file in files {
-                jobs.push((file.clone(), view.browser.transfer_queue_mut().enqueue_upload(file, &remote_dir)));
+                jobs.push((
+                    file.clone(),
+                    view.browser
+                        .transfer_queue_mut()
+                        .enqueue_upload(file, &remote_dir),
+                ));
             }
             view.status = format!("已加入 {} 个上传任务", jobs.len());
         }
@@ -401,12 +423,10 @@ impl State {
         if !self.term_buffers.contains_key(id) {
             return;
         }
-        let cols = (width.max(TERMINAL_CELL_WIDTH)
-            / TERMINAL_CELL_WIDTH)
+        let cols = (width.max(TERMINAL_CELL_WIDTH) / TERMINAL_CELL_WIDTH)
             .floor()
             .clamp(20.0, 300.0) as u16;
-        let rows = (height.max(TERMINAL_CELL_HEIGHT)
-            / TERMINAL_CELL_HEIGHT)
+        let rows = (height.max(TERMINAL_CELL_HEIGHT) / TERMINAL_CELL_HEIGHT)
             .floor()
             .clamp(4.0, 160.0) as u16;
         if self.terminal_sizes.get(id).copied() == Some((cols, rows)) {
@@ -427,11 +447,15 @@ impl State {
     }
 
     fn send_terminal_mouse(&self, id: &str, button: u8, release: bool, col: i32, row: i32) -> bool {
-        let Some(screen) = self.terminal_screens.get(id) else { return false };
+        let Some(screen) = self.terminal_screens.get(id) else {
+            return false;
+        };
         if !screen.mouse_tracked {
             return false;
         }
-        let Some(handle) = self.handles.get(id) else { return false };
+        let Some(handle) = self.handles.get(id) else {
+            return false;
+        };
         let (cols, rows) = self.terminal_sizes.get(id).copied().unwrap_or((120, 40));
         handle.send_raw(crate::terminal::encode_mouse_event(
             button,
@@ -460,17 +484,16 @@ impl State {
         // Clicking an already opened connection focuses its existing tab. This
         // keeps the SSH PTY alive and matches Xterminal's default single-tab
         // behaviour for a saved connection.
-        let already_open = self.handles.contains_key(&session_id)
-            || {
-                #[cfg(feature = "remote-desktop")]
-                {
-                    self.desktop_handles.contains_key(&session_id)
-                }
-                #[cfg(not(feature = "remote-desktop"))]
-                {
-                    false
-                }
-            };
+        let already_open = self.handles.contains_key(&session_id) || {
+            #[cfg(feature = "remote-desktop")]
+            {
+                self.desktop_handles.contains_key(&session_id)
+            }
+            #[cfg(not(feature = "remote-desktop"))]
+            {
+                false
+            }
+        };
         if already_open {
             if !self.open_tabs.iter().any(|id| id == &session_id) {
                 self.open_tabs.push(session_id.clone());
@@ -481,16 +504,21 @@ impl State {
             return;
         }
 
-        if matches!(session.kind,SessionKind::Vnc|SessionKind::Rdp) &&
-            (!session.proxy.trim().is_empty() || !session.jump_session_id.trim().is_empty() || !session.jump_session_ids.is_empty()){
-            self.status="当前远程桌面尚不支持此代理或跳板路由，已阻止直连。".into();
+        if matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp)
+            && (!session.proxy.trim().is_empty()
+                || !session.jump_session_id.trim().is_empty()
+                || !session.jump_session_ids.is_empty())
+        {
+            self.status = "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。".into();
             return;
         }
-        if matches!(session.kind,SessionKind::Vnc|SessionKind::Rdp) {
+        if matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp) {
             #[cfg(feature = "remote-desktop")]
             self.start_desktop(session);
             #[cfg(not(feature = "remote-desktop"))]
-            {self.status = "当前构建未启用远程桌面支持".to_string();}
+            {
+                self.status = "当前构建未启用远程桌面支持".to_string();
+            }
             return;
         }
 
@@ -529,9 +557,13 @@ impl State {
                 40,
             ),
             SessionKind::Serial => crate::terminal::serial::spawn_serial_session(
-                self.runtime.handle(), tab_id.clone(), session,
+                self.runtime.handle(),
+                tab_id.clone(),
+                session,
             ),
-            SessionKind::Rdp | SessionKind::Vnc => unreachable!("remote desktop sessions handled above"),
+            SessionKind::Rdp | SessionKind::Vnc => {
+                unreachable!("remote desktop sessions handled above")
+            }
         };
         handle.set_resource_monitoring(true);
         self.handles.insert(tab_id.clone(), handle);
@@ -540,17 +572,25 @@ impl State {
         }
         self.terminal_outputs.insert(tab_id.clone(), String::new());
         self.terminal_sizes.insert(tab_id.clone(), (120, 40));
-        let mut buffer=terminal_grid::new_buffer(&self.store.borrow(),40,120);
-        buffer.vt100_drawing=line_drawing;
-        self.term_buffers.insert(tab_id.clone(),Arc::new(Mutex::new(buffer)));
+        let mut buffer = terminal_grid::new_buffer(&self.store.borrow(), 40, 120);
+        buffer.vt100_drawing = line_drawing;
+        self.term_buffers
+            .insert(tab_id.clone(), Arc::new(Mutex::new(buffer)));
         self.terminal_screens.remove(&tab_id);
         if session_kind == SessionKind::Ssh {
             self.sftp_pending.insert(tab_id.clone(), sftp_session);
-            self.sftp_views.insert(tab_id.clone(), SftpTabState::default());
+            self.sftp_views
+                .insert(tab_id.clone(), SftpTabState::default());
         }
         self.cancel_prompts_for(&tab_id);
         let generation = uuid::Uuid::new_v4();
-        self.session_aux.insert(tab_id.clone(), SessionAuxState { generation, ..Default::default() });
+        self.session_aux.insert(
+            tab_id.clone(),
+            SessionAuxState {
+                generation,
+                ..Default::default()
+            },
+        );
         self.status = "正在连接".into();
         self.workspace = Workspace::Terminal;
 
@@ -586,10 +626,16 @@ impl State {
     }
 
     fn find_terminal(&mut self) {
-        let Some(id) = self.selected.clone() else { return };
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
         let query = self.terminal_find_edit.text.trim().to_string();
-        let Some(buffer) = self.term_buffers.get(&id) else { return };
-        let Ok(mut buffer) = buffer.lock() else { return };
+        let Some(buffer) = self.term_buffers.get(&id) else {
+            return;
+        };
+        let Ok(mut buffer) = buffer.lock() else {
+            return;
+        };
         buffer.set_find_query(&query);
         let found = buffer.scroll_to_first_find_match(&query);
         self.terminal_screens.insert(id, buffer.render());
@@ -606,15 +652,22 @@ impl State {
     /// still available as a convenience, but it is no longer the terminal's only
     /// input path.
     fn send_terminal_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let Some(session_id) = self.selected.clone() else { return false };
+        let Some(session_id) = self.selected.clone() else {
+            return false;
+        };
         if (event.mods.ctrl || event.mods.cmd)
             && matches!(&event.key, Key::Text(value) if value.eq_ignore_ascii_case("v"))
         {
-            let Some(generation) = self.session_aux.get(&session_id).map(|s| s.generation) else { return true };
+            let Some(generation) = self.session_aux.get(&session_id).map(|s| s.generation) else {
+                return true;
+            };
             tx.read_clipboard(move |state: &mut State, content, _| {
                 if state.selected.as_deref() != Some(session_id.as_str())
                     || !state.handles.contains_key(&session_id)
-                    || !state.session_aux.get(&session_id).is_some_and(|s| s.generation == generation)
+                    || !state
+                        .session_aux
+                        .get(&session_id)
+                        .is_some_and(|s| s.generation == generation)
                 {
                     return;
                 }
@@ -630,7 +683,9 @@ impl State {
             });
             return true;
         }
-        let Some(handle) = self.handles.get(&session_id) else { return false };
+        let Some(handle) = self.handles.get(&session_id) else {
+            return false;
+        };
         let key = match &event.key {
             Key::Text(value) => value.clone(),
             Key::Command(value) => value.to_string(),
@@ -648,8 +703,11 @@ impl State {
             Key::Down => "\u{F701}".to_string(),
             Key::Left => "\u{F702}".to_string(),
             Key::Right => "\u{F703}".to_string(),
-            Key::Function(number) if (1..=12).contains(number) =>
-                char::from_u32(0xF703 + u32::from(*number)).unwrap().to_string(),
+            Key::Function(number) if (1..=12).contains(number) => {
+                char::from_u32(0xF703 + u32::from(*number))
+                    .unwrap()
+                    .to_string()
+            }
             _ => return false,
         };
         let bytes = crate::terminal::key_to_pty_bytes_with_shift(
@@ -671,29 +729,48 @@ impl State {
             self.status = "连接尚未就绪，无法粘贴".to_string();
             return;
         };
-        let bracketed = self.terminal_screens.get(id).is_some_and(|screen| screen.bracketed_paste);
+        let bracketed = self
+            .terminal_screens
+            .get(id)
+            .is_some_and(|screen| screen.bracketed_paste);
         handle.send_raw(crate::terminal::encode_pasted_text(&text, bracketed));
         self.status = format!("已粘贴 {} 字符", text.chars().count());
     }
 
     fn handle_ime(&mut self, event: &Ime) -> bool {
         #[cfg(feature = "remote-desktop")]
-        if self.desktop_login.is_some() { return false; }
-        if self.workspace!=Workspace::Terminal || !self.layout.terminal_focus || self.editor.open ||
-            !self.prompts.is_empty() || self.search_open() {
+        if self.desktop_login.is_some() {
             return false;
         }
-        let Some(id) = self.selected.clone() else { return false };
+        if self.workspace != Workspace::Terminal
+            || !self.layout.terminal_focus
+            || self.editor.open
+            || !self.prompts.is_empty()
+            || self.search_open()
+        {
+            return false;
+        }
+        let Some(id) = self.selected.clone() else {
+            return false;
+        };
         #[cfg(feature = "remote-desktop")]
-        if self.desktops.contains_key(&id){
-            if let Ime::Commit(text)=event{self.desktop_text(text);}
+        if self.desktops.contains_key(&id) {
+            if let Ime::Commit(text) = event {
+                self.desktop_text(text);
+            }
             return true;
         }
-        let Some(handle) = self.handles.get(&id) else { return false };
+        let Some(handle) = self.handles.get(&id) else {
+            return false;
+        };
         match event {
             Ime::Preedit(text, ..) => {
                 self.ime_preedit = text.clone();
-                self.status = if text.is_empty() { "输入法组合已清除".to_string() } else { format!("输入法组合：{text}") };
+                self.status = if text.is_empty() {
+                    "输入法组合已清除".to_string()
+                } else {
+                    format!("输入法组合：{text}")
+                };
             }
             Ime::Commit(text) => {
                 self.ime_preedit.clear();
@@ -708,14 +785,17 @@ impl State {
     }
 
     fn check_updates(&mut self) {
-        if self.update_status == "正在检查更新" || self.update_status == "正在下载更新" {
+        if self.update_status == "正在检查更新" || self.update_status == "正在下载更新"
+        {
             return;
         }
         self.update_offer = None;
         self.update_progress = None;
         self.restart_ready = false;
         self.update_status = "正在检查更新".to_string();
-        let Some(app) = self.app_handle.clone() else { return };
+        let Some(app) = self.app_handle.clone() else {
+            return;
+        };
         self.runtime.spawn_blocking(move || {
             let result = crate::updates::check();
             app.update(move |state, tx| {
@@ -745,13 +825,17 @@ impl State {
     }
 
     fn download_update(&mut self) {
-        let Some(offer) = self.update_offer.clone() else { return };
+        let Some(offer) = self.update_offer.clone() else {
+            return;
+        };
         if self.update_status == "正在下载更新" {
             return;
         }
         self.update_status = "正在下载更新".to_string();
         self.update_progress = Some(0.0);
-        let Some(app) = self.app_handle.clone() else { return };
+        let Some(app) = self.app_handle.clone() else {
+            return;
+        };
         let progress_app = app.clone();
         self.runtime.spawn_blocking(move || {
             let result = offer.download_with_progress(None, move |done, total| {
@@ -798,11 +882,19 @@ impl State {
 
     fn apply_session_event(&mut self, tab_id: &str, generation: uuid::Uuid, event: SessionEvent) {
         // A reconnect can reuse a tab id before the previous workers have drained.
-        if !self.session_aux.get(tab_id).is_some_and(|s| s.generation == generation) {
+        if !self
+            .session_aux
+            .get(tab_id)
+            .is_some_and(|s| s.generation == generation)
+        {
             return;
         }
-        if matches!(&event,SessionEvent::ResourceStats{..}) {
-            self.session_aux.entry(tab_id.to_string()).or_default().monitor.observe(&event);
+        if matches!(&event, SessionEvent::ResourceStats { .. }) {
+            self.session_aux
+                .entry(tab_id.to_string())
+                .or_default()
+                .monitor
+                .observe(&event);
         }
         match event {
             SessionEvent::Status(status) => self.status = status,
@@ -812,6 +904,9 @@ impl State {
                 }
             }
             SessionEvent::Connected => {
+                if let Some(aux) = self.session_aux.get_mut(tab_id) {
+                    aux.connected = true;
+                }
                 self.status = "Connected".to_string();
                 self.start_sftp_if_ready(tab_id);
             }
@@ -822,7 +917,8 @@ impl State {
                     .and_then(|buffer| {
                         let mut buffer = buffer.lock().ok()?;
                         let reply = buffer.ingest(chunk.as_bytes());
-                        self.terminal_screens.insert(tab_id.to_string(), buffer.render());
+                        self.terminal_screens
+                            .insert(tab_id.to_string(), buffer.render());
                         Some(reply)
                     })
                     .unwrap_or_default();
@@ -845,12 +941,19 @@ impl State {
                 }
             }
             SessionEvent::Closed(reason) => {
+                if let Some(aux) = self.session_aux.get_mut(tab_id) {
+                    aux.connected = false;
+                }
                 self.handles.remove(tab_id);
-                self.layout.disconnected.insert(tab_id.to_string(),reason.clone());
+                self.layout
+                    .disconnected
+                    .insert(tab_id.to_string(), reason.clone());
                 self.status = format!("连接已断开，{reason}");
                 self.cancel_prompts_for(tab_id);
                 self.sftp_pending.remove(tab_id);
-                if let Some(handle) = self.sftp_handles.remove(tab_id) { handle.close(); }
+                if let Some(handle) = self.sftp_handles.remove(tab_id) {
+                    handle.close();
+                }
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
                     aux.generation = uuid::Uuid::nil();
                     aux.tunnels.clear();
@@ -870,39 +973,81 @@ impl State {
                 }
             }
             SessionEvent::SftpStatus(status) => {
-                self.sftp_views.entry(tab_id.to_string()).or_default().status = status;
+                self.sftp_views
+                    .entry(tab_id.to_string())
+                    .or_default()
+                    .status = status;
             }
             SessionEvent::SftpError(error) => {
-                self.sftp_views.entry(tab_id.to_string()).or_default().status = error;
+                self.sftp_views
+                    .entry(tab_id.to_string())
+                    .or_default()
+                    .status = error;
             }
-            SessionEvent::SftpFileText { path, name, content, error, edit } => {
-                if let Some(view)=self.sftp_views.get_mut(tab_id){
-                    view.receive_file(path,name,content,error,edit);
+            SessionEvent::SftpFileText {
+                path,
+                name,
+                content,
+                error,
+                edit,
+            } => {
+                if let Some(view) = self.sftp_views.get_mut(tab_id) {
+                    view.receive_file(path, name, content, error, edit);
                 }
             }
-            SessionEvent::SftpTransfer { id, name, is_upload, transferred, total, state, msg } => {
-                self.sftp_views.entry(tab_id.to_string()).or_default().transfers.insert(id, SftpTransferView {
-                    name,
-                    is_upload,
-                    transferred,
-                    total,
-                    state,
-                    msg,
-                });
+            SessionEvent::SftpTransfer {
+                id,
+                name,
+                is_upload,
+                transferred,
+                total,
+                state,
+                msg,
+            } => {
+                self.sftp_views
+                    .entry(tab_id.to_string())
+                    .or_default()
+                    .transfers
+                    .insert(
+                        id,
+                        SftpTransferView {
+                            name,
+                            is_upload,
+                            transferred,
+                            total,
+                            state,
+                            msg,
+                        },
+                    );
             }
             SessionEvent::TunnelUpdate(tunnels) => {
                 let aux = self.session_aux.entry(tab_id.to_string()).or_default();
                 aux.tunnels = tunnels;
                 aux.tunnels_ready = true;
             }
-            SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, sys, local_storage, .. } => {
+            SessionEvent::ResourceStats {
+                cpu_sampled,
+                cpu_percent,
+                mem_used_kib,
+                mem_total_kib,
+                current_user,
+                sys,
+                local_storage,
+                ..
+            } => {
                 let aux = self.session_aux.entry(tab_id.to_string()).or_default();
                 if let Some(sys) = sys {
-                    aux.system = sys.overview.iter()
-                        .find(|(label, _)| matches!(label.as_str(), "操作系统" | "Operating system"))
+                    aux.system = sys
+                        .overview
+                        .iter()
+                        .find(|(label, _)| {
+                            matches!(label.as_str(), "操作系统" | "Operating system")
+                        })
                         .map(|(_, name)| name.trim().to_owned())
                         .filter(|name| !name.is_empty() && name != "-");
-                    aux.cores = sys.cpu_info.iter()
+                    aux.cores = sys
+                        .cpu_info
+                        .iter()
                         .find(|(label, _)| matches!(label.as_str(), "核心数" | "Cores"))
                         .and_then(|(_, n)| n.trim().parse().ok());
                 }
@@ -920,12 +1065,17 @@ impl State {
     }
 
     fn start_sftp_if_ready(&mut self, tab_id: &str) {
-        let Some(generation) = self.session_aux.get(tab_id).map(|aux| aux.generation) else { return };
+        let Some(generation) = self.session_aux.get(tab_id).map(|aux| aux.generation) else {
+            return;
+        };
         let Some((session, jump)) = self.sftp_pending.remove(tab_id) else {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        self.sftp_handles.insert(tab_id.to_string(), spawn_sftp(self.runtime.handle(), session, jump, tx));
+        self.sftp_handles.insert(
+            tab_id.to_string(),
+            spawn_sftp(self.runtime.handle(), session, jump, tx),
+        );
         let app = self.app_handle.clone();
         let tab_id = tab_id.to_string();
         self.runtime.spawn(async move {
@@ -990,7 +1140,7 @@ impl State {
         }
         if self.open_tabs.is_empty() {
             self.workspace = Workspace::Manager;
-            self.layout.terminal_focus=false;
+            self.layout.terminal_focus = false;
         }
         self.status = "会话标签已关闭".to_string();
     }
@@ -1005,7 +1155,11 @@ impl State {
             self.status = "请先连接一个会话".to_string();
             return;
         }
-        if !self.open_tabs.iter().any(|id|Some(id)==self.selected.as_ref()) {
+        if !self
+            .open_tabs
+            .iter()
+            .any(|id| Some(id) == self.selected.as_ref())
+        {
             self.selected = self.open_tabs.last().cloned();
         }
         self.workspace = Workspace::Terminal;
@@ -1077,7 +1231,9 @@ fn strip_terminal_controls(input: &str) -> String {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        let Some(ch) = input[i..].chars().next() else { break };
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         if ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control() {
             output.push(ch);
         }
@@ -1086,20 +1242,40 @@ fn strip_terminal_controls(input: &str) -> String {
     output
 }
 
-fn render_grid(state:&State,screen:&BuiltScreen,kit:&Kit)->El {
-    let matches=state.selected.as_ref().and_then(|id|state.term_buffers.get(id))
-        .and_then(|buffer|buffer.lock().ok())
-        .filter(|buffer|buffer.has_find_query())
-        .map(|buffer|buffer.find_matches());
-    let visible_rows=state.selected.as_ref().and_then(|id|state.terminal_sizes.get(id))
-        .map(|&(_,rows)|i32::from(rows)).unwrap_or(screen.rows_used);
-    terminal_grid::terminal_grid(screen,kit,matches.as_deref().unwrap_or_default(),visible_rows)
+fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit) -> El {
+    let matches = state
+        .selected
+        .as_ref()
+        .and_then(|id| state.term_buffers.get(id))
+        .and_then(|buffer| buffer.lock().ok())
+        .filter(|buffer| buffer.has_find_query())
+        .map(|buffer| buffer.find_matches());
+    let visible_rows = state
+        .selected
+        .as_ref()
+        .and_then(|id| state.terminal_sizes.get(id))
+        .map(|&(_, rows)| i32::from(rows))
+        .unwrap_or(screen.rows_used);
+    terminal_grid::terminal_grid(
+        screen,
+        kit,
+        matches.as_deref().unwrap_or_default(),
+        visible_rows,
+    )
 }
 
-fn tab_strip(state: &State, kit: &Kit, width:f32) -> El {
+fn tab_strip(state: &State, kit: &Kit, width: f32) -> El {
     if state.open_tabs.is_empty() {
-        return row().key("tab-strip-empty").w_full().h(30.0).center_y()
-            .child(text("没有打开的会话").font(kit.ty.text_xsmall).color(kit.c.text_faint));
+        return row()
+            .key("tab-strip-empty")
+            .w_full()
+            .h(30.0)
+            .center_y()
+            .child(
+                text("没有打开的会话")
+                    .font(kit.ty.text_xsmall)
+                    .color(kit.c.text_faint),
+            );
     }
     let tabs = state.open_tabs.iter().map(|id| {
         let label = state
@@ -1112,22 +1288,37 @@ fn tab_strip(state: &State, kit: &Kit, width:f32) -> El {
         TabItem::<State>::new(id.clone(), label)
             .closable(true)
             .icon(&icons::GRIP)
-            .status(state.layout.disconnected.contains_key(id).then_some(TabItemStatus::Failed))
+            .status(
+                state
+                    .layout
+                    .disconnected
+                    .contains_key(id)
+                    .then_some(TabItemStatus::Failed),
+            )
     });
     TabStrip::<State>::new("session-tabs", TabOrientation::Horizontal)
         .tabs(tabs)
         .viewport_width(Some(width))
         .row_height(34.)
         .tab_radius(6.)
-        .drag_state(&state.layout.drag, |s:&mut State|&mut s.layout.drag)
-        .on_reorder(|s:&mut State,event,_|{
-            if event.from<s.open_tabs.len() && event.to<s.open_tabs.len() && s.open_tabs[event.from]==event.id {
-                let id=s.open_tabs.remove(event.from);
-                s.open_tabs.insert(event.to,id);
+        .drag_state(&state.layout.drag, |s: &mut State| &mut s.layout.drag)
+        .on_reorder(|s: &mut State, event, _| {
+            if event.from < s.open_tabs.len()
+                && event.to < s.open_tabs.len()
+                && s.open_tabs[event.from] == event.id
+            {
+                let id = s.open_tabs.remove(event.from);
+                s.open_tabs.insert(event.to, id);
             }
         })
-        .active(if state.workspace==Workspace::Terminal {state.selected.as_deref()}else{None})
-        .hover_none(true).close_tab_stop(true).fill(theme::chrome())
+        .active(if state.workspace == Workspace::Terminal {
+            state.selected.as_deref()
+        } else {
+            None
+        })
+        .hover_none(true)
+        .close_tab_stop(true)
+        .fill(theme::chrome())
         .overflow(TabOverflow::ShrinkThenScroll {
             min_width: 120.0,
             max_width: 200.0,
@@ -1138,12 +1329,14 @@ fn tab_strip(state: &State, kit: &Kit, width:f32) -> El {
         .on_select(|state: &mut State, id, tx| {
             state.select(id.to_string());
             state.show_terminal();
-            tx.focus("terminal-surface",false);
+            tx.focus("terminal-surface", false);
         })
         .on_close(|state: &mut State, id, _| state.close_tab(id.to_string()))
         .on_double_click(|state: &mut State, id, _| state.select(id.to_string()))
         .build(kit)
-        .key("tab-strip").w(width).h(34.)
+        .key("tab-strip")
+        .w(width)
+        .h(34.)
 }
 
 fn session_detail(session: &Session) -> String {
@@ -1188,10 +1381,11 @@ fn builtin_local_sessions() -> Vec<Session> {
 }
 
 fn resolve_ui_session(store: &ConfigStore, id: &str) -> Option<Session> {
-    store
-        .get(id)
-        .cloned()
-        .or_else(|| builtin_local_sessions().into_iter().find(|session| session.id == id))
+    store.get(id).cloned().or_else(|| {
+        builtin_local_sessions()
+            .into_iter()
+            .find(|session| session.id == id)
+    })
 }
 
 fn display_group(session: &Session) -> &str {
@@ -1214,14 +1408,28 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
 
     let builtins = builtin_local_sessions();
     for session in store.sessions().iter().chain(builtins.iter()) {
-        let name = if session.id.starts_with("system:") { "system" } else { display_group(session) };
-        let index = groups.iter().position(|g| g.name == name).unwrap_or_else(|| {
-            groups.push(GroupItem { name: name.into(), sessions: vec![] });
-            groups.len() - 1
-        });
+        let name = if session.id.starts_with("system:") {
+            "system"
+        } else {
+            display_group(session)
+        };
+        let index = groups
+            .iter()
+            .position(|g| g.name == name)
+            .unwrap_or_else(|| {
+                groups.push(GroupItem {
+                    name: name.into(),
+                    sessions: vec![],
+                });
+                groups.len() - 1
+            });
         groups[index].sessions.push(SessionItem {
             id: session.id.clone(),
-            name: if session.name.trim().is_empty() { session.host.clone() } else { session.name.clone() },
+            name: if session.name.trim().is_empty() {
+                session.host.clone()
+            } else {
+                session.name.clone()
+            },
             detail: session_detail(session),
             login: session.user.clone(),
             note: session.note.clone(),
@@ -1233,8 +1441,10 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
             address: match session.kind {
                 SessionKind::Telnet | SessionKind::Rdp | SessionKind::Vnc => {
                     if session.host.contains(':') && !session.host.starts_with('[') {
-                        format!("[{}]:{}",session.host,session.port)
-                    } else { format!("{}:{}",session.host,session.port) }
+                        format!("[{}]:{}", session.host, session.port)
+                    } else {
+                        format!("{}:{}", session.host, session.port)
+                    }
                 }
                 SessionKind::Serial => session.serial_port.clone(),
                 SessionKind::Local => "本地终端".to_string(),
@@ -1246,73 +1456,121 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
     groups
 }
 
-fn terminal_surface(state:&State,kit:&Kit)->El {
-    let active_screen = state.selected.as_deref().and_then(|id| state.terminal_screens.get(id));
-    let active_output = state.selected.as_deref().and_then(|id| state.terminal_outputs.get(id)).map(String::as_str).unwrap_or("");
+fn terminal_surface(state: &State, kit: &Kit) -> El {
+    let active_screen = state
+        .selected
+        .as_deref()
+        .and_then(|id| state.terminal_screens.get(id));
+    let active_output = state
+        .selected
+        .as_deref()
+        .and_then(|id| state.terminal_outputs.get(id))
+        .map(String::as_str)
+        .unwrap_or("");
     let terminal_content = match active_screen {
-        Some(screen) => render_grid(state,screen,kit),
-        None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
+        Some(screen) => render_grid(state, screen, kit),
+        None => text(active_output)
+            .font(kit.ty.mono)
+            .color(kit.c.text_faint),
     };
     let terminal_layout_id = state.selected.clone();
     let terminal_drag_id = state.selected.clone();
-    col().key("terminal-surface").label("终端视口").w_full().grow(1.).min_h(0.).clip_soft(0.).fill(kit.c.bg_deep)
-            .on_focus_change(|s:&mut State,focused,_|{
-                s.layout.terminal_focus=focused;
-                if !focused{s.ime_preedit.clear();}
-            })
-            .focusable(true)
-            .ime_cursor()
-            .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
-            .on_wheel(|state: &mut State, event, _| {
-                let Some(id) = state.selected.clone() else { return false };
-                let col = (event.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as i32;
-                let row = (event.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as i32;
-                if state.send_terminal_mouse(&id, if event.dy < 0.0 { 64 } else { 65 }, false, col, row) {
-                    return true;
+    col()
+        .key("terminal-surface")
+        .label("终端视口")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .clip_soft(0.)
+        .fill(kit.c.bg_deep)
+        .on_focus_change(|s: &mut State, focused, _| {
+            s.layout.terminal_focus = focused;
+            if !focused {
+                s.ime_preedit.clear();
+            }
+        })
+        .focusable(true)
+        .ime_cursor()
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
+        .on_wheel(|state: &mut State, event, _| {
+            let Some(id) = state.selected.clone() else {
+                return false;
+            };
+            let col = (event.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as i32;
+            let row = (event.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as i32;
+            if state.send_terminal_mouse(&id, if event.dy < 0.0 { 64 } else { 65 }, false, col, row)
+            {
+                return true;
+            }
+            let Some(buffer) = state.term_buffers.get(&id) else {
+                return false;
+            };
+            let Ok(mut buffer) = buffer.lock() else {
+                return false;
+            };
+            let moved =
+                buffer.scroll_by_lines((-event.dy / TERMINAL_CELL_HEIGHT).clamp(-24.0, 24.0));
+            if moved {
+                state.terminal_screens.insert(id, buffer.render());
+            }
+            moved
+        })
+        .on_layout(move |state: &mut State, rect| {
+            if let Some(id) = terminal_layout_id.as_deref() {
+                state.resize_terminal_tab(id, rect[2], rect[3]);
+            }
+        })
+        .on_drag(move |state: &mut State, drag, tx| {
+            let Some(id) = terminal_drag_id.as_deref() else {
+                return;
+            };
+            let (cols, rows) = state.terminal_sizes.get(id).copied().unwrap_or((120, 40));
+            let col = ((drag.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16)
+                .min(cols.saturating_sub(1));
+            let row = ((drag.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as u16)
+                .min(rows.saturating_sub(1));
+            match drag.phase {
+                Phase::Down
+                    if state.send_terminal_mouse(id, 0, false, i32::from(col), i32::from(row)) =>
+                {
+                    return
                 }
-                let Some(buffer) = state.term_buffers.get(&id) else { return false };
-                let Ok(mut buffer) = buffer.lock() else { return false };
-                let moved = buffer.scroll_by_lines((-event.dy / TERMINAL_CELL_HEIGHT).clamp(-24.0, 24.0));
-                if moved {
-                    state.terminal_screens.insert(id, buffer.render());
+                Phase::Move
+                    if state.send_terminal_mouse(id, 32, false, i32::from(col), i32::from(row)) =>
+                {
+                    return
                 }
-                moved
-            })
-            .on_layout(move |state: &mut State, rect| {
-                if let Some(id) = terminal_layout_id.as_deref() {
-                    state.resize_terminal_tab(id, rect[2], rect[3]);
+                Phase::Up
+                    if state.send_terminal_mouse(id, 0, true, i32::from(col), i32::from(row)) =>
+                {
+                    return
                 }
-            })
-            .on_drag(move |state: &mut State, drag, tx| {
-                let Some(id) = terminal_drag_id.as_deref() else { return };
-                let (cols, rows) = state.terminal_sizes.get(id).copied().unwrap_or((120, 40));
-                let col = ((drag.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16).min(cols.saturating_sub(1));
-                let row = ((drag.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as u16).min(rows.saturating_sub(1));
-                match drag.phase {
-                    Phase::Down if state.send_terminal_mouse(id, 0, false, i32::from(col), i32::from(row)) => return,
-                    Phase::Move if state.send_terminal_mouse(id, 32, false, i32::from(col), i32::from(row)) => return,
-                    Phase::Up if state.send_terminal_mouse(id, 0, true, i32::from(col), i32::from(row)) => return,
-                    _ => {}
-                }
-                let Some(buffer) = state.term_buffers.get(id) else { return };
-                let Ok(mut buffer) = buffer.lock() else { return };
-                match drag.phase {
-                    Phase::Down => buffer.begin_selection(row, col, false, false),
-                    Phase::Move => buffer.extend_selection(row, col),
-                    Phase::Up if !drag.cancelled() => {
-                        if let Some(selected) = buffer.finish_selection() {
-                            tx.copy(selected.clone());
-                            state.status = format!("已复制终端文本（{} 字符）", selected.chars().count());
-                        }
+                _ => {}
+            }
+            let Some(buffer) = state.term_buffers.get(id) else {
+                return;
+            };
+            let Ok(mut buffer) = buffer.lock() else {
+                return;
+            };
+            match drag.phase {
+                Phase::Down => buffer.begin_selection(row, col, false, false),
+                Phase::Move => buffer.extend_selection(row, col),
+                Phase::Up if !drag.cancelled() => {
+                    if let Some(selected) = buffer.finish_selection() {
+                        tx.copy(selected.clone());
+                        state.status =
+                            format!("已复制终端文本（{} 字符）", selected.chars().count());
                     }
-                    Phase::Up => buffer.clear_selection(),
                 }
-                let rendered = buffer.render();
-                drop(buffer);
-                state.terminal_screens.insert(id.to_string(), rendered);
-            })
-            .on_key_preview(|state: &mut State, event, tx| state.send_terminal_key(event, tx))
-            .child(terminal_content)
+                Phase::Up => buffer.clear_selection(),
+            }
+            let rendered = buffer.render();
+            drop(buffer);
+            state.terminal_screens.insert(id.to_string(), rendered);
+        })
+        .on_key_preview(|state: &mut State, event, tx| state.send_terminal_key(event, tx))
+        .child(terminal_content)
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -1320,7 +1578,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let bar = chrome::titlebar(state, &kit, cx);
     let body = match state.workspace {
         Workspace::Manager => manager::workspace(state, &kit, cx.window_width()),
-        Workspace::Terminal => workspace::view(state, &kit, cx.window_size(),cx.env().scale,cx.is_full_screen()),
+        Workspace::Terminal => workspace::view(
+            state,
+            &kit,
+            cx.window_size(),
+            cx.env().scale,
+            cx.is_full_screen(),
+        ),
     };
     let mut layers = vec![];
     prompts::overlay(state, &kit, cx.window_size(), &mut layers);
@@ -1333,16 +1597,28 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if !layers.is_empty() {
         // Only the current blocking question may own focus and input.
     } else if state.editor.open {
-        editor::overlay(state,&kit, cx.window_size(), &mut layers);
+        editor::overlay(state, &kit, cx.window_size(), &mut layers);
     } else {
         manager::overlays(state, &kit, &mut layers, cx.window_size());
-        if layers.is_empty() && state.workspace==Workspace::Terminal && state.layout.files_active() {
-            files::overlays(state,&kit,&mut layers);
+        if layers.is_empty() {
+            quick::overlay(state, &kit, cx.window_size(), &mut layers);
+        }
+        if layers.is_empty()
+            && state.workspace == Workspace::Terminal
+            && state.layout.files_active()
+        {
+            files::overlays(state, &kit, &mut layers);
         }
     }
     let shortcuts_enabled = layers.is_empty() && !state.manager.drawer;
-    col().key("rune-shell").w_full().h_full().fill(kit.c.page)
-        .on_key_preview(move |s: &mut State, event, tx| shortcuts_enabled && s.global_keys(event, tx))
+    col()
+        .key("rune-shell")
+        .w_full()
+        .h_full()
+        .fill(kit.c.page)
+        .on_key_preview(move |s: &mut State, event, tx| {
+            shortcuts_enabled && s.global_keys(event, tx)
+        })
         .child(bar)
         .child(col().w_full().grow(1.0).min_h(0.0).child(body))
         .children(layers)
@@ -1361,12 +1637,7 @@ pub(crate) fn run() -> Result<()> {
     });
     let spec = AppSpec::<State> {
         scenes: &[("default", |_| {})],
-        ..AppSpec::new(
-            "XenTerm",
-            RUNE_WINDOW_SIZE,
-            initial_state,
-            view,
-        )
+        ..AppSpec::new("XenTerm", RUNE_WINDOW_SIZE, initial_state, view)
     };
     let app = App::new(spec)
         .titlebar(chrome::frame())
@@ -1399,7 +1670,9 @@ mod tests {
 
     #[test]
     fn session_drag_payload_keeps_the_stable_session_id() {
-        let payload = SessionDrag { id: "stable-id".to_string() };
+        let payload = SessionDrag {
+            id: "stable-id".to_string(),
+        };
         assert_eq!(payload.id, "stable-id");
     }
 
@@ -1432,7 +1705,11 @@ mod tests {
             .w(180.0)
             .h(40.0)
             .drag_threshold(5.0)
-            .on_drag_payload(|_: &DragProbe| Some(DragPayload::new(SessionDrag { id: "source".into() })))
+            .on_drag_payload(|_: &DragProbe| {
+                Some(DragPayload::new(SessionDrag {
+                    id: "source".into(),
+                }))
+            })
             .on_payload_drag_start(|state: &mut DragProbe, _, _| state.starts += 1);
         let target = SidebarSection::new("target")
             .count(0)
@@ -1448,13 +1725,21 @@ mod tests {
 
     #[test]
     fn sidebar_drag_source_reaches_a_group_drop_target() {
-        let mut runtime = Runtime::new(DragProbe::default(), drag_probe_view, (400.0, 100.0), Env::new(true, 1.0));
+        let mut runtime = Runtime::new(
+            DragProbe::default(),
+            drag_probe_view,
+            (400.0, 100.0),
+            Env::new(true, 1.0),
+        );
         runtime.frame(0.0);
         let (source_x, source_y) = runtime.find("source").expect("source row is mounted");
         let (target_x, target_y) = runtime.find("target").expect("target group is mounted");
         runtime.pointer_down(source_x, source_y);
         runtime.pointer_move(source_x + 20.0, source_y);
-        assert!(runtime.is_app_dragging(), "source row should enter Rune payload drag");
+        assert!(
+            runtime.is_app_dragging(),
+            "source row should enter Rune payload drag"
+        );
         runtime.pointer_move(target_x, target_y);
         runtime.frame(2.0 / 60.0);
         runtime.pointer_up(target_x, target_y);

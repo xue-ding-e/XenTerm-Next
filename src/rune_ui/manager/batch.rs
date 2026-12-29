@@ -184,10 +184,9 @@ impl State {
             return Err("连接已变更，请刷新列表后重新选择。");
         }
         if d.action == Action::Connect {
+            let items = d.items.clone();
             self.clear_checks();
-            for item in &d.items {
-                self.open_saved(&item.id);
-            }
+            self.open_concurrent(items);
             return Ok(());
         }
         let mut store = self.store.borrow_mut();

@@ -1,0 +1,455 @@
+//! Explicit fan-out to interactive tabs. Opening this sheet, selecting targets
+//! and connecting to a target never write to a terminal.
+use super::*;
+use crate::session::protocol::SessionCommand;
+use rune::{icon, ScrollSpec};
+use rune_kit::{Dialog, ScrollBar, Select, SelectAppearance, SelectOption, TextArea};
+use uuid::Uuid;
+
+#[derive(Default)]
+pub(super) struct Console {
+    targets: Vec<SessionItem>,
+    chooser: bool,
+    input: TextEdit,
+    review: Option<Review>,
+    message: Option<String>,
+}
+struct Review {
+    sessions: Vec<(String, Uuid)>,
+    command: String,
+}
+
+pub(super) fn eligible(s: &SessionItem) -> bool {
+    matches!(s.kind, SessionKind::Ssh | SessionKind::Telnet) && !s.id.starts_with("system:")
+}
+
+fn current(state: &State, item: &SessionItem) -> Option<Uuid> {
+    if !eligible(item) {
+        return None;
+    }
+    let aux = state.session_aux.get(&item.id)?;
+    let handle = state.handles.get(&item.id)?;
+    (aux.connected && !handle.commands.is_closed() && !aux.generation.is_nil())
+        .then_some(aux.generation)
+}
+
+fn live_targets(state: &State, d: &Console) -> Option<Vec<(String, Uuid)>> {
+    if d.targets.is_empty() {
+        return None;
+    }
+    d.targets
+        .iter()
+        .map(|i| current(state, i).map(|g| (i.id.clone(), g)))
+        .collect()
+}
+
+fn close(s: &mut State) {
+    s.manager.concurrent = None;
+}
+
+impl State {
+    pub(super) fn open_concurrent(&mut self, targets: Vec<SessionItem>) {
+        if targets.is_empty() || !targets.iter().all(eligible) {
+            return;
+        }
+        self.manager.popup = None;
+        self.manager.concurrent = Some(Console {
+            targets,
+            ..Default::default()
+        });
+    }
+
+    fn connect_target(&mut self, id: &str) {
+        let Some(console) = &self.manager.concurrent else {
+            return;
+        };
+        if console.review.is_some() || self.handles.contains_key(id) {
+            return;
+        }
+        if !console.targets.iter().any(|i| i.id == id && eligible(i)) {
+            return;
+        }
+        let previous = self.selected.clone();
+        self.select(id.to_owned());
+        self.connect_selected();
+        self.selected = previous;
+        self.show_manager();
+        if let Some(d) = &mut self.manager.concurrent {
+            d.message = (!self.handles.contains_key(id))
+                .then(|| "连接未开始，请检查主机和跳板设置。".into());
+        }
+    }
+
+    fn review_concurrent(&mut self) {
+        let Some(d) = &self.manager.concurrent else {
+            return;
+        };
+        let Some(sessions) = live_targets(self, d) else {
+            return;
+        };
+        if d.review.is_some() || d.input.text.trim().is_empty() {
+            return;
+        }
+        if let Some(d) = &mut self.manager.concurrent {
+            d.message = None;
+            d.review = Some(Review {
+                sessions,
+                command: d.input.text.clone(),
+            });
+        }
+    }
+
+    fn submit_concurrent(&mut self) {
+        let Some(mut d) = self.manager.concurrent.take() else {
+            return;
+        };
+        let Some(review) = d.review.take() else {
+            self.manager.concurrent = Some(d);
+            return;
+        };
+        // Reconnection may have happened while the confirmation was on screen.
+        // Never send to a replacement PTY or a different tab with the same name.
+        if review.command != d.input.text
+            || live_targets(self, &d).as_ref() != Some(&review.sessions)
+        {
+            d.message = Some("连接状态已变化，未发送命令。请重新核对目标。".into());
+            self.manager.concurrent = Some(d);
+            return;
+        }
+        let mut delivered = 0;
+        let command = review.command.trim_end_matches(['\n', '\r']);
+        for (id, _) in &review.sessions {
+            let Some(handle) = self.handles.get(id) else {
+                continue;
+            };
+            let quoted = self
+                .terminal_screens
+                .get(id)
+                .is_some_and(|v| v.bracketed_paste);
+            let mut payload = crate::terminal::encode_pasted_text(command, quoted);
+            payload.push(b'\r');
+            if handle
+                .commands
+                .send(SessionCommand::RawInput(payload))
+                .is_ok()
+            {
+                delivered += 1;
+            }
+        }
+        let count = review.sessions.len();
+        self.manager.checked.clear();
+        self.connection_table.reset_selection();
+        self.manager.show_notice(if count == delivered {
+            format!("已将输入提交到 {count} 个终端。请在各会话标签中查看输出。")
+        } else {
+            format!(
+                "已提交到 {delivered} 个终端，其余 {} 个终端已断开。请逐项核对各标签的输出。",
+                count - delivered
+            )
+        });
+    }
+
+    #[cfg(test)]
+    pub(in crate::rune_ui) fn preview_concurrent(&mut self, review: bool) {
+        let targets = scope_items(self).into_iter().take(3).collect();
+        self.open_concurrent(targets);
+        let d = self.manager.concurrent.as_mut().unwrap();
+        d.input = TextEdit::new("pwd");
+        if review {
+            d.review = Some(Review {
+                sessions: vec![],
+                command: "pwd".into(),
+            });
+        }
+    }
+}
+
+fn chooser(state: &State, d: &Console, kit: &Kit, popup: &mut Vec<El>) -> El {
+    let options = state
+        .groups
+        .iter()
+        .flat_map(|g| &g.sessions)
+        .filter(|i| eligible(i) && !d.targets.iter().any(|t| t.id == i.id))
+        .map(|i| {
+            SelectOption::new(
+                &i.id,
+                if state.manager.hide_addresses {
+                    i.name.clone()
+                } else {
+                    format!("{}   ·   {}", i.name, i.address)
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    Select::options("concurrent-picker", &options)
+        .label("添加会话")
+        .placeholder(if options.is_empty() {
+            "没有其他可添加的连接"
+        } else {
+            "添加其他 SSH 或 Telnet 连接"
+        })
+        .appearance(SelectAppearance::Field)
+        .fill()
+        .open(d.chooser)
+        .max_height(214.)
+        .on_toggle(|s: &mut State| {
+            if let Some(d) = s.manager.concurrent.as_mut() {
+                d.chooser = !d.chooser;
+            }
+        })
+        .on_close(|s: &mut State| {
+            if let Some(d) = s.manager.concurrent.as_mut() {
+                d.chooser = false;
+            }
+        })
+        .on_choose(|s: &mut State, id, _| {
+            let Some(d) = s.manager.concurrent.as_mut() else {
+                return;
+            };
+            d.chooser = false;
+            if d.review.is_some() || d.targets.iter().any(|item| item.id == id) {
+                return;
+            }
+            if let Some(item) = s
+                .groups
+                .iter()
+                .flat_map(|g| &g.sessions)
+                .find(|item| item.id == id && eligible(item))
+            {
+                d.targets.push(item.clone());
+            }
+        })
+        .build(kit, popup)
+        .h(32.)
+        .radius(5.)
+        .fill(Color::srgb(0x292929))
+        .border(
+            1.,
+            if d.chooser {
+                accent()
+            } else {
+                Color::srgb(0x505050)
+            },
+        )
+        .disabled(options.is_empty())
+}
+
+fn target(state: &State, item: &SessionItem, kit: &Kit, review: bool, compact: bool) -> El {
+    let linked = current(state, item).is_some();
+    let pending = state.handles.contains_key(&item.id) && !linked;
+    let id = item.id.clone();
+    let remove = id.clone();
+    let mut r = row()
+        .w_full()
+        .h(36.)
+        .items_center()
+        .gap(8.)
+        .px(9.)
+        .child(
+            el().size(6., 6.)
+                .radius(3.)
+                .fill(if linked { green() } else { quiet() }),
+        )
+        .child(
+            text(&item.name)
+                .font(kit.ty.ui_medium)
+                .color(ink())
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help_when_truncated(item.name.clone()),
+        )
+        .child(el().grow(1.))
+        .children((!state.manager.hide_addresses && !compact).then(|| {
+            text(&item.detail)
+                .font(kit.ty.ui)
+                .color(quiet())
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help_when_truncated(item.detail.clone())
+        }));
+    if linked || pending || review {
+        r = r.child(
+            text(if linked {
+                "已连接"
+            } else if pending {
+                "连接中"
+            } else {
+                "未连接"
+            })
+            .font(kit.ty.ui)
+            .color(if linked { accent() } else { quiet() }),
+        );
+    } else {
+        r = r.child(
+            Button::new("连接")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut State| s.connect_target(&id))
+                .build(kit)
+                .size(52., 24.),
+        );
+    }
+    r.children((!review).then(|| {
+        icon_button("移除此目标", &glyphs::CLOSE)
+            .on_press(move |s: &mut State| {
+                if let Some(d) = s.manager.concurrent.as_mut().filter(|d| d.review.is_none()) {
+                    d.targets.retain(|i| i.id != remove);
+                }
+            })
+            .build(kit)
+    }))
+}
+
+pub(super) fn overlay(
+    state: &State,
+    kit: &Kit,
+    (width, height): (f32, f32),
+    layers: &mut Vec<El>,
+) -> bool {
+    let Some(d) = state.manager.concurrent.as_ref() else {
+        return false;
+    };
+    let review = d.review.is_some();
+    let mut popup = vec![];
+    let mut body = col().w_full().gap(12.);
+    if review {
+        body = body.child(crate::rune_ui::prompts::view::warning(
+            "确认后会向所列终端发送相同输入并回车。请先核对每个标签中的当前目录和前台程序。",
+            false,
+            kit,
+        ));
+    } else {
+        body = body.child(chooser(state, d, kit, &mut popup));
+    }
+    let records = col().w_full().pr(5.).children(
+        d.targets
+            .iter()
+            .map(|item| target(state, item, kit, review, width < 490.)),
+    );
+    body = body.child(
+        col()
+            .key("concurrent-list")
+            .w_full()
+            .max_h(if height < 450. { 72. } else { 180. })
+            .min_h(0.)
+            .radius(4.)
+            .fill(Color::srgb(0x191919))
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(records)
+            .scroll_bar_styled(scroll_style(kit)),
+    );
+    let mut style = kit.clone();
+    style.metrics.text_area = Some(rune_kit::TextAreaMetrics {
+        style: kit.ty.mono,
+        padding: 10.,
+    });
+    let input = TextArea::new(&d.input)
+        .plain()
+        .rows(if height < 450. { 2 } else { 4 })
+        .width(None)
+        .label("输入命令")
+        .placeholder("输入命令，回车换行")
+        .return_inserts_newline(true)
+        .scroll_bar(true)
+        .read_only(review)
+        .on_edit_opt(|s: &mut State| Some(&mut s.manager.concurrent.as_mut()?.input))
+        .build(&style)
+        .key("concurrent-command")
+        .fill(Color::srgb(0x101218))
+        .radius(5.)
+        .border(
+            1.,
+            if d.input.focused {
+                accent()
+            } else {
+                Color::srgb(0x484848)
+            },
+        );
+    body = body.child(input);
+    if let Some(msg) = &d.message {
+        body = body.child(
+            text(msg)
+                .w_full()
+                .wrap()
+                .font(kit.ty.ui)
+                .color(kit.c.danger.fg),
+        );
+    }
+    let ready = d
+        .targets
+        .iter()
+        .filter(|item| current(state, item).is_some())
+        .count();
+    let sendable = ready == d.targets.len() && ready > 0 && !d.input.text.trim().is_empty();
+    let footer = row()
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .child(
+            text(format!("{ready} / {} 已连接", d.targets.len()))
+                .font(kit.ty.ui)
+                .color(quiet())
+                .shrink()
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(el().grow(1.))
+        .child(
+            Button::new(if review { "返回" } else { "取消" })
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut State| {
+                    if review {
+                        if let Some(d) = s.manager.concurrent.as_mut() {
+                            d.review = None;
+                        }
+                    } else {
+                        close(s);
+                    }
+                })
+                .build(kit)
+                .size(60., 32.),
+        )
+        .child(
+            action(if review {
+                "确认发送"
+            } else {
+                "核对命令"
+            })
+            .disabled(!sendable)
+            .on_press(move |s: &mut State| {
+                if review {
+                    s.submit_concurrent()
+                } else {
+                    s.review_concurrent()
+                }
+            })
+            .build(kit)
+            .h(32.)
+            .key("concurrent-confirm"),
+        );
+    Dialog::new(
+        "concurrent-terminal",
+        if review {
+            "确认发送"
+        } else {
+            "并发会话"
+        },
+    )
+    .content_key("concurrent-dialog")
+    .open(true)
+    .fit()
+    .width(582.)
+    .body_padded(true)
+    .layer_margin(if height < 545. { TITLEBAR } else { 16. })
+    .body_scrollable(true)
+    .click_outside(false)
+    .on_close(close)
+    .child(body)
+    .footer(footer)
+    .build(kit, layers);
+    layers.extend(popup);
+    true
+}

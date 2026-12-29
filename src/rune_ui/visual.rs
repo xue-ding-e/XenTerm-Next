@@ -495,6 +495,23 @@ fn collapsed_tree_can_be_opened_on_even_the_narrowest_layout() {
 }
 
 #[test]
+fn concurrent_command_review_has_a_fixed_footer_and_no_unreviewed_submit() {
+    for (w, h) in [(1280., 780.), (720., 530.), (480., 390.)] {
+        for review in [false, true] {
+            let mut s = fixture();
+            demo_terminal(&mut s);
+            s.preview_concurrent(review);
+            let rt = layout(s, (w, h), 1.25);
+            let [x, y, ww, hh] = bounds(&rt, "concurrent-dialog");
+            let [sx, sy, sw, sh] = bounds(&rt, "concurrent-confirm");
+            assert!(x >= 0. && y >= 43. && x + ww <= w + 0.1 && y + hh <= h + 0.1);
+            assert!(sx + sw <= x + ww && sy + sh <= y + hh && sh == 32.);
+            assert!(rt.find("concurrent-command").is_some());
+        }
+    }
+}
+
+#[test]
 fn batch_toolbar_and_confirmation_stay_inside_the_connection_panel() {
     for width in [360., 540., 760., 900., 1050., 1220., 1692.] {
         let mut s = fixture();
@@ -1037,6 +1054,11 @@ fn render_connection_center() {
         (1180, 770, 1.25, "batch-move"),
         (700, 560, 1.25, "batch-copy"),
         (1180, 770, 1.25, "batch-open"),
+        (1500, 900, 1.25, "quick-panel"),
+        (1260, 820, 1.25, "quick-manage"),
+        (900, 650, 1.25, "quick-edit"),
+        (1320, 850, 1.25, "concurrent"),
+        (760, 620, 1.25, "concurrent-review"),
         (1440, 900, 1.25, "global-search"),
         (1400, 850, 1.25, "global-host"),
         (620, 506, 1.25, "global-settings"),
@@ -1104,10 +1126,23 @@ fn render_connection_center() {
             "connection-columns" => state.manager.popup = Some(manager::Popup::Columns),
             "drawer" => state.manager.drawer = true,
             batch if batch.starts_with("batch") => state.preview_batch(batch),
+            "concurrent" => {
+                demo_terminal(&mut state);
+                state.preview_concurrent(false);
+            }
+            "concurrent-review" => {
+                demo_terminal(&mut state);
+                state.preview_concurrent(true);
+            }
             "global-search" | "global-small" => state.preview_palette(""),
             "global-host" => state.preview_palette("测试"),
             "global-draft" => state.preview_palette("ssh demo@example.org:2222"),
             "global-empty" => state.preview_palette("not-registered"),
+            "quick-panel" | "quick-manage" | "quick-edit" => {
+                demo_terminal(&mut state);
+                state.layout.preview_shortcuts();
+                quick::preview(&mut state, name);
+            }
             "workspace-monitor-details" | "workspace-monitor-private" => {
                 demo_terminal(&mut state);
                 demo_monitor(&mut state, name.ends_with("-private"));

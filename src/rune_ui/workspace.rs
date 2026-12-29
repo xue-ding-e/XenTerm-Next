@@ -61,6 +61,11 @@ impl Default for Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
+    pub(super) fn preview_shortcuts(&mut self) {
+        self.right = Right::Shortcuts;
+        self.prefer_right = true;
+    }
     pub(super) fn files_active(&self) -> bool {
         self.left == Left::Files
     }
@@ -647,7 +652,7 @@ pub(super) fn view(
         let panel = match state.layout.right {
             Right::Monitor => monitor::panel(state, kit),
             Right::Tunnels => manager::tunnel_dock(state, kit),
-            Right::Shortcuts => shortcuts(state, kit),
+            Right::Shortcuts => quick::panel(state, kit),
             Right::None => el(),
         };
         body = body.child(divider(false, r, l, width)).child(

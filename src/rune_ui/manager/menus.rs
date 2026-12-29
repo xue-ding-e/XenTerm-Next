@@ -1,4 +1,5 @@
 //! Menus are mounted above the scrollable table, not inside a clipped cell.
+use super::concurrent;
 use super::*;
 use rune_kit::{Menu, MenuItem};
 
@@ -357,7 +358,8 @@ pub(in crate::rune_ui) fn overlays(
     layers: &mut Vec<El>,
     size: (f32, f32),
 ) {
-    if batch::overlay(state, kit, size, layers)
+    if concurrent::overlay(state, kit, size, layers)
+        || batch::overlay(state, kit, size, layers)
         || search::overlay(state, kit, size, layers)
         || preferences::overlay(state, kit, size, layers)
         || tunnels::overlays(state, kit, layers, size)
