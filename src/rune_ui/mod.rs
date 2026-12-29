@@ -134,6 +134,14 @@ struct SftpTabState {
     file_view: Option<(String, String)>,
 }
 
+#[derive(Default)]
+struct SessionAuxState {
+    tunnels: Vec<RuntimeTunnelInfo>,
+    resource_cpu: Option<f32>,
+    resource_memory: Option<(u64, u64)>,
+    resource_user: String,
+}
+
 struct State {
     store: Rc<RefCell<ConfigStore>>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -176,10 +184,7 @@ struct State {
     sftp_handles: HashMap<String, SftpHandle>,
     sftp_views: HashMap<String, SftpTabState>,
     sftp_search_edit: TextEdit,
-    tunnels: Vec<RuntimeTunnelInfo>,
-    resource_cpu: Option<f32>,
-    resource_memory: Option<(u64, u64)>,
-    resource_user: String,
+    session_aux: HashMap<String, SessionAuxState>,
     update_status: String,
     update_offer: Option<Box<crate::updates::Update>>,
     update_progress: Option<f32>,
@@ -250,10 +255,7 @@ impl State {
             sftp_handles: HashMap::new(),
             sftp_views: HashMap::new(),
             sftp_search_edit: TextEdit::default(),
-            tunnels: Vec::new(),
-            resource_cpu: None,
-            resource_memory: None,
-            resource_user: String::new(),
+            session_aux: HashMap::new(),
             update_status: "更新检查未开始".to_string(),
             update_offer: None,
             update_progress: None,
@@ -343,6 +345,15 @@ impl State {
 
     fn active_sftp_handle(&self) -> Option<&SftpHandle> {
         self.selected.as_deref().and_then(|id| self.sftp_handles.get(id))
+    }
+
+    fn active_aux(&self) -> Option<&SessionAuxState> {
+        self.selected.as_deref().and_then(|id| self.session_aux.get(id))
+    }
+
+    fn active_aux_mut(&mut self) -> Option<&mut SessionAuxState> {
+        let id = self.selected.clone()?;
+        self.session_aux.get_mut(&id)
     }
 
     fn apply_sftp_search(&mut self) {
@@ -534,10 +545,7 @@ impl State {
             self.sftp_pending.insert(tab_id.clone(), sftp_session);
             self.sftp_views.insert(tab_id.clone(), SftpTabState::default());
         }
-        self.tunnels.clear();
-        self.resource_cpu = None;
-        self.resource_memory = None;
-        self.resource_user.clear();
+        self.session_aux.insert(tab_id.clone(), SessionAuxState::default());
         self.pending_host_key = None;
         self.pending_credential = None;
         self.pending_mfa = None;
@@ -876,13 +884,16 @@ impl State {
                 view.file_view = Some((name, if error.is_empty() { content } else { error }));
                 view.status = format!("已读取 {path}");
             }
-            SessionEvent::TunnelUpdate(tunnels) => self.tunnels = tunnels,
+            SessionEvent::TunnelUpdate(tunnels) => {
+                self.session_aux.entry(tab_id.to_string()).or_default().tunnels = tunnels;
+            }
             SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, .. } => {
+                let aux = self.session_aux.entry(tab_id.to_string()).or_default();
                 if cpu_sampled {
-                    self.resource_cpu = Some(cpu_percent);
+                    aux.resource_cpu = Some(cpu_percent);
                 }
-                self.resource_memory = Some((mem_used_kib, mem_total_kib));
-                self.resource_user = current_user;
+                aux.resource_memory = Some((mem_used_kib, mem_total_kib));
+                aux.resource_user = current_user;
             }
             _ => {}
         }
@@ -1097,6 +1108,7 @@ impl State {
         }
         self.sftp_pending.remove(&id);
         self.sftp_views.remove(&id);
+        self.session_aux.remove(&id);
         #[cfg(feature = "remote-desktop")]
         if let Some(handle) = self.vnc_handles.remove(&id) {
             let _ = handle.close();
@@ -1405,11 +1417,12 @@ fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
 }
 
 fn tunnel_panel(state: &State, kit: &Kit) -> El {
+    let tunnels = state.active_aux().map(|aux| aux.tunnels.as_slice()).unwrap_or(&[]);
     let mut body = col().key("tunnel-list").w_full().gap(2.0);
-    if state.tunnels.is_empty() {
+    if tunnels.is_empty() {
         body = body.child(text("当前没有运行中的转发或 SOCKS 隧道").font(kit.ty.text_xsmall).color(kit.c.text_faint));
     } else {
-        for tunnel in &state.tunnels {
+        for tunnel in tunnels {
             let state_color = if tunnel.active { kit.c.success.fg } else { kit.c.text_faint };
             body = body.child(
                 row()
@@ -1438,8 +1451,9 @@ fn tunnel_panel(state: &State, kit: &Kit) -> El {
 }
 
 fn resource_panel(state: &State, kit: &Kit) -> El {
-    let cpu = state.resource_cpu.map(|value| format!("CPU {:.1}%", value)).unwrap_or_else(|| "CPU 等待采样".to_string());
-    let memory = state.resource_memory.map(|(used, total)| {
+    let aux = state.active_aux();
+    let cpu = aux.and_then(|aux| aux.resource_cpu).map(|value| format!("CPU {:.1}%", value)).unwrap_or_else(|| "CPU 等待采样".to_string());
+    let memory = aux.and_then(|aux| aux.resource_memory).map(|(used, total)| {
         format!("内存 {:.1} / {:.1} GiB", used as f64 / 1_048_576.0, total as f64 / 1_048_576.0)
     }).unwrap_or_else(|| "内存等待采样".to_string());
     col()
@@ -1452,7 +1466,10 @@ fn resource_panel(state: &State, kit: &Kit) -> El {
         .padding(12.0)
         .child(text("远端资源").font(kit.ty.ui_medium).color(kit.c.text_base))
         .child(text(format!("{cpu} · {memory}")).font(kit.ty.text_small).color(kit.c.text_muted))
-        .child(text(if state.resource_user.is_empty() { "等待远端用户" } else { state.resource_user.as_str() }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
+        .child(text(match aux.map(|aux| aux.resource_user.as_str()) {
+            Some(user) if !user.is_empty() => user,
+            _ => "等待远端用户",
+        }).font(kit.ty.text_xsmall).color(kit.c.text_faint))
 }
 
 fn tab_strip(state: &State, kit: &Kit) -> El {
