@@ -703,6 +703,76 @@ fn dock_and_terminal_spacing_match_the_reference_workspace() {
 }
 
 #[test]
+fn detailed_monitor_keeps_samples_scoped_and_respects_hidden_addresses() {
+    for hidden in [false, true] {
+        let mut state = fixture();
+        demo_terminal(&mut state);
+        demo_monitor(&mut state, hidden);
+        let rt = layout(state, (1360., 1010.), 1.25);
+        let [left, _, w, _] = bounds(&rt, "right-dock");
+        for key in ["系统", "CPU", "内存", "网络", "磁盘"] {
+            let [x, _, card_width, _] = bounds(&rt, key);
+            assert!(x >= left && x + card_width <= left + w);
+        }
+        let items = rt.elements();
+        let shown = items
+            .iter()
+            .filter(|e| e.path.contains("/ssh-monitor-"))
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>();
+        for value in [
+            "eth-test1",
+            "/srv/containers/shared-volume",
+            "example",
+            "192.0.2.1",
+        ] {
+            assert_eq!(
+                shown.contains(&value),
+                !hidden,
+                "{value} in protected view {hidden}"
+            );
+        }
+        assert_eq!(rt.find("copy-address").is_some(), !hidden);
+    }
+}
+
+fn demo_monitor(state: &mut State, hidden: bool) {
+    let id = "demo-0";
+    state.manager.hide_addresses = hidden;
+    state.apply_session_event(
+        id,
+        state.session_aux[id].generation,
+        SessionEvent::ResourceStats {
+            cpu_sampled: true,
+            cpu_percent: 0.19,
+            mem_used_kib: 3_400_000,
+            mem_total_kib: 8_388_608,
+            swap_used_kib: 350_912,
+            swap_total_kib: 2_097_152,
+            net: vec![
+                ("eth0".into(), 34_850, 9_327),
+                ("eth-test1".into(), 14_016, 15_999),
+            ],
+            disks: vec![
+                ("/".into(), 72 << 30, 98 << 30),
+                ("/boot".into(), 256 << 20, 512 << 20),
+                ("/srv/containers/shared-volume".into(), 184 << 30, 240 << 30),
+            ],
+            local_storage: Some((256 << 30, 338 << 30)),
+            current_user: "demo".into(),
+            procs: vec![],
+            sys: None,
+        },
+    );
+    state
+        .session_aux
+        .get_mut(id)
+        .unwrap()
+        .monitor
+        .preview_details();
+}
+
+#[test]
 fn smaller_workspaces_keep_a_visible_terminal() {
     for (w, h) in [
         (1280., 750.),
@@ -972,6 +1042,8 @@ fn render_connection_center() {
         (740, 590, 1.25, "vnc-crop"),
         (1800, 1125, 1.25, "workspace"),
         (1200, 810, 1.25, "workspace-small"),
+        (1700, 1320, 1.25, "workspace-monitor-details"),
+        (1370, 900, 1.25, "workspace-monitor-private"),
         (1800, 1125, 1.25, "files-list"),
         (1800, 1125, 1.25, "files-columns"),
         (1800, 1125, 1.25, "files-menu"),
@@ -995,6 +1067,10 @@ fn render_connection_center() {
             "global-host" => state.preview_palette("测试"),
             "global-draft" => state.preview_palette("ssh demo@example.org:2222"),
             "global-empty" => state.preview_palette("not-registered"),
+            "workspace-monitor-details" | "workspace-monitor-private" => {
+                demo_terminal(&mut state);
+                demo_monitor(&mut state, name.ends_with("-private"));
+            }
             "global-settings" => state.preview_palette("设置"),
             "empty" => {
                 state.protocol_page = ProtocolPage::Vnc;
