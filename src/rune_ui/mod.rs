@@ -132,6 +132,17 @@ struct SftpTabState {
     path: String,
     status: String,
     file_view: Option<(String, String)>,
+    transfers: HashMap<String, SftpTransferView>,
+}
+
+#[derive(Clone, Default)]
+struct SftpTransferView {
+    name: String,
+    is_upload: bool,
+    transferred: u64,
+    total: u64,
+    state: u8,
+    msg: String,
 }
 
 #[derive(Default)]
@@ -941,6 +952,16 @@ impl State {
                 view.file_view = Some((name, if error.is_empty() { content } else { error }));
                 view.status = format!("已读取 {path}");
             }
+            SessionEvent::SftpTransfer { id, name, is_upload, transferred, total, state, msg } => {
+                self.sftp_views.entry(tab_id.to_string()).or_default().transfers.insert(id, SftpTransferView {
+                    name,
+                    is_upload,
+                    transferred,
+                    total,
+                    state,
+                    msg,
+                });
+            }
             SessionEvent::TunnelUpdate(tunnels) => {
                 self.session_aux.entry(tab_id.to_string()).or_default().tunnels = tunnels;
             }
@@ -1354,6 +1375,9 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
     let path = view.map(|view| view.path.clone()).unwrap_or_default();
     let status = view.map(|view| view.status.clone()).unwrap_or_default();
     let queue_size = view.map(|view| view.browser.transfer_queue().jobs().len()).unwrap_or(0);
+    let transfers = view
+        .map(|view| view.transfers.values().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
     let title = if entries.is_empty() {
         "SFTP"
     } else {
@@ -1441,6 +1465,18 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
             }
             body = body.child(item);
         }
+    }
+    for transfer in transfers.into_iter().rev().take(4) {
+        let progress = (transfer.total > 0).then(|| (transfer.transferred as f32 / transfer.total as f32).clamp(0.0, 1.0));
+        let phase = match transfer.state {
+            0 => if transfer.is_upload { "上传中" } else { "下载中" },
+            1 => "已完成",
+            2 => "失败",
+            _ => "等待",
+        };
+        body = body.child(col().key(format!("sftp-transfer-{}", transfer.name)).w_full().gap(2.0)
+            .child(row().w_full().child(text(format!("{} · {}", phase, transfer.name)).font(kit.ty.text_xsmall).color(kit.c.text_muted)).child(el().grow(1.0)).child(text(transfer.msg).font(kit.ty.text_xsmall).color(kit.c.text_faint)))
+            .children(progress.map(|value| Progress::new(Some(value)).build(kit))));
     }
     col()
         .key("sftp-panel")
