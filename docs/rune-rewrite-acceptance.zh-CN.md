@@ -85,7 +85,7 @@ VNC 表单已经有基础、显示和高级入口。画质、压缩、缩放、�
 
 ### SFTP 和资源面板
 
-当前已有 SFTP、隧道和资源面板可以从 terminal workspace 打开。SFTP 目录、路径、状态、文件预览、worker 和连接准备状态已经按 session tab 隔离，纯逻辑浏览器状态覆盖路径前进后退、搜索、选择、上传下载队列和失败重试。Rune 面板已经接入后退、前进、上级、刷新、搜索、拖拽上传、下载、传输进度和确认删除。完整 Xterminal 左侧 dock、重命名、右键菜单和在线编辑仍需继续接入。
+当前已有 SFTP、隧道和资源面板可以从 terminal workspace 打开。SFTP 目录、路径、状态、文件预览、worker 和连接准备状态已经按 session tab 隔离，纯逻辑浏览器状态覆盖路径前进后退、搜索、选择、上传下载队列和失败重试。Rune 面板已经接入后退、前进、上级、刷新、搜索、拖拽上传、下载、传输进度、确认删除和确认重命名。完整 Xterminal 左侧 dock、右键菜单和在线编辑仍需继续接入。
 
 ## 验证命令
 
@@ -133,7 +133,7 @@ Windows 版本脚本依赖 WSL 时，必须显式设置 `XT_BASH`。本机 WSL �
 
 1. 接入完整连接编辑器状态和 VNC 显示参数
 2. 完成 Rune terminal viewport 的 alternate screen 高级交互
-3. 完成 SFTP 左侧 dock、重命名、右键菜单和在线编辑
+3. 完成 SFTP 左侧 dock、右键菜单和在线编辑
 4. 将资源和隧道面板继续拆成每个 session tab 的独立状态
 5. 单独解决 IronRDP 与 SSH key parser 的依赖边界，再接入 RDP worker
 6. 使用本地 loopback fixture 扩展 VNC/RDP 事件和输入测试
