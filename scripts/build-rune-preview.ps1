@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string] $Toolchain = '1.99.1-x86_64-pc-windows-msvc',
+    [string] $MainBuildDir,
     [string] $RdpBuildDir,
     [string] $RdpCargoHome,
     [switch] $Offline
@@ -11,6 +12,7 @@ $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $target = Join-Path $project 'target'
 $preview = Join-Path $target 'rune-preview'
 $outDir = Join-Path $preview 'debug'
+if (!$MainBuildDir) { $MainBuildDir = $target }
 if (!$RdpBuildDir) { $RdpBuildDir = Join-Path $target 'rdp-worker' }
 $oldBuildDir = $env:CARGO_BUILD_BUILD_DIR
 $oldHome = $env:CARGO_HOME
@@ -24,7 +26,7 @@ try {
         $bash = Join-Path (Split-Path -Parent (Split-Path -Parent $git.Source)) 'bin\bash.exe'
         if (Test-Path -LiteralPath $bash -PathType Leaf) { $env:XT_BASH = $bash }
     }
-    $env:CARGO_BUILD_BUILD_DIR = $target
+    $env:CARGO_BUILD_BUILD_DIR = $MainBuildDir
     cargo "+$Toolchain" build @extra --features rune-ui,remote-mcp,remote-desktop --bin xenterm --target-dir $preview
     if ($LASTEXITCODE) { throw "XenTerm build failed ($LASTEXITCODE)" }
 
