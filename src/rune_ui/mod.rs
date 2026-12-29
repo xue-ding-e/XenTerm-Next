@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Progress, TabStrip, TableState, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, Progress, TabStrip, TableState, TextInput};
 #[cfg(test)]
 use rune_kit::{SidebarRow, SidebarSection};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
@@ -135,7 +135,6 @@ struct SftpTabState {
     entries: Vec<RemoteEntry>,
     path: String,
     status: String,
-    file_view: Option<(String, String, String)>,
     transfers: HashMap<String, SftpTransferView>,
 }
 
@@ -207,11 +206,7 @@ struct State {
     mfa_edit: TextEdit,
     pending_paste: Option<String>,
     ime_preedit: String,
-    pending_sftp_delete: Option<String>,
-    pending_sftp_rename: Option<String>,
-    sftp_rename_edit: TextEdit,
-    file_view_edit: TextEdit,
-    file_view_editing: bool,
+
 }
 
 thread_local! {
@@ -276,11 +271,7 @@ impl State {
             mfa_edit: TextEdit::default(),
             pending_paste: None,
             ime_preedit: String::new(),
-            pending_sftp_delete: None,
-            pending_sftp_rename: None,
-            sftp_rename_edit: TextEdit::default(),
-            file_view_edit: TextEdit::default(),
-            file_view_editing: false,
+
         };
         state.refresh();
         if !manager::recent_items(&state).is_empty() {
@@ -437,53 +428,6 @@ impl State {
             for (file, _) in &jobs {
                 handle.upload(file.clone(), remote_dir.clone());
             }
-        }
-    }
-
-    fn confirm_sftp_delete(&mut self, accept: bool) {
-        let Some(path) = self.pending_sftp_delete.take() else { return };
-        if !accept {
-            self.status = "已取消删除".to_string();
-            return;
-        }
-        if let Some(handle) = self.active_sftp_handle() {
-            handle.delete(path.clone());
-            self.status = format!("已提交删除：{path}");
-        }
-    }
-
-    fn request_sftp_rename(&mut self, path: String, name: String) {
-        self.sftp_rename_edit.replace_text(name);
-        self.pending_sftp_rename = Some(path);
-    }
-
-    fn confirm_sftp_rename(&mut self, accept: bool) {
-        let Some(from) = self.pending_sftp_rename.take() else { return };
-        if !accept {
-            self.status = "已取消重命名".to_string();
-            return;
-        }
-        let name = self.sftp_rename_edit.text.trim().to_string();
-        if name.is_empty() || name.contains('/') || name.contains('\\') {
-            self.status = "文件名不能为空且不能包含路径分隔符".to_string();
-            self.pending_sftp_rename = Some(from);
-            return;
-        }
-        let parent = parent_remote_path(&from);
-        let to = if parent == "/" { format!("/{name}") } else { format!("{parent}/{name}") };
-        if let Some(handle) = self.active_sftp_handle() {
-            handle.rename(from.clone(), to.clone());
-            self.status = format!("已提交重命名：{from} → {to}");
-        }
-    }
-
-    fn save_sftp_file(&mut self) {
-        let Some((path, _, _)) = self.active_sftp_view().and_then(|view| view.file_view.as_ref()) else { return };
-        let path = path.clone();
-        let content = self.file_view_edit.text.clone();
-        if let Some(handle) = self.active_sftp_handle() {
-            handle.write_text(path.clone(), content);
-            self.status = format!("已提交保存：{path}");
         }
     }
 
@@ -1041,14 +985,10 @@ impl State {
             SessionEvent::SftpError(error) => {
                 self.sftp_views.entry(tab_id.to_string()).or_default().status = error;
             }
-            SessionEvent::SftpFileText { path, name, content, error, .. } => {
-                let view = self.sftp_views.entry(tab_id.to_string()).or_default();
-                let content = if error.is_empty() { content } else { error };
-                if self.file_view_editing {
-                    self.file_view_edit.replace_text(content.clone());
+            SessionEvent::SftpFileText { path, name, content, error, edit } => {
+                if let Some(view)=self.sftp_views.get_mut(tab_id){
+                    view.receive_file(path,name,content,error,edit);
                 }
-                view.file_view = Some((path.clone(), name, content));
-                view.status = format!("已读取 {path}");
             }
             SessionEvent::SftpTransfer { id, name, is_upload, transferred, total, state, msg } => {
                 self.sftp_views.entry(tab_id.to_string()).or_default().transfers.insert(id, SftpTransferView {
@@ -1338,43 +1278,6 @@ fn pixels_from_frame(frame: &DesktopFrame) -> rune::Pixels {
     rune::Pixels::from_rgba(frame.size.width, frame.size.height, rgba)
 }
 
-fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let Some((path, name, content)) = state.active_sftp_view().and_then(|view| view.file_view.as_ref()) else { return None };
-    let content_view = if state.file_view_editing {
-        TextArea::new(&state.file_view_edit)
-            .rows(18)
-            .on_edit(|state: &mut State| &mut state.file_view_edit)
-            .build(kit)
-            .key("file-view-editor")
-    } else {
-        col().key("file-view-content").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(content.clone()).font(kit.ty.mono).color(kit.c.text_muted))
-    };
-    let action = if state.file_view_editing {
-        Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.save_sftp_file()).build(kit)
-    } else {
-        Button::new("编辑").variant(ButtonVariant::Ghost).on_press(|state: &mut State| {
-            if let Some((_, _, content)) = state.active_sftp_view().and_then(|view| view.file_view.as_ref()) {
-                state.file_view_edit.replace_text(content.clone());
-                state.file_view_editing = true;
-            }
-        }).build(kit)
-    };
-    Some(
-        el()
-            .key("file-view-overlay")
-            .absolute(260.0, 110.0)
-            .w(760.0)
-            .h(560.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.border_base)
-            .padding(20.0)
-            .child(col().w_full().h_full().gap(12.0)
-                .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(text(path.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint)).child(el().grow(1.0)).child(action).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(view) = state.active_sftp_view_mut() { view.file_view = None; } state.file_view_editing = false; }).build(kit)))
-                .child(content_view))
-    )
-}
-
 fn tunnel_panel(state: &State, kit: &Kit) -> El {
     let tunnels = state.active_aux().map(|aux| aux.tunnels.as_slice()).unwrap_or(&[]);
     let mut body = col().key("tunnel-list").w_full().gap(2.0);
@@ -1617,56 +1520,6 @@ fn paste_overlay(state: &State, kit: &Kit) -> Option<El> {
     )
 }
 
-fn sftp_delete_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let path = state.pending_sftp_delete.as_ref()?;
-    Some(
-        el()
-            .key("sftp-delete-overlay")
-            .absolute(380.0, 260.0)
-            .w(520.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.warning.border)
-            .padding(20.0)
-            .child(col().gap(12.0)
-                .child(text("确认删除远程条目").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(text(path.clone()).font(kit.ty.mono).color(kit.c.text_muted))
-                .child(text("删除操作会直接发送到当前 SFTP 会话，请确认目标路径。" ).font(kit.ty.text_small).color(kit.c.warning.fg))
-                .child(row().w_full().gap(8.0)
-                    .child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_sftp_delete(false)).build(kit))
-                    .child(Button::new("删除").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_sftp_delete(true)).build(kit))))
-    )
-}
-
-fn sftp_rename_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let path = state.pending_sftp_rename.as_ref()?;
-    let input = TextInput::new(&state.sftp_rename_edit)
-        .label("新名称")
-        .placeholder("输入文件名")
-        .on_edit(|state: &mut State| &mut state.sftp_rename_edit)
-        .build(kit)
-        .key("sftp-rename-input");
-    Some(
-        el()
-            .key("sftp-rename-overlay")
-            .absolute(360.0, 240.0)
-            .w(560.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.border_base)
-            .padding(20.0)
-            .child(col().gap(12.0)
-                .child(text("重命名远程条目").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(text(path.clone()).font(kit.ty.mono).color(kit.c.text_muted))
-                .child(input)
-                .child(row().w_full().gap(8.0)
-                    .child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_sftp_rename(false)).build(kit))
-                    .child(Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_sftp_rename(true)).build(kit))))
-    )
-}
-
 fn session_detail(session: &Session) -> String {
     match session.kind {
         SessionKind::Ssh => format!("{}@{}:{}", session.user, session.host, session.port),
@@ -1854,9 +1707,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
         .or_else(|| paste_overlay(state, &kit))
-        .or_else(|| sftp_delete_overlay(state, &kit))
-        .or_else(|| sftp_rename_overlay(state, &kit))
-        .or_else(|| file_view_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
     let mut layers = vec![];
     if let Some(dialog) = overlay {

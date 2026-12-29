@@ -30,6 +30,7 @@ pub(super) struct Layout {
     left: Left,
     right: Right,
     files_width: f32,
+    list_width: f32,
     monitor_width: f32,
     prefer_right: bool,
     resize_start: f32,
@@ -46,6 +47,7 @@ impl Default for Layout {
             left: Left::Files,
             right: Right::Monitor,
             files_width: FILES,
+            list_width: 600.,
             monitor_width: MONITOR,
             prefer_right: false,
             resize_start: 0.,
@@ -63,13 +65,17 @@ impl Layout {
         self.left == Left::Files
     }
 
-    fn widths(&self, width: f32, ssh: bool) -> (f32, f32) {
+    fn widths(&self, width: f32, ssh: bool, details: bool) -> (f32, f32) {
         let room = (width - 2. * RAIL).max(0.);
         let available = (room - 340. - 2. * HANDLE).max(0.);
         let mut files = if self.left == Left::None || self.left == Left::Files && !ssh {
             0.
         } else {
-            self.files_width
+            if details && self.files_active() {
+                self.list_width
+            } else {
+                self.files_width
+            }
         };
         let mut monitor = if self.right == Right::None || !ssh && self.right != Right::Shortcuts {
             0.
@@ -256,7 +262,11 @@ fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
         };
         let next = (s.layout.resize_start + delta).clamp(290., max);
         if left {
-            s.layout.files_width = next
+            if s.layout.files_active() && s.active_sftp_view().is_some_and(SftpTabState::details) {
+                s.layout.list_width = next;
+            } else {
+                s.layout.files_width = next;
+            }
         } else {
             s.layout.monitor_width = next
         }
@@ -576,7 +586,11 @@ pub(super) fn view(state: &State, kit: &Kit, (width, _height): (f32, f32)) -> El
     let kind = state.selected_session().map(|s| s.kind);
     let ssh = kind == Some(SessionKind::Ssh);
     let desktop = matches!(kind, Some(SessionKind::Rdp | SessionKind::Vnc));
-    let (l, r) = state.layout.widths(width, ssh);
+    let (l, r) = state.layout.widths(
+        width,
+        ssh,
+        state.active_sftp_view().is_some_and(SftpTabState::details),
+    );
     let mut body = row().key("workspace-panes").w_full().min_h(0.).grow(1.);
     if !desktop {
         body = body.child(left_rail(state, kit, l > 0., ssh));

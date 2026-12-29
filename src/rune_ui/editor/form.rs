@@ -1,4 +1,5 @@
 use super::*;
+use rune_kit::TextArea;
 
 const FIELD: f32 = 32.;
 const STEP: f32 = 24.;

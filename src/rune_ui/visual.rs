@@ -388,6 +388,38 @@ fn smaller_workspaces_keep_a_visible_terminal() {
 }
 
 #[test]
+fn file_column_controls_and_editor_fit_their_windows() {
+    let mut state = fixture();
+    demo_terminal(&mut state);
+    state
+        .active_sftp_view_mut()
+        .unwrap()
+        .ui
+        .preview("files-columns");
+    let rt = layout(state, (1440., 900.), 1.25);
+    let [x, _, w, _] = bounds(&rt, "left-dock");
+    let [mx, _, mw, _] = bounds(&rt, "file-columns-demo-0-menu");
+    assert!(
+        mx >= x && mx + mw <= x + w,
+        "column picker extends into the terminal"
+    );
+    for (w, h) in [(1024., 614.), (740., 420.), (550., 700.)] {
+        let mut state = fixture();
+        demo_terminal(&mut state);
+        state
+            .active_sftp_view_mut()
+            .unwrap()
+            .ui
+            .preview("files-editor");
+        let rt = layout(state, (w, h), 1.25);
+        let [x, y, width, height] = bounds(&rt, "remote-file-dialog");
+        assert!(x >= 0. && y >= 0. && x + width <= w + 0.5 && y + height <= h + 0.5);
+        let [sx, sy, sw, sh] = bounds(&rt, "file-action-submit");
+        assert!(sx >= x && sy >= y && sx + sw <= x + width && sy + sh <= y + height);
+    }
+}
+
+#[test]
 #[ignore = "manual offscreen reference images, requires a GPU"]
 fn render_connection_center() {
     use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
@@ -411,7 +443,9 @@ fn render_connection_center() {
         (1800, 1125, 1.25, "workspace"),
         (1200, 810, 1.25, "workspace-small"),
         (1800, 1125, 1.25, "files-list"),
+        (1800, 1125, 1.25, "files-columns"),
         (1800, 1125, 1.25, "files-menu"),
+        (1280, 768, 1.25, "files-editor"),
     ] {
         let mut state = fixture();
         match name {
@@ -423,7 +457,8 @@ fn render_connection_center() {
                 state.browse_scope = BrowseScope::All;
             }
             "editor" | "editor-thin" | "editor-short" => state.open_connection_editor(),
-            "workspace" | "workspace-small" | "files-list" | "files-menu" => {
+            "workspace" | "workspace-small" | "files-list" | "files-menu" | "files-columns"
+            | "files-editor" => {
                 demo_terminal(&mut state);
                 if name.starts_with("files-") {
                     state.active_sftp_view_mut().unwrap().ui.preview(name);
