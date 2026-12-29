@@ -87,18 +87,15 @@ impl Row<'_> {
     }
 }
 
-pub(super) fn terminal_grid(screen: &BuiltScreen, kit: &Kit) -> El {
-    terminal_grid_with_matches(screen, kit, &[])
-}
-
-/// Pass buffer.find_matches() from the same render snapshot when available.
-/// BuiltScreen carries the selection but does not include search results.
-pub(super) fn terminal_grid_with_matches(
+pub(super) fn terminal_grid(
     screen: &BuiltScreen,
     kit: &Kit,
     matches: &[TermMatch],
+    viewport_rows: i32,
 ) -> El {
-    let mut normal = kit.ty.mono.mono();
+    let mut normal = TextStyle::new(12., 400.).family(rune::Family::Named(
+        "Consolas, Menlo, DejaVu Sans Mono, monospace",
+    ));
     normal.line_height = H;
     normal.tracking = 0.0;
     let bold = TextStyle {
@@ -195,14 +192,24 @@ pub(super) fn terminal_grid_with_matches(
         overlays.push(
             el().absolute(screen.cursor_col as f32 * W, screen.cursor_row as f32 * H)
                 .size(W, H)
-                .border(1.0, Color::srgb(0xbddaff)),
+                .border(1.0, Color::srgb(0xe84b52)),
         );
     }
+    let stripes = (0..viewport_rows.max(1))
+        .filter(|r| r % 2 == 1 && !screen.is_alt)
+        .map(|r| {
+            el().absolute(0., r as f32 * H)
+                .w_full()
+                .h(H)
+                .fill(Color::srgb(0x181b23))
+                .a11y_hidden()
+        });
     el().key("terminal-grid")
         .w_full()
         .h_full()
         .clip_soft(0.0)
         .fill(kit.c.bg_deep)
+        .children(stripes)
         .child(surface)
         .children(overlays)
 }

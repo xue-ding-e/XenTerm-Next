@@ -1,0 +1,631 @@
+//! Terminal workbench with independent file and monitor docks.
+use super::theme::*;
+use super::*;
+use rune::{Cursor, Icon, ScrollSpec};
+use rune_kit::{glyphs, shell::TabDragState};
+
+const RAIL: f32 = 33.;
+const HANDLE: f32 = 4.;
+const FILES: f32 = 360.;
+const MONITOR: f32 = 296.;
+const PANEL: u32 = 0x151515;
+const STRIP: u32 = 0x242424;
+const TERMINAL: u32 = 0x0c0f17;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    None,
+    Files,
+    Connections,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Right {
+    None,
+    Monitor,
+    Tunnels,
+    Shortcuts,
+}
+
+pub(super) struct Layout {
+    left: Left,
+    right: Right,
+    files_width: f32,
+    monitor_width: f32,
+    prefer_right: bool,
+    resize_start: f32,
+    pub(super) drag: TabDragState,
+    pub(super) terminal_focus: bool,
+    pub(super) disconnected: HashMap<String, String>,
+    pub(super) show_command: bool,
+    pub(super) show_find: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            left: Left::Files,
+            right: Right::Monitor,
+            files_width: FILES,
+            monitor_width: MONITOR,
+            prefer_right: false,
+            resize_start: 0.,
+            drag: Default::default(),
+            terminal_focus: false,
+            disconnected: HashMap::new(),
+            show_command: false,
+            show_find: false,
+        }
+    }
+}
+
+impl Layout {
+    pub(super) fn files_active(&self) -> bool {
+        self.left == Left::Files
+    }
+
+    fn widths(&self, width: f32, ssh: bool) -> (f32, f32) {
+        let room = (width - 2. * RAIL).max(0.);
+        let available = (room - 340. - 2. * HANDLE).max(0.);
+        let mut files = if self.left == Left::None || self.left == Left::Files && !ssh {
+            0.
+        } else {
+            self.files_width
+        };
+        let mut monitor = if self.right == Right::None || !ssh && self.right != Right::Shortcuts {
+            0.
+        } else {
+            self.monitor_width
+        };
+        if files + monitor > available && available < 580. {
+            if self.prefer_right && monitor > 0. {
+                files = 0.;
+            } else if files > 0. {
+                monitor = 0.;
+            }
+        }
+        let capacity = if available < 290. {
+            (room - 168. - HANDLE).max(0.)
+        } else {
+            available
+        };
+        if files > 0. && monitor > 0. {
+            monitor = monitor.min(capacity - 290.).max(290.);
+            files = files.min(capacity - monitor);
+        } else {
+            files = files.min(capacity);
+            monitor = monitor.min(capacity);
+        }
+        if files < 289. {
+            files = 0.;
+        }
+        if monitor < 275. {
+            monitor = 0.;
+        }
+        (files, monitor)
+    }
+
+    fn left(&mut self, choice: Left, displayed: bool) {
+        self.prefer_right = false;
+        self.left = if self.left == choice && displayed {
+            Left::None
+        } else {
+            choice
+        };
+    }
+    fn right(&mut self, choice: Right, displayed: bool) {
+        self.prefer_right = true;
+        self.right = if self.right == choice && displayed {
+            Right::None
+        } else {
+            choice
+        };
+    }
+}
+
+fn rail_button(
+    _kit: &Kit,
+    glyph: &'static Icon,
+    label: &str,
+    active: bool,
+) -> rune_kit::IconButton {
+    let fill = if active {
+        Color::srgb(0x444444)
+    } else {
+        Color::TRANSPARENT
+    };
+    icon_button(label, glyph).side(24.).skin_with(move |b| {
+        b.fill(fill)
+            .icon(Color::srgb(0xd9d9d9))
+            .icon_hover(Color::WHITE)
+    })
+}
+
+fn rail() -> El {
+    col()
+        .w(RAIL)
+        .h_full()
+        .pt(6.)
+        .gap(10.)
+        .items_center()
+        .fill(Color::srgb(STRIP))
+}
+
+fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
+    let mut bar = rail()
+        .key("workspace-left-rail")
+        .child(right_rule().fill(Color::srgb(0x3a3a3a)));
+    if ssh {
+        bar = bar.child(
+            rail_button(
+                kit,
+                &glyphs::FOLDER,
+                "文件管理",
+                visible && s.layout.files_active(),
+            )
+            .on_press(move |s: &mut State| s.layout.left(Left::Files, visible))
+            .build(kit)
+            .key("dock-files"),
+        );
+    }
+    bar.child(
+        rail_button(
+            kit,
+            &icons::SERVER,
+            "连接列表",
+            visible && s.layout.left == Left::Connections,
+        )
+        .on_press(move |s: &mut State| s.layout.left(Left::Connections, visible))
+        .build(kit)
+        .key("dock-connections"),
+    )
+    .child(
+        rail_button(kit, &icons::TERMINAL, "命令输入", s.layout.show_command)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.layout.show_command = !s.layout.show_command;
+                if s.layout.show_command {
+                    tx.focus_in("command-input", "input", true)
+                } else {
+                    tx.focus("terminal-surface", false)
+                }
+            })
+            .build(kit)
+            .key("command-toggle"),
+    )
+    .child(
+        rail_button(kit, &glyphs::SEARCH, "查找终端输出", s.layout.show_find)
+            .on_press(|s: &mut State, tx: &mut Tx| s.toggle_find(tx))
+            .build(kit)
+            .key("find-toggle"),
+    )
+    .child(manager::trigger(
+        s,
+        kit,
+        manager::Popup::ToolsRail,
+        icon_button("更多工具", &icons::MORE).build(kit),
+    ))
+}
+
+fn right_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
+    let mut bar = rail().key("workspace-right-rail").child(
+        el().absolute(0., 0.)
+            .w(HAIRLINE)
+            .h_full()
+            .fill(Color::srgb(0x3a3a3a)),
+    );
+    for (choice, glyph, label) in [
+        (Right::Monitor, &icons::ACTIVITY, "服务器监控"),
+        (Right::Shortcuts, &icons::BOOK, "快捷命令"),
+        (Right::Tunnels, &icons::TUNNEL, "隧道与转发"),
+    ] {
+        if ssh || choice == Right::Shortcuts {
+            bar = bar.child(
+                rail_button(kit, glyph, label, visible && s.layout.right == choice)
+                    .on_press(move |s: &mut State| s.layout.right(choice, visible))
+                    .build(kit)
+                    .key(format!("dock-{label}")),
+            );
+        }
+    }
+    bar
+}
+
+fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
+    let max = (viewport - RAIL * 2. - other - 2. * HANDLE - 340.)
+        .min(780.)
+        .max(290.);
+    el().key(if left {
+        "files-divider"
+    } else {
+        "monitor-divider"
+    })
+    .h_full()
+    .w(HANDLE)
+    .fill(Color::srgb(PANEL))
+    .hover(green())
+    .cursor(Cursor::ResizeEw)
+    .on_drag(move |s: &mut State, d, tx| {
+        if matches!(d.phase, Phase::Down) {
+            s.layout.resize_start = width;
+        }
+        let delta = if d.cancelled() {
+            0.
+        } else if left {
+            d.dx
+        } else {
+            -d.dx
+        };
+        let next = (s.layout.resize_start + delta).clamp(290., max);
+        if left {
+            s.layout.files_width = next
+        } else {
+            s.layout.monitor_width = next
+        }
+        tx.instant();
+    })
+}
+
+impl State {
+    fn toggle_find(&mut self, tx: &mut Tx) {
+        self.layout.show_find = !self.layout.show_find;
+        if self.layout.show_find {
+            tx.focus_in("terminal-find", "input", true);
+        } else {
+            self.terminal_find_edit.replace_text("");
+            self.find_terminal();
+            tx.focus("terminal-surface", false);
+        }
+    }
+}
+
+fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
+    let label = if desktop { "远程桌面" } else { "终端" };
+    let tab = row()
+        .key("active-surface")
+        .h(23.)
+        .gap(4.)
+        .pl(7.)
+        .pr(2.)
+        .items_center()
+        .radius(4.)
+        .border(HAIRLINE, green())
+        .fill(Color::srgb(0x15281c))
+        .child(text(label).font(kit.ty.ui_medium).color(accent()))
+        .child(
+            icon_button("关闭当前会话", &glyphs::CLOSE)
+                .side(17.)
+                .skin_with(|b| b.icon(green()))
+                .on_press(|s: &mut State| {
+                    if let Some(id) = s.selected.clone() {
+                        s.close_tab(id);
+                    }
+                })
+                .build(kit),
+        );
+    row()
+        .key("terminal-actions")
+        .w_full()
+        .h(30.)
+        .px(5.)
+        .items_center()
+        .gap(6.)
+        .fill(Color::srgb(PANEL))
+        .child(rule())
+        .child(tab)
+        .child(manager::trigger(
+            s,
+            kit,
+            manager::Popup::NewTab,
+            icon_button("打开会话", &glyphs::PLUS).build(kit),
+        ))
+        .child(el().grow(1.))
+        .child(
+            icon_button("返回连接中心", &icons::LINK)
+                .side(22.)
+                .skin_with(|b| b.icon(quiet()))
+                .on_press(State::show_manager)
+                .build(kit),
+        )
+}
+
+fn find_box(s: &State, kit: &Kit) -> El {
+    let field = TextInput::new(&s.terminal_find_edit)
+        .plain()
+        .height(26.)
+        .width(None)
+        .label("查找终端输出")
+        .leading_icon(&glyphs::SEARCH)
+        .placeholder("查找终端输出")
+        .text_style(kit.ty.ui)
+        .on_edit(|s: &mut State| &mut s.terminal_find_edit)
+        .on_key_preview(|s: &mut State, e, tx| match e.key {
+            Key::Enter => {
+                s.find_terminal();
+                true
+            }
+            Key::Escape => {
+                s.toggle_find(tx);
+                true
+            }
+            _ => false,
+        })
+        .build(kit)
+        .key("terminal-find")
+        .fill(Color::srgb(0x262626))
+        .radius(4.);
+    row()
+        .w_full()
+        .h(36.)
+        .items_center()
+        .px(8.)
+        .gap(6.)
+        .fill(Color::srgb(PANEL))
+        .child(el().grow(1.).min_w(0.).child(field))
+        .child(
+            Button::new("查找")
+                .variant(ButtonVariant::Ghost)
+                .on_press(State::find_terminal)
+                .build(kit),
+        )
+        .child(
+            icon_button("关闭查找", &glyphs::CLOSE)
+                .on_press(State::toggle_find)
+                .build(kit),
+        )
+}
+
+fn composer(s: &State, kit: &Kit) -> El {
+    let field = TextInput::new(&s.command_edit)
+        .plain()
+        .width(None)
+        .height(28.)
+        .placeholder("输入命令，按 Enter 发送")
+        .label("命令")
+        .text_style(kit.ty.mono)
+        .on_edit(|s: &mut State| &mut s.command_edit)
+        .on_key_preview(|s: &mut State, e, tx| match e.key {
+            Key::Enter => {
+                s.submit_command();
+                true
+            }
+            Key::Escape => {
+                s.layout.show_command = false;
+                tx.focus("terminal-surface", false);
+                true
+            }
+            _ => false,
+        })
+        .build(kit)
+        .key("command-input")
+        .fill(Color::srgb(0x252525))
+        .border(HAIRLINE, Color::srgb(0x444444))
+        .radius(4.);
+    row()
+        .key("command-bar")
+        .w_full()
+        .h(40.)
+        .items_center()
+        .px(8.)
+        .gap(6.)
+        .fill(Color::srgb(PANEL))
+        .child(el().grow(1.).min_w(0.).child(field))
+        .child(
+            action("发送")
+                .icon(&icons::SEND)
+                .on_press(State::submit_command)
+                .build(kit)
+                .h(28.),
+        )
+}
+
+fn shortcuts(state: &State, kit: &Kit) -> El {
+    let mut body = col()
+        .w_full()
+        .padding(10.)
+        .gap(6.)
+        .child(text("快捷命令").font(kit.ty.body_medium).color(ink()));
+    let store = state.store.borrow();
+    if store.quick_commands().is_empty() {
+        body = body.child(text("暂无已保存的快捷命令").font(kit.ty.ui).color(quiet()));
+    }
+    for (i, c) in store.quick_commands().iter().enumerate() {
+        body = body.child(
+            Button::new(&c.name)
+                .variant(ButtonVariant::Ghost)
+                .icon(&icons::TERMINAL)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(c) = s.store.borrow().quick_commands().get(i) {
+                        s.layout.show_command = true;
+                        s.command_edit.replace_text(c.command.clone());
+                        tx.focus_in("command-input", "input", true);
+                    }
+                })
+                .build(kit)
+                .key(format!("quick-{i}"))
+                .w_full()
+                .h(28.),
+        );
+    }
+    col()
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body)
+}
+
+fn middle(state: &State, kit: &Kit, desktop: bool) -> El {
+    let mut term_kit = kit.clone();
+    term_kit.c.bg_deep = Color::srgb(TERMINAL);
+    let lost = state
+        .selected
+        .as_ref()
+        .and_then(|id| state.layout.disconnected.get(id));
+    let mut middle = col()
+        .key("terminal-workspace")
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .fill(term_kit.c.bg_deep)
+        .child(secondary_bar(state, kit, desktop))
+        .children((state.layout.show_find && !desktop).then(|| find_box(state, kit)))
+        .child(
+            col()
+                .grow(1.)
+                .min_h(0.)
+                .w_full()
+                .px(if desktop { 0. } else { 5. })
+                .child(terminal_surface(state, &term_kit)),
+        );
+    if !state.ime_preedit.is_empty() {
+        middle = middle.child(
+            text(&state.ime_preedit)
+                .font(kit.ty.mono)
+                .color(accent())
+                .truncate(),
+        );
+    }
+    if let Some(reason) = lost {
+        middle = middle.child(
+            row()
+                .key("disconnected")
+                .w_full()
+                .items_center()
+                .px(10.)
+                .h(38.)
+                .gap(8.)
+                .fill(Color::srgb(0x2c2419))
+                .child(
+                    text("已断开")
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.warning.fg),
+                )
+                .child(
+                    text(reason)
+                        .font(kit.ty.ui)
+                        .color(quiet())
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    action("重新连接")
+                        .on_press(State::connect_selected)
+                        .build(kit)
+                        .h(26.),
+                ),
+        );
+    } else if !desktop && state.layout.show_command {
+        middle = middle.child(composer(state, kit));
+    }
+    middle
+}
+
+fn status_line(state: &State, kit: &Kit) -> El {
+    let mut bar = row()
+        .key("terminal-status")
+        .w_full()
+        .h(32.)
+        .px(12.)
+        .gap(10.)
+        .items_center()
+        .fill(Color::srgb(STRIP))
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), None)
+                .h(HAIRLINE)
+                .fill(Color::srgb(0x323232)),
+        );
+    if let Some(item) = state.selected_session() {
+        let lost = state.layout.disconnected.contains_key(&item.id);
+        bar = bar
+            .child(
+                el().size(6., 6.)
+                    .radius(3.)
+                    .fill(if lost { kit.c.danger.fg } else { green() }),
+            )
+            .child(
+                text(item.kind.as_str().to_ascii_uppercase())
+                    .font(kit.ty.ui)
+                    .color(quiet()),
+            )
+            .child(
+                text(&item.name)
+                    .font(kit.ty.ui)
+                    .color(quiet())
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            );
+    }
+    bar = bar.child(el().grow(1.));
+    if let Some((columns, rows)) = state
+        .selected
+        .as_ref()
+        .and_then(|id| state.terminal_sizes.get(id))
+    {
+        bar = bar.child(
+            text(format!("{columns} × {rows}"))
+                .font(kit.ty.ui)
+                .color(quiet()),
+        );
+    }
+    bar
+}
+
+pub(super) fn view(state: &State, kit: &Kit, (width, _height): (f32, f32)) -> El {
+    let kind = state.selected_session().map(|s| s.kind);
+    let ssh = kind == Some(SessionKind::Ssh);
+    let desktop = matches!(kind, Some(SessionKind::Rdp | SessionKind::Vnc));
+    let (l, r) = state.layout.widths(width, ssh);
+    let mut body = row().key("workspace-panes").w_full().min_h(0.).grow(1.);
+    if !desktop {
+        body = body.child(left_rail(state, kit, l > 0., ssh));
+    }
+    if l > 0. && !desktop {
+        let panel = if state.layout.left == Left::Connections {
+            manager::terminal_sidebar(state, kit)
+        } else {
+            files::panel(state, kit, l)
+        };
+        body = body
+            .child(
+                col()
+                    .key("left-dock")
+                    .w(l)
+                    .h_full()
+                    .min_h(0.)
+                    .fill(Color::srgb(PANEL))
+                    .child(panel),
+            )
+            .child(divider(true, l, r, width));
+    }
+    body = body.child(middle(state, kit, desktop));
+    if r > 0. && !desktop {
+        let panel = match state.layout.right {
+            Right::Monitor => monitor::panel(state, kit),
+            Right::Tunnels => tunnel_panel(state, kit),
+            Right::Shortcuts => shortcuts(state, kit),
+            Right::None => el(),
+        };
+        body = body.child(divider(false, r, l, width)).child(
+            col()
+                .key("right-dock")
+                .w(r)
+                .h_full()
+                .min_h(0.)
+                .fill(Color::srgb(PANEL))
+                .child(panel),
+        );
+    }
+    if !desktop {
+        body = body.child(right_rail(state, kit, r > 0., ssh));
+    }
+    col()
+        .key("terminal-shell")
+        .w_full()
+        .h_full()
+        .min_h(0.)
+        .fill(Color::srgb(PANEL))
+        .child(body)
+        .child(status_line(state, kit))
+}

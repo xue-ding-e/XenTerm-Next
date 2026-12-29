@@ -5,6 +5,66 @@ use super::*;
 use rune::{icon, Icon};
 use rune_kit::{glyphs, IconButton, IconButtonVariant};
 
+pub(super) fn frame() -> rune::Titlebar {
+    // Windows' standard 46 pt caption cells crowd the application actions.
+    // Keep the native draggable frame, and draw the compact 32 pt controls.
+    rune::Titlebar::new(TITLEBAR).controls(!cfg!(windows))
+}
+
+#[cfg(windows)]
+fn window_buttons(kit: &Kit, maximized: bool) -> El {
+    static RESTORE: Icon = Icon {
+        name: "caption-restore",
+        view: 16.,
+        body: r#"<path d="M5.5 5.5V2.5H14V11H11M2 5.5H10.5V14H2Z" fill="none" stroke="currentColor"/>"#,
+    };
+    static MAXIMIZE: Icon = Icon {
+        name: "caption-max",
+        view: 16.,
+        body: r#"<path d="M2.5 2.5H13.5V13.5H2.5Z" fill="none" stroke="currentColor"/>"#,
+    };
+    static MINIMIZE: Icon = Icon {
+        name: "caption-min",
+        view: 16.,
+        body: r#"<path d="M2.5 8H13.5" stroke="currentColor"/>"#,
+    };
+    let button = |label: &str, glyph: &'static Icon| {
+        IconButton::from_el(icon(glyph, 14.).color(ink()))
+            .variant(IconButtonVariant::Ghost)
+            .size_px(32., TITLEBAR)
+            .label(label)
+            .help(label)
+    };
+    row()
+        .key("window-buttons")
+        .h_full()
+        .child(
+            button("最小化", &MINIMIZE)
+                .on_press(|_: &mut State, tx: &mut Tx| tx.minimize())
+                .build(kit)
+                .key("minimize")
+                .radius(0.),
+        )
+        .child(
+            button(
+                if maximized { "还原" } else { "最大化" },
+                if maximized { &RESTORE } else { &MAXIMIZE },
+            )
+            .on_press(|_: &mut State, tx: &mut Tx| tx.toggle_maximized())
+            .build(kit)
+            .key("maximize")
+            .radius(0.),
+        )
+        .child(
+            button("关闭窗口", &glyphs::CLOSE)
+                .skin_with(|skin| skin.hover(Color::srgb(0xc42b1c)))
+                .on_press(|_: &mut State, tx: &mut Tx| tx.close_window())
+                .build(kit)
+                .key("window-close")
+                .radius(0.),
+        )
+}
+
 fn page_button(kit: &Kit, label: &str, glyph: &'static Icon, active: bool) -> El {
     let color = if active {
         accent()
@@ -27,8 +87,22 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
     cx.titlebar_height(TITLEBAR);
     cx.caption_color(Color::srgb(0xe6e6e6));
     let insets = cx.chrome_insets();
+    #[cfg(windows)]
+    let controls = (!cx.is_full_screen()).then(|| window_buttons(kit, cx.is_maximized()));
+    #[cfg(not(windows))]
+    let controls: Option<El> = None;
+    let reserved = if controls.is_some() {
+        96.
+    } else {
+        insets.trailing
+    };
     let on_manager = state.workspace == Workspace::Manager;
-    let terminal = page_button(kit, "终端", &icons::TERMINAL, !on_manager);
+    let terminal = page_button(
+        kit,
+        "终端",
+        &icons::TERMINAL,
+        !on_manager && state.open_tabs.is_empty(),
+    );
     let terminal = if state.open_tabs.is_empty() {
         trigger(state, kit, Popup::Terminals, terminal)
     } else {
@@ -122,6 +196,26 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         Popup::Settings,
         icon_button("设置", &icons::SETTINGS).side(28.).build(kit),
     ));
+    let available = cx.window_width()
+        - reserved
+        - insets.leading
+        - if cx.window_width() >= 740. {
+            390.
+        } else if cx.window_width() >= 570. {
+            295.
+        } else {
+            210.
+        };
+    let tabs = (!state.open_tabs.is_empty() && available > 96.).then(|| {
+        let mut chrome_kit = kit.clone();
+        chrome_kit.c.pressed = Color::srgb(0x141414);
+        let width = available.min(state.open_tabs.len() as f32 * 200.);
+        col()
+            .h_full()
+            .pl(6.)
+            .child(el().grow(1.))
+            .child(tab_strip(state, &chrome_kit, width))
+    });
     row()
         .key("window-toolbar")
         .w_full()
@@ -129,8 +223,9 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         .fill(chrome())
         .window_drag()
         .pl(insets.leading + 8.)
-        .pr(insets.trailing + 6.)
+        .pr(insets.trailing)
         .child(col().h_full().child(el().grow(1.)).child(left))
+        .children(tabs)
         .child(col().h_full().pl(4.).child(el().grow(1.)).child(trigger(
             state,
             kit,
@@ -138,7 +233,8 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
             drop,
         )))
         .child(el().grow(1.))
-        .child(col().h_full().center().child(right))
+        .child(col().h_full().center().pr(2.).child(right))
+        .children(controls)
 }
 
 pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {

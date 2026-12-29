@@ -71,11 +71,7 @@ fn fixture() -> State {
 
 fn layout(state: State, size: (f32, f32), scale: f32) -> Runtime<State> {
     let mut rt = Runtime::new(state, view, size, Env::new(true, scale));
-    rt.headless_chrome(
-        rune::Chrome::DEFAULT,
-        Some(rune::Titlebar::new(theme::TITLEBAR)),
-        false,
-    );
+    rt.headless_chrome(rune::Chrome::DEFAULT, Some(chrome::frame()), false);
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
         rt.settle_all();
@@ -345,6 +341,53 @@ fn editor_bounds_and_footer_are_independent_of_content() {
 }
 
 #[test]
+fn dock_and_terminal_spacing_match_the_reference_workspace() {
+    let mut state = fixture();
+    demo_terminal(&mut state);
+    let rt = layout(state, (1440., 900.), 1.25);
+    check_rect(&rt, "left-dock", [41., 54., 450., 1031.]);
+    check_rect(&rt, "right-dock", [1389., 54., 370., 1031.]);
+    check_rect(&rt, "terminal-surface", [503., 92., 875., 994.]);
+    check_rect(&rt, "sftp-tools", [52., 105., 428., 55.]);
+    check_rect(&rt, "terminal-status", [0., 1085., 1800., 40.]);
+    assert!(rt.find("update-card").is_none());
+    assert!(rt.find("manager-sidebar").is_none());
+    let rows = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("sftp-entry-"))
+        })
+        .collect::<Vec<_>>();
+    assert!(rows.len() > 2);
+    assert!((rows[1].rect[1] - rows[0].rect[1] - 28.).abs() < 0.1);
+}
+
+#[test]
+fn smaller_workspaces_keep_a_visible_terminal() {
+    for (w, h) in [
+        (1280., 750.),
+        (960., 550.),
+        (810., 440.),
+        (660., 400.),
+        (480., 340.),
+    ] {
+        let mut state = fixture();
+        demo_terminal(&mut state);
+        let rt = layout(state, (w, h), 1.25);
+        let [x, y, tw, th] = bounds(&rt, "terminal-surface");
+        assert!(
+            x >= 0. && tw >= 150. && x + tw <= w && y + th <= h - 31. && th >= 180.,
+            "terminal should fit at {w}x{h}: {x} {y} {tw} {th}"
+        );
+        let [close, _, cw, _] = bounds(&rt, "window-close");
+        assert!((close + cw - w).abs() < 0.1);
+    }
+}
+
+#[test]
 #[ignore = "manual offscreen reference images, requires a GPU"]
 fn render_connection_center() {
     use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
@@ -366,6 +409,9 @@ fn render_connection_center() {
         (1500, 900, 1.25, "forwards"),
         (1200, 850, 1.25, "menu"),
         (1800, 1125, 1.25, "workspace"),
+        (1200, 810, 1.25, "workspace-small"),
+        (1800, 1125, 1.25, "files-list"),
+        (1800, 1125, 1.25, "files-menu"),
     ] {
         let mut state = fixture();
         match name {
@@ -377,7 +423,12 @@ fn render_connection_center() {
                 state.browse_scope = BrowseScope::All;
             }
             "editor" | "editor-thin" | "editor-short" => state.open_connection_editor(),
-            "workspace" => demo_terminal(&mut state),
+            "workspace" | "workspace-small" | "files-list" | "files-menu" => {
+                demo_terminal(&mut state);
+                if name.starts_with("files-") {
+                    state.active_sftp_view_mut().unwrap().ui.preview(name);
+                }
+            }
             "hops" | "forwards" => state.editor_preview(name),
             "menu" => state.manager.popup = Some(manager::Popup::Session("demo-0".into())),
             _ => {}

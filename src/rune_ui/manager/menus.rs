@@ -5,6 +5,8 @@ use rune_kit::{Menu, MenuItem};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::rune_ui) enum Popup {
     Terminals,
+    NewTab,
+    ToolsRail,
     Commands,
     Tools,
     Tabs,
@@ -54,7 +56,7 @@ fn actions(state: &State, popup: &Popup) -> Menu {
         .border_color(Color::srgb(0x414141))
         .on_close(|s: &mut State| s.manager.popup = None);
     match popup {
-        Popup::Terminals | Popup::Tabs => {
+        Popup::Terminals | Popup::NewTab | Popup::Tabs => {
             for id in &state.open_tabs {
                 let Some(item) = state
                     .groups
@@ -104,6 +106,7 @@ fn actions(state: &State, popup: &Popup) -> Menu {
                         else {
                             return;
                         };
+                        s.layout.show_command = true;
                         s.command_edit.replace_text(command.command);
                         s.show_terminal();
                     })
@@ -144,7 +147,7 @@ fn actions(state: &State, popup: &Popup) -> Menu {
                     .chain([BrowseScope::Recent, BrowseScope::Favorites])
                     .collect();
             })),
-        Popup::Tools | Popup::Profile => menu
+        Popup::Tools | Popup::ToolsRail | Popup::Profile => menu
             .group_label("本地仓库")
             .item(entry("导入配置", State::import_connections).icon(&icons::IMPORT))
             .item(entry("导出连接配置", |s| s.manager.confirm_export = true).icon(&icons::EXPORT))
