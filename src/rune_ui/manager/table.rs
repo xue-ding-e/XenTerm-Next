@@ -313,27 +313,25 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
         }
         "system" => Cell::el(centered().child(system_badge(item, aux))),
         "latency" => {
-            let connected = state.session_open(&item.id);
-            let glyph = if connected {
-                &icons::LINK
+            let mut cell = row().w_full().items_center().pl(16.).gap(5.);
+            if let Some(ms) = aux.and_then(|data| data.round_trip_ms) {
+                let tint = match ms {
+                    0..=100 => 0x65b82b,
+                    101..=250 => 0xe6a224,
+                    _ => 0xe45d55,
+                };
+                cell = cell
+                    .help("本次 SSH 连接建立后的往返时间")
+                    .child(icon(&glyphs::CLOCK, 14.).color(Color::srgb(tint)))
+                    .child(text(format!("{ms} ms")).font(kit.ty.ui_medium).color(ink()));
             } else {
-                &icons::DISCONNECTED
-            };
-            Cell::el(
-                row().w_full().pl(19.).child(
-                    icon(glyph, 14.)
-                        .color(if connected {
-                            accent()
-                        } else {
-                            Color::srgb(0x888888)
-                        })
-                        .help(if connected {
-                            "会话已打开，暂无延迟采样"
-                        } else {
-                            "暂无延迟采样"
-                        }),
-                ),
-            )
+                cell = cell.child(
+                    icon(&icons::LINK, 12.)
+                        .color(Color::srgb(0x868686))
+                        .help("暂无延迟采样"),
+                );
+            }
+            Cell::el(cell)
         }
         "name" => Cell::el(
             row().w_full().pl(12.).pr(2.).child(

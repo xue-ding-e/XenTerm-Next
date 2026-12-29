@@ -53,6 +53,7 @@ fn fixture() -> State {
             SessionAuxState {
                 system: Some(if i == 0 { "CentOS" } else { "Ubuntu" }.into()),
                 cores: Some(if i == 0 { 20 } else { 4 }),
+                round_trip_ms: Some(if i == 10 { 208 } else { 7 + i * 3 }),
                 storage: Some(98 * 1024 * 1024 * 1024),
                 resource_memory: Some((1024, 8 * 1024 * 1024)),
                 ..Default::default()

@@ -151,6 +151,7 @@ struct SftpTransferView {
 #[derive(Default)]
 struct SessionAuxState {
     monitor: monitor::MonitorData,
+    round_trip_ms: Option<u64>,
     tunnels: Vec<RuntimeTunnelInfo>,
     system: Option<String>,
     cores: Option<u32>,
@@ -913,6 +914,11 @@ impl State {
         }
         match event {
             SessionEvent::Status(status) => self.status = status,
+            SessionEvent::RoundTrip(ms) => {
+                if let Some(aux) = self.session_aux.get_mut(tab_id) {
+                    aux.round_trip_ms = Some(ms);
+                }
+            }
             SessionEvent::Connected => {
                 self.status = "Connected".to_string();
                 self.start_sftp_if_ready(tab_id);

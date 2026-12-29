@@ -85,6 +85,9 @@ pub enum SessionEvent {
     Output(String),
     /// Connection is up.
     Connected,
+    /// Last SSH ping round trip over the authenticated connection, in ms.
+    #[cfg(feature = "rune-ui")]
+    RoundTrip(u64),
     /// Connection closed (either cleanly or after an error).
     Closed(String),
     /// The server presented a host key that is unknown or has changed; the UI

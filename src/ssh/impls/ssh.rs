@@ -2155,6 +2155,27 @@ async fn run_session(
     }
     let handle = Arc::new(handle);
 
+    // Only sample the user's live SSH transport. A saved host is not permission
+    // to open a socket, and a direct probe could bypass a configured jump route.
+    // Drop the one outstanding ping when this session's pump exits.
+    #[cfg(feature = "rune-ui")]
+    let mut timing = tokio::task::JoinSet::new();
+    #[cfg(feature = "rune-ui")]
+    {
+        let connection = Arc::clone(&handle);
+        let report = events.clone();
+        timing.spawn(async move {
+            let start = std::time::Instant::now();
+            if matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), connection.send_ping()).await,
+                Ok(Ok(()))
+            ) && !connection.is_closed() {
+                let elapsed = start.elapsed().as_millis().max(1) as u64;
+                let _ = report.send(SessionEvent::RoundTrip(elapsed));
+            }
+        });
+    }
+
     // Delay auxiliary channels until after the terminal is usable, but open them
     // from this task. Opening them in detached tasks while `channel.wait()` was
     // being polled could make russh/strict servers close the primary PTY exactly
