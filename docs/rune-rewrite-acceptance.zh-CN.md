@@ -81,7 +81,7 @@ VNC 表单已经有基础、显示和高级入口。画质、压缩、缩放、�
 
 ### 终端工作区
 
-当前终端输入已经复用共享 PTY encoder，支持普通字符、Ctrl/Alt、Shift+Tab、方向键、Home/End、PageUp/PageDown、Insert/Delete 和 F1-F12。Rune 视口已经接入按标签页的 resize、滚轮 scrollback、输出查找、拖拽文本选择和系统剪贴板复制，终端光标和选择区域也有独立绘制层。鼠标报告、IME 合成、完整 bracketed paste 确认和 alternate screen 的高级交互仍需继续补齐。
+当前终端输入已经复用共享 PTY encoder，支持普通字符、Ctrl/Alt、Shift+Tab、方向键、Home/End、PageUp/PageDown、Insert/Delete 和 F1-F12。Rune 视口已经接入按标签页的 resize、滚轮 scrollback、输出查找、拖拽文本选择、系统剪贴板复制、鼠标报告和安全粘贴确认，终端光标和选择区域也有独立绘制层。IME 合成和 alternate screen 的高级交互仍需继续补齐。
 
 ### SFTP 和资源面板
 
@@ -132,7 +132,7 @@ Windows 版本脚本依赖 WSL 时，必须显式设置 `XT_BASH`。本机 WSL �
 ## 下一阶段顺序
 
 1. 接入完整连接编辑器状态和 VNC 显示参数
-2. 完成 Rune terminal viewport 的鼠标报告、IME、粘贴确认和 alternate screen 高级交互
+2. 完成 Rune terminal viewport 的 IME 和 alternate screen 高级交互
 3. 完成 SFTP 左侧 dock、传输进度、拖拽上传下载和文件操作
 4. 将资源和隧道面板继续拆成每个 session tab 的独立状态
 5. 单独解决 IronRDP 与 SSH key parser 的依赖边界，再接入 RDP worker
