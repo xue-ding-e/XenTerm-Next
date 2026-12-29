@@ -443,6 +443,25 @@ impl State {
         self.terminal_sizes.insert(id.to_string(), (cols, rows));
     }
 
+    fn send_terminal_mouse(&self, id: &str, button: u8, release: bool, col: i32, row: i32) -> bool {
+        let Some(screen) = self.terminal_screens.get(id) else { return false };
+        if !screen.mouse_tracked {
+            return false;
+        }
+        let Some(handle) = self.handles.get(id) else { return false };
+        let (cols, rows) = self.terminal_sizes.get(id).copied().unwrap_or((120, 40));
+        handle.send_raw(crate::terminal::encode_mouse_event(
+            button,
+            release,
+            col,
+            row,
+            cols,
+            rows,
+            screen.mouse_encoding,
+        ));
+        true
+    }
+
     fn connect_selected(&mut self) {
         let Some(session_id) = self.selected.clone() else {
             self.status = "Select a session first".to_string();
@@ -2193,6 +2212,11 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
             .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
             .on_wheel(|state: &mut State, event, _| {
                 let Some(id) = state.selected.clone() else { return false };
+                let col = (event.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as i32;
+                let row = (event.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as i32;
+                if state.send_terminal_mouse(&id, if event.dy < 0.0 { 64 } else { 65 }, false, col, row) {
+                    return true;
+                }
                 let Some(buffer) = state.term_buffers.get(&id) else { return false };
                 let Ok(mut buffer) = buffer.lock() else { return false };
                 let moved = buffer.scroll_by_lines((-event.dy / TERMINAL_CELL_HEIGHT).clamp(-24.0, 24.0));
@@ -2208,11 +2232,17 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
             })
             .on_drag(move |state: &mut State, drag, tx| {
                 let Some(id) = terminal_drag_id.as_deref() else { return };
-                let Some(buffer) = state.term_buffers.get(id) else { return };
-                let Ok(mut buffer) = buffer.lock() else { return };
                 let (cols, rows) = state.terminal_sizes.get(id).copied().unwrap_or((120, 40));
                 let col = ((drag.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16).min(cols.saturating_sub(1));
                 let row = ((drag.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as u16).min(rows.saturating_sub(1));
+                match drag.phase {
+                    Phase::Down if state.send_terminal_mouse(id, 0, false, i32::from(col), i32::from(row)) => return,
+                    Phase::Move if state.send_terminal_mouse(id, 32, false, i32::from(col), i32::from(row)) => return,
+                    Phase::Up if state.send_terminal_mouse(id, 0, true, i32::from(col), i32::from(row)) => return,
+                    _ => {}
+                }
+                let Some(buffer) = state.term_buffers.get(id) else { return };
+                let Ok(mut buffer) = buffer.lock() else { return };
                 match drag.phase {
                     Phase::Down => buffer.begin_selection(row, col, false, false),
                     Phase::Move => buffer.extend_selection(row, col),

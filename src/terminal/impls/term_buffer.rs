@@ -938,11 +938,20 @@ impl TermBuffer {
     /// Render the terminal grid for the current scrollback `view_offset`
     /// (0 = live).  Caches the displayed plain text for find/selection.
     pub(crate) fn render(&mut self) -> BuiltScreen {
-        let (is_alt, rows, cols, cur_row, cur_col) = {
+        let (is_alt, rows, cols, cur_row, cur_col, mouse_mode, mouse_encoding, bracketed_paste) = {
             let s = self.parser.screen();
             let (r, c) = s.size();
             let (cr, cc) = s.cursor_position();
-            (s.alternate_screen(), r, c, cr, cc)
+            (
+                s.alternate_screen(),
+                r,
+                c,
+                cr,
+                cc,
+                s.mouse_protocol_mode(),
+                s.mouse_protocol_encoding(),
+                s.bracketed_paste(),
+            )
         };
 
         // --- Live view (also alt-screen): render the current grid -----------
@@ -984,6 +993,9 @@ impl TermBuffer {
                 rows_used,
                 is_alt,
                 mouse_tracked: self.mouse_tracked,
+                mouse_mode,
+                mouse_encoding,
+                bracketed_paste,
                 scroll_max: if is_alt { 0 } else { self.history_len() as i32 },
                 scroll_offset: 0,
             };
@@ -1033,6 +1045,9 @@ impl TermBuffer {
             rows_used: win as i32,
             is_alt: false,
             mouse_tracked: self.mouse_tracked,
+            mouse_mode,
+            mouse_encoding,
+            bracketed_paste,
             scroll_max: self.history_len() as i32,
             scroll_offset: self.view_offset as i32,
         }
