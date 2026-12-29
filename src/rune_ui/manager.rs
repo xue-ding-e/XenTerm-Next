@@ -7,6 +7,7 @@ use rune_kit::{glyphs, IconButtonVariant, Sidebar, SidebarRow};
 use std::collections::HashSet;
 
 mod address;
+mod batch;
 mod groups;
 mod menus;
 mod platform;
@@ -42,6 +43,7 @@ impl BrowseScope {
 #[derive(Default)]
 pub(super) struct Manager {
     group_ui: groups::GroupUi,
+    batch: Option<batch::Draft>,
     search: search::Search,
     protocols: preferences::Protocols,
     protocol_draft: Option<preferences::Protocols>,
@@ -359,6 +361,9 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
 }
 
 fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[SessionItem]) -> El {
+    if let Some(tools) = batch::toolbar(state, kit, available, rows) {
+        return tools;
+    }
     let mut bar = row()
         .key("manager-toolbar")
         .w_full()
@@ -461,32 +466,13 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
         };
         bar = bar.child(control.key("group-search-scope"));
     }
-    let checked = rows
-        .iter()
-        .filter(|r| state.manager.checked.contains(&r.id))
-        .collect::<Vec<_>>();
     if available >= 860. + scope_width {
-        let shortcut = if checked.is_empty() {
-            Button::new("管理连接分组")
-                .variant(ButtonVariant::Ghost)
-                .skin_with(|s| s.ink(accent()))
-                .on_press(|s: &mut State| s.open_group_editor())
-                .build(kit)
-                .key("manage-groups")
-        } else {
-            let value = checked
-                .iter()
-                .map(|r| r.address.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-            Button::new(format!("复制 {} 个地址", checked.len()))
-                .disabled(state.manager.hide_addresses)
-                .variant(ButtonVariant::Ghost)
-                .skin_with(|s| s.ink(accent()))
-                .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(value.clone()))
-                .build(kit)
-                .key("copy-checked")
-        };
+        let shortcut = Button::new("管理连接分组")
+            .variant(ButtonVariant::Ghost)
+            .skin_with(|s| s.ink(accent()))
+            .on_press(|s: &mut State| s.open_group_editor())
+            .build(kit)
+            .key("manage-groups");
         bar = bar.child(el().w(9.)).child(shortcut).child(trigger(
             state,
             kit,

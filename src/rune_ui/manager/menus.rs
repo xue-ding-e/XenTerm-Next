@@ -16,6 +16,7 @@ pub(in crate::rune_ui) enum Popup {
     Tree,
     List,
     Columns,
+    Batch,
     Session(String),
 }
 
@@ -163,6 +164,7 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
             .item(entry("导出连接配置", |s| s.manager.confirm_export = true).icon(&icons::EXPORT))
             .item(entry("云端仓库", |s| s.manager.remote_storage = true).icon(&icons::CLOUD)),
         Popup::Columns => preferences::column_menu(state, kit, menu),
+        Popup::Batch => batch::menu(state, menu),
         Popup::Settings => menu
             .group_label(format!("XenTerm  {}", crate::version::VERSION))
             .item(entry("隐藏地址", State::toggle_addresses).checked(state.manager.hide_addresses))
@@ -218,22 +220,28 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                         }),
                 );
             if !id.starts_with("system:") {
-                menu = menu.separator().group_label("移动到");
-                for group in state.groups.iter().filter(|g| g.name != "system") {
-                    let target = group.name.clone();
-                    let drag = SessionDrag { id: id.clone() };
-                    menu = menu.item(
-                        entry(
-                            if target == "default" {
-                                "未分组"
-                            } else {
-                                group.name.as_str()
-                            },
-                            move |s| s.move_session_to_group(drag.clone(), target.clone()),
-                        )
-                        .checked(group.sessions.iter().any(|r| r.id == *id)),
-                    );
-                }
+                let duplicate = id.clone();
+                let move_to = id.clone();
+                let delete = id.clone();
+                menu = menu
+                    .item(MenuItem::new("复制副本").icon(&glyphs::COPY).on_select_tx(
+                        move |s: &mut State, tx| {
+                            s.single_action(batch::Action::Duplicate, &duplicate, tx)
+                        },
+                    ))
+                    .item(
+                        MenuItem::new("移动到分组")
+                            .icon(&glyphs::FOLDER)
+                            .on_select_tx(move |s: &mut State, tx| {
+                                s.single_action(batch::Action::Move, &move_to, tx)
+                            }),
+                    )
+                    .separator()
+                    .item(MenuItem::new("删除连接").icon(&icons::TRASH).on_select_tx(
+                        move |s: &mut State, tx| {
+                            s.single_action(batch::Action::Remove, &delete, tx)
+                        },
+                    ));
             }
             menu
         }
@@ -349,7 +357,8 @@ pub(in crate::rune_ui) fn overlays(
     layers: &mut Vec<El>,
     size: (f32, f32),
 ) {
-    if search::overlay(state, kit, size, layers)
+    if batch::overlay(state, kit, size, layers)
+        || search::overlay(state, kit, size, layers)
         || preferences::overlay(state, kit, size, layers)
         || tunnels::overlays(state, kit, layers, size)
     {

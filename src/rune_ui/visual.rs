@@ -495,6 +495,40 @@ fn collapsed_tree_can_be_opened_on_even_the_narrowest_layout() {
 }
 
 #[test]
+fn batch_toolbar_and_confirmation_stay_inside_the_connection_panel() {
+    for width in [360., 540., 760., 900., 1050., 1220., 1692.] {
+        let mut s = fixture();
+        s.preview_batch("batch");
+        let rt = layout(s, (width, 580.), 1.25);
+        let [bx, by, bw, bh] = bounds(&rt, "batch-toolbar");
+        for e in rt
+            .elements()
+            .iter()
+            .filter(|e| e.path.contains("/batch-toolbar/") && e.label.is_some())
+        {
+            let [x, y, w, h] = e.rect;
+            assert!(
+                x >= bx && x + w <= bx + bw + 0.1 && y >= by && y + h <= by + bh + 0.1,
+                "at {width}: {:?} {:?}",
+                e.label,
+                e.rect
+            );
+        }
+        let [x, _, w, h] = bounds(&rt, "batch-clear");
+        assert!(x + w < width && h == 24.);
+    }
+    for page in ["batch-delete", "batch-copy", "batch-move", "batch-open"] {
+        let mut s = fixture();
+        s.preview_batch(page);
+        let rt = layout(s, (420., 380.), 1.25);
+        let [x, y, w, h] = bounds(&rt, "batch-dialog");
+        let [sx, sy, sw, sh] = bounds(&rt, "batch-submit");
+        assert!(x > 0. && y >= 43. && x + w <= 420. && y + h <= 380.);
+        assert!(sh == 32. && sx + sw <= x + w && sy + sh <= y + h);
+    }
+}
+
+#[test]
 fn global_results_fit_whole_rows_and_omit_hidden_protocols() {
     for (w, h) in [(1440., 900.), (760., 540.), (480., 364.), (360., 320.)] {
         let mut s = fixture();
@@ -997,6 +1031,12 @@ fn render_connection_center() {
         (1640, 940, 1.25, "vnc-list"),
         (1620, 984, 1.25, "connection-columns"),
         (590, 756, 1.25, "drawer"),
+        (1720, 900, 1.25, "batch"),
+        (870, 692, 1.25, "batch-small"),
+        (1320, 820, 1.25, "batch-delete"),
+        (1180, 770, 1.25, "batch-move"),
+        (700, 560, 1.25, "batch-copy"),
+        (1180, 770, 1.25, "batch-open"),
         (1440, 900, 1.25, "global-search"),
         (1400, 850, 1.25, "global-host"),
         (620, 506, 1.25, "global-settings"),
@@ -1063,6 +1103,7 @@ fn render_connection_center() {
             "vnc-list" => saved_protocol_view(&mut state),
             "connection-columns" => state.manager.popup = Some(manager::Popup::Columns),
             "drawer" => state.manager.drawer = true,
+            batch if batch.starts_with("batch") => state.preview_batch(batch),
             "global-search" | "global-small" => state.preview_palette(""),
             "global-host" => state.preview_palette("测试"),
             "global-draft" => state.preview_palette("ssh demo@example.org:2222"),

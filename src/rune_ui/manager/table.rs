@@ -64,6 +64,7 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
                 all,
                 count > 0 && !all,
                 move |s| {
+                    s.connection_table.reset_selection();
                     for entry in entries.iter() {
                         if all {
                             s.manager.checked.remove(&entry.id);
@@ -370,6 +371,7 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
                 checked,
                 false,
                 move |s| {
+                    s.connection_table.reset_selection();
                     if !s.manager.checked.remove(&key) {
                         s.manager.checked.insert(key.clone());
                     }
@@ -606,6 +608,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
             }
         })
         .on_open(|s: &mut State, id, _| s.open_saved(id))
+        .on_select(|s, _, _| s.sync_selection())
         .on_reorder(|s, _, _, _| s.persist_columns())
         .on_column_resize_end(|s, _, _| s.persist_columns())
         .fit_on_double_click(true)
