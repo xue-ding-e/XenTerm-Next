@@ -209,6 +209,8 @@ struct State {
     pending_paste: Option<String>,
     ime_preedit: String,
     pending_sftp_delete: Option<String>,
+    pending_sftp_rename: Option<String>,
+    sftp_rename_edit: TextEdit,
 }
 
 thread_local! {
@@ -283,6 +285,8 @@ impl State {
             pending_paste: None,
             ime_preedit: String::new(),
             pending_sftp_delete: None,
+            pending_sftp_rename: None,
+            sftp_rename_edit: TextEdit::default(),
         };
         state.refresh();
         state
@@ -455,6 +459,31 @@ impl State {
         if let Some(handle) = self.active_sftp_handle() {
             handle.delete(path.clone());
             self.status = format!("已提交删除：{path}");
+        }
+    }
+
+    fn request_sftp_rename(&mut self, path: String, name: String) {
+        self.sftp_rename_edit.replace_text(name);
+        self.pending_sftp_rename = Some(path);
+    }
+
+    fn confirm_sftp_rename(&mut self, accept: bool) {
+        let Some(from) = self.pending_sftp_rename.take() else { return };
+        if !accept {
+            self.status = "已取消重命名".to_string();
+            return;
+        }
+        let name = self.sftp_rename_edit.text.trim().to_string();
+        if name.is_empty() || name.contains('/') || name.contains('\\') {
+            self.status = "文件名不能为空且不能包含路径分隔符".to_string();
+            self.pending_sftp_rename = Some(from);
+            return;
+        }
+        let parent = parent_remote_path(&from);
+        let to = if parent == "/" { format!("/{name}") } else { format!("{parent}/{name}") };
+        if let Some(handle) = self.active_sftp_handle() {
+            handle.rename(from.clone(), to.clone());
+            self.status = format!("已提交重命名：{from} → {to}");
         }
     }
 
@@ -1515,6 +1544,12 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                 item = item.child(download_button);
             }
             let delete_path = entry.full_path.clone();
+            let rename_path = entry.full_path.clone();
+            let rename_name = entry.name.clone();
+            item = item.child(Button::new("重命名")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(move |state: &mut State| state.request_sftp_rename(rename_path.clone(), rename_name.clone()))
+                .build(kit));
             item = item.child(Button::new("删除")
                 .variant(ButtonVariant::GhostMuted)
                 .on_press(move |state: &mut State| state.pending_sftp_delete = Some(delete_path.clone()))
@@ -1929,6 +1964,34 @@ fn sftp_delete_overlay(state: &State, kit: &Kit) -> Option<El> {
                     .child(el().grow(1.0))
                     .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_sftp_delete(false)).build(kit))
                     .child(Button::new("删除").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_sftp_delete(true)).build(kit))))
+    )
+}
+
+fn sftp_rename_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let path = state.pending_sftp_rename.as_ref()?;
+    let input = TextInput::new(&state.sftp_rename_edit)
+        .label("新名称")
+        .placeholder("输入文件名")
+        .on_edit(|state: &mut State| &mut state.sftp_rename_edit)
+        .build(kit)
+        .key("sftp-rename-input");
+    Some(
+        el()
+            .key("sftp-rename-overlay")
+            .absolute(360.0, 240.0)
+            .w(560.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.border_base)
+            .padding(20.0)
+            .child(col().gap(12.0)
+                .child(text("重命名远程条目").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(path.clone()).font(kit.ty.mono).color(kit.c.text_muted))
+                .child(input)
+                .child(row().w_full().gap(8.0)
+                    .child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_sftp_rename(false)).build(kit))
+                    .child(Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_sftp_rename(true)).build(kit))))
     )
 }
 
@@ -2473,6 +2536,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .or_else(|| mfa_overlay(state, &kit))
         .or_else(|| paste_overlay(state, &kit))
         .or_else(|| sftp_delete_overlay(state, &kit))
+        .or_else(|| sftp_rename_overlay(state, &kit))
         .or_else(|| file_view_overlay(state, &kit))
         .or_else(|| connection_editor_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
