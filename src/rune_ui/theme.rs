@@ -106,6 +106,21 @@ pub(super) fn workbench_kit() -> Kit {
     k.radius.sm = 4.;
     k.radius.md = 5.;
     k.metrics.focus_ring = Some(FocusRingMetrics::inset(1.));
+    k.metrics.checkbox = Some(rune_kit::CheckboxColors {
+        fill: green(),
+        border: green(),
+        mark: Color::WHITE,
+        unchecked_border: Some(Color::srgb(0x868686)),
+        border_width: 1.,
+        ..rune_kit::CheckboxColors::kit(&k)
+    });
+    k.metrics.dialog = Some(rune_kit::DialogMetrics {
+        radius: 14.,
+        padding: 16.,
+        title: Some(ui(14., 540.).lh(22.)),
+        fill: Some(Color::srgb(0x242424)),
+        ..rune_kit::DialogMetrics::kit(&k)
+    });
     k.metrics.field = Some(FieldMetrics {
         height: 28.,
         radius: 5.,

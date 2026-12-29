@@ -140,62 +140,97 @@ pub(super) struct Login {
     secret: TextEdit,
 }
 
-pub(super) fn login_view(prompt: &Login, kit: &Kit, layers: &mut Vec<El>) {
-    let enabled = !prompt.user.text.trim().is_empty()
-        && (!prompt.secret.text.is_empty() || !prompt.session.password.is_empty());
+impl Login {
+    fn ready(&self) -> bool {
+        !self.user.text.trim().is_empty()
+            && (!self.secret.text.is_empty() || !self.session.password.is_empty())
+    }
+}
+
+pub(super) fn login_view(prompt: &Login, kit: &Kit, (_, height): (f32, f32), layers: &mut Vec<El>) {
+    use super::prompts::view::{login_field, target};
     let user = TextInput::new(&prompt.user)
+        .plain()
+        .text_style(kit.ty.ui)
+        .height(32.)
+        .width(None)
         .label("登录用户")
         .placeholder("用户名或域名\\用户名")
-        .width(None)
         .on_edit_opt(|s: &mut State| Some(&mut s.desktop_login.as_mut()?.user))
-        .build(kit);
+        .on_key_preview(|_: &mut State, e, tx| {
+            if e.key != Key::Enter {
+                return false;
+            }
+            tx.focus_in("rdp-secret", "input", true);
+            true
+        })
+        .build(kit)
+        .key("rdp-user");
     let secret = TextInput::new(&prompt.secret)
+        .plain()
+        .text_style(kit.ty.ui)
+        .height(32.)
+        .width(None)
         .label("登录密码")
         .secure()
-        .placeholder("仅供本次连接使用")
-        .width(None)
+        .placeholder(if prompt.session.password.is_empty() {
+            "仅用于本次连接"
+        } else {
+            "留空使用已保存的密码"
+        })
         .on_edit_opt(|s: &mut State| Some(&mut s.desktop_login.as_mut()?.secret))
-        .build(kit);
+        .on_key_preview(|s: &mut State, e, _| {
+            if e.key != Key::Enter {
+                return false;
+            }
+            s.submit_login();
+            true
+        })
+        .build(kit)
+        .key("rdp-secret");
+    let cancel = |s: &mut State| s.desktop_login = None;
     let footer = row()
+        .key("prompt-actions")
         .w_full()
-        .gap(8.)
+        .gap(6.)
         .items_center()
         .child(el().grow(1.))
         .child(
             Button::new("取消")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut State| s.desktop_login = None)
-                .build(kit),
+                .variant(ButtonVariant::Outline)
+                .on_press(cancel)
+                .build(kit)
+                .size(60., 32.)
+                .key("prompt-dismiss"),
         )
         .child(
             action("连接")
-                .disabled(!enabled)
+                .disabled(!prompt.ready())
                 .on_press(State::submit_login)
-                .build(kit),
+                .build(kit)
+                .size(60., 32.)
+                .key("prompt-accept"),
         );
+    let endpoint = session_detail(&prompt.session);
     rune_kit::Dialog::new("rdp-login", "远程桌面登录")
-        .width(420.)
+        .content_key("rdp-login-overlay")
+        .width(456.)
         .fit()
         .open(true)
+        .layer_margin(if height < 520. { TITLEBAR } else { 16. })
         .body_padded(true)
         .body_scrollable(true)
+        .click_outside(false)
         .child(
             col()
                 .w_full()
-                .gap(10.)
-                .child(
-                    text(prompt.session.name.clone())
-                        .font(kit.ty.ui_medium)
-                        .color(ink())
-                        .truncate(),
-                )
-                .child(text("登录用户").font(kit.ty.ui).color(quiet()))
-                .child(user)
-                .child(text("登录密码").font(kit.ty.ui).color(quiet()))
-                .child(secret),
+                .gap(if height < 400. { 8. } else { 14. })
+                .child(target(&prompt.session.name, &endpoint, kit))
+                .child(login_field("登录用户", user, prompt.user.focused, kit))
+                .child(login_field("登录密码", secret, prompt.secret.focused, kit)),
         )
         .footer(footer)
-        .on_close(|s: &mut State| s.desktop_login = None)
+        .on_close(cancel)
         .build(kit, layers);
 }
 
@@ -216,6 +251,9 @@ impl State {
     }
 
     fn submit_login(&mut self) {
+        if !self.desktop_login.as_ref().is_some_and(Login::ready) {
+            return;
+        }
         if let Some(mut prompt) = self.desktop_login.take() {
             prompt.session.user = prompt.user.text.trim().to_owned();
             if !prompt.secret.text.is_empty() {

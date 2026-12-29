@@ -10,6 +10,7 @@ mod chrome;
 mod editor;
 mod files;
 mod monitor;
+mod prompts;
 mod workspace;
 mod icons;
 mod manager;
@@ -150,6 +151,7 @@ struct SftpTransferView {
 
 #[derive(Default)]
 struct SessionAuxState {
+    generation: uuid::Uuid,
     monitor: monitor::MonitorData,
     round_trip_ms: Option<u64>,
     tunnels: Vec<RuntimeTunnelInfo>,
@@ -200,13 +202,7 @@ struct State {
     update_offer: Option<Box<crate::updates::Update>>,
     update_progress: Option<f32>,
     restart_ready: bool,
-    pending_host_key: Option<(String, u16, String, bool, HostKeyResponder)>,
-    pending_credential: Option<(String, String, CredentialResponder)>,
-    credential_user: TextEdit,
-    credential_secret: TextEdit,
-    pending_mfa: Option<(String, String, bool, MfaResponder)>,
-    mfa_edit: TextEdit,
-    pending_paste: Option<String>,
+    prompts: std::collections::VecDeque<prompts::Prompt>,
     ime_preedit: String,
 
 }
@@ -265,13 +261,7 @@ impl State {
             update_offer: None,
             update_progress: None,
             restart_ready: false,
-            pending_host_key: None,
-            pending_credential: None,
-            credential_user: TextEdit::default(),
-            credential_secret: TextEdit::default(),
-            pending_mfa: None,
-            mfa_edit: TextEdit::default(),
-            pending_paste: None,
+            prompts: std::collections::VecDeque::new(),
             ime_preedit: String::new(),
 
         };
@@ -584,11 +574,10 @@ impl State {
             self.sftp_pending.insert(tab_id.clone(), sftp_session);
             self.sftp_views.insert(tab_id.clone(), SftpTabState::default());
         }
-        self.session_aux.insert(tab_id.clone(), SessionAuxState::default());
-        self.pending_host_key = None;
-        self.pending_credential = None;
-        self.pending_mfa = None;
-        self.status = "Connecting".to_string();
+        self.cancel_prompts_for(&tab_id);
+        let generation = uuid::Uuid::new_v4();
+        self.session_aux.insert(tab_id.clone(), SessionAuxState { generation, ..Default::default() });
+        self.status = "正在连接".into();
         self.workspace = Workspace::Terminal;
 
         let app = self.app_handle.clone();
@@ -597,7 +586,7 @@ impl State {
                 let Some(app) = app.clone() else { break };
                 let event_tab = tab_id.clone();
                 app.update(move |state, tx| {
-                    state.apply_session_event(&event_tab, event);
+                    state.apply_session_event(&event_tab, generation, event);
                     tx.instant();
                 });
             }
@@ -647,15 +636,22 @@ impl State {
         if (event.mods.ctrl || event.mods.cmd)
             && matches!(&event.key, Key::Text(value) if value.eq_ignore_ascii_case("v"))
         {
-            tx.read_clipboard(|state: &mut State, content, _| {
+            let Some(generation) = self.session_aux.get(&session_id).map(|s| s.generation) else { return true };
+            tx.read_clipboard(move |state: &mut State, content, _| {
+                if state.selected.as_deref() != Some(session_id.as_str())
+                    || !state.handles.contains_key(&session_id)
+                    || !state.session_aux.get(&session_id).is_some_and(|s| s.generation == generation)
+                {
+                    return;
+                }
                 let text = content.text().to_string();
                 if text.is_empty() {
                     state.status = "剪贴板没有可粘贴的文本".to_string();
                 } else if crate::terminal::paste_needs_review(&text, true) {
-                    state.pending_paste = Some(text);
+                    state.enqueue_paste(&session_id, text);
                     state.status = "多行或大段粘贴需要确认".to_string();
                 } else {
-                    state.send_paste_text(text);
+                    state.send_paste_text(&session_id, text);
                 }
             });
             return true;
@@ -696,29 +692,21 @@ impl State {
         true
     }
 
-    fn send_paste_text(&mut self, text: String) {
-        let Some(id) = self.selected.clone() else { return };
-        let Some(handle) = self.handles.get(&id) else {
+    fn send_paste_text(&mut self, id: &str, text: String) {
+        let Some(handle) = self.handles.get(id) else {
             self.status = "连接尚未就绪，无法粘贴".to_string();
             return;
         };
-        let bracketed = self.terminal_screens.get(&id).is_some_and(|screen| screen.bracketed_paste);
+        let bracketed = self.terminal_screens.get(id).is_some_and(|screen| screen.bracketed_paste);
         handle.send_raw(crate::terminal::encode_pasted_text(&text, bracketed));
         self.status = format!("已粘贴 {} 字符", text.chars().count());
     }
 
-    fn confirm_paste(&mut self, accept: bool) {
-        let Some(text) = self.pending_paste.take() else { return };
-        if accept {
-            self.send_paste_text(text);
-        } else {
-            self.status = "已取消粘贴".to_string();
-        }
-    }
-
     fn handle_ime(&mut self, event: &Ime) -> bool {
+        #[cfg(feature = "remote-desktop")]
+        if self.desktop_login.is_some() { return false; }
         if self.workspace!=Workspace::Terminal || !self.layout.terminal_focus || self.editor.open ||
-            self.pending_credential.is_some() || self.pending_mfa.is_some() || self.pending_host_key.is_some(){
+            !self.prompts.is_empty(){
             return false;
         }
         let Some(id) = self.selected.clone() else { return false };
@@ -834,7 +822,11 @@ impl State {
         });
     }
 
-    fn apply_session_event(&mut self, tab_id: &str, event: SessionEvent) {
+    fn apply_session_event(&mut self, tab_id: &str, generation: uuid::Uuid, event: SessionEvent) {
+        // A reconnect can reuse a tab id before the previous workers have drained.
+        if !self.session_aux.get(tab_id).is_some_and(|s| s.generation == generation) {
+            return;
+        }
         if matches!(&event,SessionEvent::ResourceStats{..}) {
             self.session_aux.entry(tab_id.to_string()).or_default().monitor.observe(&event);
         }
@@ -881,23 +873,19 @@ impl State {
             SessionEvent::Closed(reason) => {
                 self.handles.remove(tab_id);
                 self.layout.disconnected.insert(tab_id.to_string(),reason.clone());
-                self.status = format!("Closed: {reason}");
+                self.status = format!("连接已断开，{reason}");
+                self.cancel_prompts_for(tab_id);
+                self.sftp_pending.remove(tab_id);
+                if let Some(handle) = self.sftp_handles.remove(tab_id) { handle.close(); }
+                if let Some(aux) = self.session_aux.get_mut(tab_id) {
+                    aux.generation = uuid::Uuid::nil();
+                    aux.tunnels.clear();
+                    aux.tunnels_ready = false;
+                }
             }
-            SessionEvent::HostKeyPrompt { host, port, fingerprint, changed, responder, .. } => {
-                self.pending_host_key = Some((host.clone(), port, fingerprint, changed, responder));
-                self.status = format!("Host key confirmation required for {host}:{port}");
-            }
-            SessionEvent::CredentialPrompt { session_id, host, user, responder, .. } => {
-                self.credential_user.replace_text(user);
-                self.credential_secret.replace_text("");
-                self.pending_credential = Some((session_id, host.clone(), responder));
-                self.status = format!("Credentials required for {host}");
-            }
-            SessionEvent::MfaPrompt { session_id, host, prompt, echo, responder } => {
-                self.mfa_edit.replace_text("");
-                self.pending_mfa = Some((session_id, prompt.clone(), echo, responder));
-                self.status = format!("MFA required for {host}: {prompt}");
-            }
+            SessionEvent::HostKeyPrompt { .. }
+            | SessionEvent::CredentialPrompt { .. }
+            | SessionEvent::MfaPrompt { .. } => self.enqueue_login(tab_id, event),
             SessionEvent::SftpEntries { path, entries } => {
                 let view = self.sftp_views.entry(tab_id.to_string()).or_default();
                 view.prepare_listing(&path);
@@ -958,6 +946,7 @@ impl State {
     }
 
     fn start_sftp_if_ready(&mut self, tab_id: &str) {
+        let Some(generation) = self.session_aux.get(tab_id).map(|aux| aux.generation) else { return };
         let Some((session, jump)) = self.sftp_pending.remove(tab_id) else {
             return;
         };
@@ -970,52 +959,11 @@ impl State {
                 let Some(app) = app.clone() else { break };
                 let event_tab = tab_id.clone();
                 app.update(move |state, tx| {
-                    state.apply_session_event(&event_tab, event);
+                    state.apply_session_event(&event_tab, generation, event);
                     tx.instant();
                 });
             }
         });
-    }
-
-    fn answer_host_key(&mut self, accept: bool) {
-        let Some((host, port, _, _, responder)) = self.pending_host_key.take() else {
-            return;
-        };
-        responder.respond(accept);
-        self.status = if accept {
-            format!("Host key accepted for {host}:{port}")
-        } else {
-            format!("Host key rejected for {host}:{port}")
-        };
-    }
-
-    fn answer_credentials(&mut self, accept: bool) {
-        let Some((_, host, responder)) = self.pending_credential.take() else {
-            return;
-        };
-        if accept {
-            responder.respond(Some((
-                self.credential_user.text.clone(),
-                self.credential_secret.text.clone(),
-                false,
-            )));
-            self.status = format!("Credentials submitted for {host}");
-        } else {
-            responder.respond(None);
-            self.status = format!("Credentials rejected for {host}");
-        }
-    }
-
-    fn answer_mfa(&mut self, accept: bool) {
-        let Some((_, _, _, responder)) = self.pending_mfa.take() else {
-            return;
-        };
-        responder.respond(accept.then(|| self.mfa_edit.text.clone()));
-        self.status = if accept {
-            "MFA response submitted".to_string()
-        } else {
-            "MFA response rejected".to_string()
-        };
     }
 
     fn restart_after_update(&mut self) {
@@ -1041,6 +989,7 @@ impl State {
     }
 
     fn close_tab(&mut self, id: String) {
+        self.cancel_prompts_for(&id);
         if let Some(handle) = self.handles.remove(&id) {
             handle.close();
         }
@@ -1223,127 +1172,6 @@ fn tab_strip(state: &State, kit: &Kit, width:f32) -> El {
         .key("tab-strip").w(width).h(34.)
 }
 
-fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let Some((host, port, fingerprint, changed, _)) = &state.pending_host_key else {
-        return None;
-    };
-    let warning = if *changed {
-        "服务器 Host Key 已变化，请确认这不是中间人攻击"
-    } else {
-        "这是首次看到该服务器的 Host Key，请核对指纹"
-    };
-    Some(
-        el()
-            .key("host-key-overlay")
-            .absolute(330.0, 180.0)
-            .w(620.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.warning.border)
-            .padding(20.0)
-            .child(col().gap(12.0)
-                .child(text("Host Key 确认").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(text(format!("{host}:{port}")).font(kit.ty.mono).color(kit.c.text_muted))
-                .child(text(warning).font(kit.ty.body).color(kit.c.warning.fg))
-                .child(text(fingerprint.clone()).font(kit.ty.mono).color(kit.c.text_faint))
-                .child(row().gap(8.0).child(el().grow(1.0))
-                    .child(Button::new("拒绝").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_host_key(false)).build(kit))
-                    .child(Button::new("接受并记住").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_host_key(true)).build(kit))))
-    )
-}
-
-fn credential_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let Some((_, host, _)) = &state.pending_credential else {
-        return None;
-    };
-    let user = TextInput::new(&state.credential_user)
-        .label("用户名")
-        .placeholder("用户名")
-        .on_edit(|state: &mut State| &mut state.credential_user)
-        .build(kit)
-        .key("credential-user");
-    let secret = TextInput::new(&state.credential_secret)
-        .label("密码")
-        .placeholder("密码")
-        .secure()
-        .on_edit(|state: &mut State| &mut state.credential_secret)
-        .build(kit)
-        .key("credential-secret");
-    Some(
-        el()
-            .key("credential-overlay")
-            .absolute(330.0, 150.0)
-            .w(620.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.warning.border)
-            .padding(20.0)
-            .child(col().gap(12.0)
-                .child(text("SSH 凭据").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(text(format!("请输入 {host} 的登录凭据")).font(kit.ty.body).color(kit.c.text_muted))
-                .child(user)
-                .child(secret)
-                .child(row().gap(8.0).child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_credentials(false)).build(kit))
-                    .child(Button::new("继续连接").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_credentials(true)).build(kit))))
-    )
-}
-
-fn mfa_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let Some((_, prompt, echo, _)) = &state.pending_mfa else {
-        return None;
-    };
-    let mut input = TextInput::new(&state.mfa_edit)
-        .label("验证码")
-        .placeholder("输入验证码")
-        .on_edit(|state: &mut State| &mut state.mfa_edit);
-    if !*echo {
-        input = input.secure();
-    }
-    let input = input.build(kit).key("mfa-input");
-    Some(
-        el()
-            .key("mfa-overlay")
-            .absolute(330.0, 180.0)
-            .w(620.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.warning.border)
-            .padding(20.0)
-            .child(col().gap(12.0)
-                .child(text("MFA 验证").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(text(prompt.clone()).font(kit.ty.body).color(kit.c.text_muted))
-                .child(input)
-                .child(row().gap(8.0).child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_mfa(false)).build(kit))
-                    .child(Button::new("提交").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_mfa(true)).build(kit))))
-    )
-}
-
-fn paste_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let paste_text = state.pending_paste.as_ref()?;
-    let preview: String = paste_text.chars().take(4000).collect();
-    Some(
-        el()
-            .key("paste-overlay")
-            .absolute(280.0, 130.0)
-            .w(700.0)
-            .h(520.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.warning.border)
-            .padding(20.0)
-            .child(col().w_full().h_full().gap(12.0)
-                .child(text("确认粘贴").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(text(format!("这段内容包含多行或较大文本，共 {} 字符。发送后可能立即执行命令。", paste_text.chars().count())).font(kit.ty.text_small).color(kit.c.warning.fg))
-                .child(col().key("paste-preview").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(preview).font(kit.ty.mono).color(kit.c.text_muted)))
-                .child(row().w_full().gap(8.0)
-                    .child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_paste(false)).build(kit))
-                    .child(Button::new("粘贴").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_paste(true)).build(kit))))
-    )
-}
-
 fn session_detail(session: &Session) -> String {
     match session.kind {
         SessionKind::Ssh => format!("{}@{}:{}", session.user, session.host, session.port),
@@ -1515,17 +1343,16 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Workspace::Manager => manager::workspace(state, &kit, cx.window_width()),
         Workspace::Terminal => workspace::view(state, &kit, cx.window_size(),cx.env().scale,cx.is_full_screen()),
     };
-    let overlay = host_key_overlay(state, &kit)
-        .or_else(|| credential_overlay(state, &kit))
-        .or_else(|| mfa_overlay(state, &kit))
-        .or_else(|| paste_overlay(state, &kit));
     let mut layers = vec![];
-    #[cfg(feature="remote-desktop")]
-    if let Some(prompt)=&state.desktop_login{viewer::login_view(prompt,&kit,&mut layers);}
-    if let Some(dialog) = overlay {
-        layers.push(dialog);
-    } else if !layers.is_empty() {
-        // The foreground desktop credential form owns this layer.
+    prompts::overlay(state, &kit, cx.window_size(), &mut layers);
+    #[cfg(feature = "remote-desktop")]
+    if layers.is_empty() {
+        if let Some(prompt) = &state.desktop_login {
+            viewer::login_view(prompt, &kit, cx.window_size(), &mut layers);
+        }
+    }
+    if !layers.is_empty() {
+        // Only the current blocking question may own focus and input.
     } else if state.editor.open {
         editor::overlay(state,&kit, cx.window_size(), &mut layers);
     } else {

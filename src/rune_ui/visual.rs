@@ -161,6 +161,7 @@ fn demo_terminal(state: &mut State) {
     for i in 0..30 {
         state.apply_session_event(
             &id,
+            state.session_aux[&id].generation,
             SessionEvent::ResourceStats {
                 cpu_sampled: true,
                 cpu_percent: (((i * 17 + 3) % 34) as f32 + 2.) / 100.,
@@ -228,6 +229,162 @@ fn check_rect(rt: &Runtime<State>, key: &str, expected: [f32; 4]) {
             (a - b).abs() <= 1.01,
             "{key} at 125%: {actual:?} vs {expected:?}"
         );
+    }
+}
+
+fn demo_prompt(s: &mut State, page: &str) {
+    use tokio::sync::oneshot;
+    let host = String::from("gateway.example.org");
+    match page {
+        "ask-key" | "ask-changed" => s.enqueue_login(
+            "demo-0",
+            SessionEvent::HostKeyPrompt {
+                host,
+                port: 22,
+                key_type: "ssh-ed25519".into(),
+                fingerprint: "SHA256:DemoFixtureOnlyDemoFixtureOnlyDemoFixtureOnly".into(),
+                changed: page == "ask-changed",
+                responder: HostKeyResponder::new(oneshot::channel().0),
+            },
+        ),
+        "ask-code" => s.enqueue_login(
+            "demo-0",
+            SessionEvent::MfaPrompt {
+                host,
+                session_id: "demo-0".into(),
+                prompt: "请输入身份验证器显示的 6 位数字。".into(),
+                echo: false,
+                responder: MfaResponder::new(oneshot::channel().0),
+            },
+        ),
+        "ask-login" => s.enqueue_login(
+            "demo-0",
+            SessionEvent::CredentialPrompt {
+                host,
+                session_id: "demo-0".into(),
+                user: String::new(),
+                need_user: true,
+                need_password: true,
+                responder: CredentialResponder::new(oneshot::channel().0),
+            },
+        ),
+        "ask-paste" | "ask-paste-short" => {
+            s.enqueue_paste(
+                "demo-0",
+                "pwd\nls -la\nprintf 'ready\\n'\n".repeat(if page == "ask-paste" {
+                    1
+                } else {
+                    150
+                }),
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn connection_prompts_share_a_fixed_footer_and_keep_long_text_inside() {
+    for size in [(1280., 740.), (640., 480.), (466., 354.), (360., 320.)] {
+        for (page, key) in [
+            ("ask-key", "host-key-overlay"),
+            ("ask-changed", "host-key-overlay"),
+            ("ask-code", "mfa-overlay"),
+            ("ask-login", "credential-overlay"),
+            ("ask-paste-short", "paste-overlay"),
+        ] {
+            let mut state = fixture();
+            demo_prompt(&mut state, page);
+            let rt = layout(state, size, 1.25);
+            let [x, y, w, h] = bounds(&rt, key);
+            let [fx, fy, fw, fh] = bounds(&rt, "prompt-actions");
+            let [dx, dy, dw, dh] = bounds(&rt, "prompt-dismiss");
+            let [ax, ay, aw, ah] = bounds(&rt, "prompt-accept");
+            assert!(
+                x >= 0. && y >= 43. && x + w <= size.0 + 0.1 && y + h <= size.1 + 0.1,
+                "{page} in {size:?} is {:?}",
+                [x, y, w, h]
+            );
+            assert!((x * 2. + w - size.0).abs() < 0.1);
+            assert!((fh - 32.).abs() < 0.1 && dh == ah && ah == 32.);
+            assert!(fx >= x && fy + fh <= y + h && fx + fw <= x + w + 0.1);
+            assert!(
+                dx >= fx && dy == ay && dx + dw < ax && ax + aw <= fx + fw + 0.1,
+                "{page} at {size:?} footer {fx}..{} vs {dx}..{}",
+                fx + fw,
+                ax + aw
+            );
+            if page == "ask-changed" || page == "ask-key" {
+                let [px, _, pw, _] = bounds(&rt, "host-fingerprint");
+                assert!(px >= x && px + pw <= x + w);
+                assert_eq!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.key.as_deref() == Some("trust-once")),
+                    page == "ask-key"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn queued_prompts_only_render_for_their_original_tab_and_connection() {
+    let mut state = fixture();
+    let old = state.session_aux["demo-0"].generation;
+    demo_prompt(&mut state, "ask-key");
+    state.enqueue_paste("demo-2", "pwd\n".into());
+    assert_eq!(state.prompts.len(), 2);
+    state.close_tab("demo-0".into());
+    state.session_aux.insert(
+        "demo-0".into(),
+        SessionAuxState {
+            generation: uuid::Uuid::new_v4(),
+            ..Default::default()
+        },
+    );
+    state.apply_session_event(
+        "demo-0",
+        old,
+        SessionEvent::HostKeyPrompt {
+            host: "stale.example.org".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            changed: false,
+            fingerprint: "retired".into(),
+            responder: HostKeyResponder::new(tokio::sync::oneshot::channel().0),
+        },
+    );
+    assert_eq!(state.prompts.len(), 1);
+    assert!(state.prompts.front().unwrap().belongs_to("demo-2"));
+    let rt = layout(state, (640., 480.), 1.25);
+    assert!(bounds(&rt, "paste-overlay")[2] > 0.);
+    assert!(!rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("host-key-overlay")));
+}
+
+#[cfg(feature = "remote-desktop")]
+#[test]
+fn rdp_and_ssh_login_use_the_same_field_and_button_metrics() {
+    for size in [(1100., 720.), (480., 420.), (364., 324.)] {
+        let mut ssh = fixture();
+        demo_prompt(&mut ssh, "ask-login");
+        let mut rdp = fixture();
+        viewer::preview_rdp(&mut rdp, true);
+        let ssh = layout(ssh, size, 1.25);
+        let rdp = layout(rdp, size, 1.25);
+        for (a, b) in [
+            ("credential-user", "rdp-user"),
+            ("credential-secret", "rdp-secret"),
+            ("prompt-accept", "prompt-accept"),
+            ("prompt-dismiss", "prompt-dismiss"),
+        ] {
+            let left = bounds(&ssh, a);
+            let right = bounds(&rdp, b);
+            assert_eq!(&left[2..], &right[2..], "{a} vs {b} at {size:?}");
+            assert_eq!(left[3], 32.);
+        }
     }
 }
 
@@ -524,6 +681,12 @@ fn render_connection_center() {
         (674, 612, 1.25, "tunnel-narrow"),
         (1650, 970, 1.25, "tunnels"),
         (1440, 900, 1.25, "subgroups"),
+        (1400, 850, 1.25, "ask-key"),
+        (690, 570, 1.25, "ask-changed"),
+        (1280, 810, 1.25, "ask-login"),
+        (810, 650, 1.25, "ask-code"),
+        (1300, 820, 1.25, "ask-paste"),
+        (580, 440, 1.25, "ask-paste-short"),
         (1500, 950, 1.25, "vnc-options"),
         (1500, 950, 1.25, "rdp-options"),
         #[cfg(feature = "remote-desktop")]
@@ -543,6 +706,10 @@ fn render_connection_center() {
     ] {
         let mut state = fixture();
         match name {
+            page if page.starts_with("ask-") => {
+                demo_terminal(&mut state);
+                demo_prompt(&mut state, page);
+            }
             "empty" => {
                 state.protocol_page = ProtocolPage::Vnc;
                 state.browse_scope = BrowseScope::All;
