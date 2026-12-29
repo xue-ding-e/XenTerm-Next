@@ -142,6 +142,7 @@ impl RenderTicket {
 /// something any frontend can draw rather than a type owned by one of them.
 pub(crate) struct BuiltScreen {
     pub(crate) spans: Vec<TermSpan>,
+    pub(crate) selection: Vec<TermMatch>,
     pub(crate) cursor_row: i32,
     pub(crate) cursor_col: i32,
     pub(crate) rows_used: i32,

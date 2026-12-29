@@ -10,7 +10,7 @@
 
 远端是 `origin/rune-rewrite`。
 
-当前远端提交是通过 Git 回读确认的最新 SHA。提交历史保持单父提交，主功能提交包括连接中心交互、远程桌面配置模型、VNC worker 和 loopback 验收。
+当前远端提交是通过 Git 回读确认的最新 SHA。提交历史保持单父提交，主功能提交包括连接中心交互、远程桌面配置模型、VNC worker、SFTP 浏览器状态和 loopback 验收。
 
 ## 本地启动
 
@@ -81,11 +81,11 @@ VNC 表单已经有基础、显示和高级入口。画质、压缩、缩放、�
 
 ### 终端工作区
 
-当前终端输入已经复用共享 PTY encoder，支持普通字符、Ctrl/Alt、Shift+Tab、方向键、Home/End、PageUp/PageDown、Insert/Delete 和 F1-F12。真实终端 viewport 的选择、查找、粘贴确认、鼠标报告、IME 和 resize 还要继续接入 Rune 视口状态。
+当前终端输入已经复用共享 PTY encoder，支持普通字符、Ctrl/Alt、Shift+Tab、方向键、Home/End、PageUp/PageDown、Insert/Delete 和 F1-F12。Rune 视口已经接入按标签页的 resize、滚轮 scrollback、输出查找、拖拽文本选择和系统剪贴板复制，终端光标和选择区域也有独立绘制层。鼠标报告、IME 合成、完整 bracketed paste 确认和 alternate screen 的高级交互仍需继续补齐。
 
 ### SFTP 和资源面板
 
-当前已有 SFTP、隧道和资源面板可以从 terminal workspace 打开。它们仍需要完全拆成每个 session tab 的独立状态，并按 Xterminal 工作区布局进行左右 dock 化。
+当前已有 SFTP、隧道和资源面板可以从 terminal workspace 打开。SFTP 目录、路径、状态、文件预览、worker 和连接准备状态已经按 session tab 隔离，纯逻辑浏览器状态还覆盖路径前进后退、搜索、选择、上传下载队列和失败重试。完整 Xterminal 左侧 dock、拖拽上传下载、文件右键操作、在线编辑和传输进度仍需接入 Rune 视图。
 
 ## 验证命令
 
@@ -106,6 +106,14 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked `
   remote_desktop -- --test-threads=1
 ```
 
+SFTP 浏览器状态和传输队列测试。
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked `
+  --features rune-ui,remote-mcp,remote-desktop `
+  --test sftp_browser_state -- --test-threads=1
+```
+
 编译检查。
 
 ```powershell
@@ -124,9 +132,9 @@ Windows 版本脚本依赖 WSL 时，必须显式设置 `XT_BASH`。本机 WSL �
 ## 下一阶段顺序
 
 1. 接入完整连接编辑器状态和 VNC 显示参数
-2. 将每个 session tab 拆成独立的 terminal、SFTP、资源、隧道和远程桌面状态
-3. 接入真正的 Rune terminal viewport
-4. 完成 SFTP 左侧 dock、传输队列和文件操作
+2. 完成 Rune terminal viewport 的鼠标报告、IME、粘贴确认和 alternate screen 高级交互
+3. 完成 SFTP 左侧 dock、传输进度、拖拽上传下载和文件操作
+4. 将资源和隧道面板继续拆成每个 session tab 的独立状态
 5. 单独解决 IronRDP 与 SSH key parser 的依赖边界，再接入 RDP worker
 6. 使用本地 loopback fixture 扩展 VNC/RDP 事件和输入测试
 7. 再进行真实服务器和跳板链的授权 E2E 测试

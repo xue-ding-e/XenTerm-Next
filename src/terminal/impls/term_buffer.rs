@@ -978,6 +978,7 @@ impl TermBuffer {
             };
             return BuiltScreen {
                 spans,
+                selection: self.selection_rects_visible(cols),
                 cursor_row: cur_row as i32,
                 cursor_col: cur_col as i32,
                 rows_used,
@@ -1026,6 +1027,7 @@ impl TermBuffer {
         self.displayed_text = displayed;
         BuiltScreen {
             spans,
+            selection: self.selection_rects_visible(cols),
             cursor_row: -1, // hide the live cursor while viewing history
             cursor_col: 0,
             rows_used: win as i32,

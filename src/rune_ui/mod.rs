@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, TextEdit, Tx, col, el, row, text};
+use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextInput};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
@@ -31,6 +31,9 @@ use crate::remote_desktop::{DesktopFrame, KeyEvent as DesktopKeyEvent, RemoteDes
 use crate::remote_desktop::vnc::{spawn_vnc, VncSession};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
+const TERMINAL_CELL_WIDTH: f32 = 8.0;
+const TERMINAL_CELL_HEIGHT: f32 = 18.0;
+const TERMINAL_SURFACE_PADDING: f32 = 28.0;
 
 /// The protocol workbench shown by Xterminal. The manager changes protocol
 /// context before it changes the connection list, so each page keeps its own
@@ -121,6 +124,14 @@ struct GroupItem {
     sessions: Vec<SessionItem>,
 }
 
+#[derive(Default)]
+struct SftpTabState {
+    entries: Vec<RemoteEntry>,
+    path: String,
+    status: String,
+    file_view: Option<(String, String)>,
+}
+
 struct State {
     store: Rc<RefCell<ConfigStore>>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -142,6 +153,7 @@ struct State {
     drag_over_group: Option<String>,
     status: String,
     terminal_outputs: HashMap<String, String>,
+    terminal_sizes: HashMap<String, (u16, u16)>,
     command_edit: TextEdit,
     terminal_find_edit: TextEdit,
     session_search: TextEdit,
@@ -158,12 +170,9 @@ struct State {
     connection_password_edit: TextEdit,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
     terminal_screens: HashMap<String, BuiltScreen>,
-    sftp_pending: Option<(Session, Vec<Session>)>,
-    sftp_handle: Option<SftpHandle>,
-    sftp_entries: Vec<RemoteEntry>,
-    sftp_path: String,
-    sftp_status: String,
-    file_view: Option<(String, String)>,
+    sftp_pending: HashMap<String, (Session, Vec<Session>)>,
+    sftp_handles: HashMap<String, SftpHandle>,
+    sftp_views: HashMap<String, SftpTabState>,
     tunnels: Vec<RuntimeTunnelInfo>,
     resource_cpu: Option<f32>,
     resource_memory: Option<(u64, u64)>,
@@ -217,6 +226,7 @@ impl State {
             drag_over_group: None,
             status: "Rune shell ready".to_string(),
             terminal_outputs: HashMap::new(),
+            terminal_sizes: HashMap::new(),
             command_edit: TextEdit::default(),
             terminal_find_edit: TextEdit::default(),
             session_search: TextEdit::default(),
@@ -233,12 +243,9 @@ impl State {
             connection_password_edit: TextEdit::default(),
             term_buffers: HashMap::new(),
             terminal_screens: HashMap::new(),
-            sftp_pending: None,
-            sftp_handle: None,
-            sftp_entries: Vec::new(),
-            sftp_path: String::new(),
-            sftp_status: String::new(),
-            file_view: None,
+            sftp_pending: HashMap::new(),
+            sftp_handles: HashMap::new(),
+            sftp_views: HashMap::new(),
             tunnels: Vec::new(),
             resource_cpu: None,
             resource_memory: None,
@@ -319,6 +326,48 @@ impl State {
             .iter()
             .flat_map(|group| group.sessions.iter())
             .find(|session| session.id == id)
+    }
+
+    fn active_sftp_view(&self) -> Option<&SftpTabState> {
+        self.selected.as_deref().and_then(|id| self.sftp_views.get(id))
+    }
+
+    fn active_sftp_view_mut(&mut self) -> Option<&mut SftpTabState> {
+        let id = self.selected.clone()?;
+        self.sftp_views.get_mut(&id)
+    }
+
+    fn active_sftp_handle(&self) -> Option<&SftpHandle> {
+        self.selected.as_deref().and_then(|id| self.sftp_handles.get(id))
+    }
+
+    fn resize_terminal_tab(&mut self, id: &str, width: f32, height: f32) {
+        if !self.handles.contains_key(id) {
+            return;
+        }
+        let cols = ((width - TERMINAL_SURFACE_PADDING).max(TERMINAL_CELL_WIDTH)
+            / TERMINAL_CELL_WIDTH)
+            .floor()
+            .clamp(20.0, 300.0) as u16;
+        let rows = ((height - TERMINAL_SURFACE_PADDING).max(TERMINAL_CELL_HEIGHT)
+            / TERMINAL_CELL_HEIGHT)
+            .floor()
+            .clamp(4.0, 160.0) as u16;
+        if self.terminal_sizes.get(id).copied() == Some((cols, rows)) {
+            return;
+        }
+        let rendered = self.term_buffers.get(id).and_then(|buffer| {
+            let mut buffer = buffer.lock().ok()?;
+            buffer.reflow(rows, cols);
+            Some(buffer.render())
+        });
+        if let Some(rendered) = rendered {
+            self.terminal_screens.insert(id.to_string(), rendered);
+        }
+        if let Some(handle) = self.handles.get(id) {
+            handle.resize(u32::from(cols), u32::from(rows));
+        }
+        self.terminal_sizes.insert(id.to_string(), (cols, rows));
     }
 
     fn connect_selected(&mut self) {
@@ -416,13 +465,13 @@ impl State {
             self.open_tabs.push(tab_id.clone());
         }
         self.terminal_outputs.insert(tab_id.clone(), String::new());
+        self.terminal_sizes.insert(tab_id.clone(), (120, 40));
         self.term_buffers.insert(tab_id.clone(), Arc::new(Mutex::new(TermBuffer::new(40, 120))));
         self.terminal_screens.remove(&tab_id);
-        self.sftp_pending = (session_kind == SessionKind::Ssh).then_some(sftp_session);
-        self.sftp_entries.clear();
-        self.sftp_path.clear();
-        self.sftp_status.clear();
-        self.file_view = None;
+        if session_kind == SessionKind::Ssh {
+            self.sftp_pending.insert(tab_id.clone(), sftp_session);
+            self.sftp_views.insert(tab_id.clone(), SftpTabState::default());
+        }
         self.tunnels.clear();
         self.resource_cpu = None;
         self.resource_memory = None;
@@ -696,7 +745,7 @@ impl State {
             SessionEvent::Status(status) => self.status = status,
             SessionEvent::Connected => {
                 self.status = "Connected".to_string();
-                self.start_sftp_if_ready();
+                self.start_sftp_if_ready(tab_id);
             }
             SessionEvent::Output(chunk) => {
                 let reply = self
@@ -747,15 +796,21 @@ impl State {
                 self.status = format!("MFA required for {host}: {prompt}");
             }
             SessionEvent::SftpEntries { path, entries } => {
-                self.sftp_path = path;
-                self.sftp_entries = entries;
-                self.sftp_status = format!("{} entries", self.sftp_entries.len());
+                let view = self.sftp_views.entry(tab_id.to_string()).or_default();
+                view.path = path;
+                view.entries = entries;
+                view.status = format!("{} entries", view.entries.len());
             }
-            SessionEvent::SftpStatus(status) => self.sftp_status = status,
-            SessionEvent::SftpError(error) => self.sftp_status = error,
+            SessionEvent::SftpStatus(status) => {
+                self.sftp_views.entry(tab_id.to_string()).or_default().status = status;
+            }
+            SessionEvent::SftpError(error) => {
+                self.sftp_views.entry(tab_id.to_string()).or_default().status = error;
+            }
             SessionEvent::SftpFileText { path, name, content, error, .. } => {
-                self.file_view = Some((name, if error.is_empty() { content } else { error }));
-                self.sftp_status = format!("已读取 {path}");
+                let view = self.sftp_views.entry(tab_id.to_string()).or_default();
+                view.file_view = Some((name, if error.is_empty() { content } else { error }));
+                view.status = format!("已读取 {path}");
             }
             SessionEvent::TunnelUpdate(tunnels) => self.tunnels = tunnels,
             SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, .. } => {
@@ -769,14 +824,14 @@ impl State {
         }
     }
 
-    fn start_sftp_if_ready(&mut self) {
-        let Some((session, jump)) = self.sftp_pending.take() else {
+    fn start_sftp_if_ready(&mut self, tab_id: &str) {
+        let Some((session, jump)) = self.sftp_pending.remove(tab_id) else {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
-        self.sftp_handle = Some(spawn_sftp(self.runtime.handle(), session, jump, tx));
+        self.sftp_handles.insert(tab_id.to_string(), spawn_sftp(self.runtime.handle(), session, jump, tx));
         let app = self.app_handle.clone();
-        let tab_id = self.selected.clone().unwrap_or_default();
+        let tab_id = tab_id.to_string();
         self.runtime.spawn(async move {
             while let Some(event) = rx.recv().await {
                 let Some(app) = app.clone() else { break };
@@ -954,9 +1009,10 @@ impl State {
         for handle in self.handles.values() {
             handle.close();
         }
-        if let Some(handle) = self.sftp_handle.take() {
+        for handle in self.sftp_handles.values() {
             let _ = handle.commands.send(SftpCommand::Close);
         }
+        self.sftp_handles.clear();
         #[cfg(windows)]
         match crate::updates::restart_managed_runtime() {
             Ok(()) => std::process::exit(0),
@@ -972,6 +1028,11 @@ impl State {
         if let Some(handle) = self.handles.remove(&id) {
             handle.close();
         }
+        if let Some(handle) = self.sftp_handles.remove(&id) {
+            handle.close();
+        }
+        self.sftp_pending.remove(&id);
+        self.sftp_views.remove(&id);
         #[cfg(feature = "remote-desktop")]
         if let Some(handle) = self.vnc_handles.remove(&id) {
             let _ = handle.close();
@@ -980,6 +1041,7 @@ impl State {
         self.term_buffers.remove(&id);
         self.terminal_screens.remove(&id);
         self.terminal_outputs.remove(&id);
+        self.terminal_sizes.remove(&id);
         #[cfg(feature = "remote-desktop")]
         self.desktop_pixels.remove(&id);
         if self.selected.as_deref() == Some(id.as_str()) {
@@ -1117,12 +1179,27 @@ fn terminal_grid(screen: &BuiltScreen, kit: &Kit) -> El {
     if lines.is_empty() {
         lines.push(text(" ").font(kit.ty.mono));
     }
-    col()
+    let selection = screen.selection.iter().map(|selection| {
+        el()
+            .absolute(selection.col as f32 * TERMINAL_CELL_WIDTH, selection.row as f32 * TERMINAL_CELL_HEIGHT)
+            .w(selection.len as f32 * TERMINAL_CELL_WIDTH)
+            .h(TERMINAL_CELL_HEIGHT)
+            .fill(Color { r: 0.18, g: 0.36, b: 0.62, a: 0.65 })
+    });
+    let cursor = (screen.cursor_row >= 0).then(|| {
+        el()
+            .absolute(screen.cursor_col as f32 * TERMINAL_CELL_WIDTH, screen.cursor_row as f32 * TERMINAL_CELL_HEIGHT)
+            .w(TERMINAL_CELL_WIDTH)
+            .h(TERMINAL_CELL_HEIGHT)
+            .border(1.0, Color { r: 0.76, g: 0.86, b: 1.0, a: 0.9 })
+    });
+    el()
         .key("terminal-grid")
         .w_full()
         .h_full()
-        .gap(0.0)
-        .children(lines)
+        .children(selection)
+        .child(col().key("terminal-grid-lines").w_full().h_full().gap(0.0).children(lines))
+        .children(cursor)
 }
 
 #[cfg(feature = "remote-desktop")]
@@ -1137,7 +1214,11 @@ fn pixels_from_frame(frame: &DesktopFrame) -> rune::Pixels {
 }
 
 fn sftp_panel(state: &State, kit: &Kit) -> El {
-    let title = if state.sftp_entries.is_empty() {
+    let view = state.active_sftp_view();
+    let entries = view.map(|view| view.entries.as_slice()).unwrap_or(&[]);
+    let path = view.map(|view| view.path.as_str()).unwrap_or("");
+    let status = view.map(|view| view.status.as_str()).unwrap_or("");
+    let title = if entries.is_empty() {
         "SFTP"
     } else {
         "SFTP 目录"
@@ -1145,22 +1226,22 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
     let up = Button::new("上级")
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| {
-            let path = parent_remote_path(&state.sftp_path);
-            if let Some(handle) = &state.sftp_handle {
+            let path = parent_remote_path(state.active_sftp_view().map(|view| view.path.as_str()).unwrap_or(""));
+            if let Some(handle) = state.active_sftp_handle() {
                 handle.list_dir(path);
             }
         })
         .build(kit)
         .key("sftp-up");
     let mut body = col().key("sftp-list").w_full().gap(2.0);
-    if state.sftp_entries.is_empty() {
-        body = body.child(text(if state.sftp_status.is_empty() {
+    if entries.is_empty() {
+        body = body.child(text(if status.is_empty() {
             "连接 SSH 后将显示远程目录"
         } else {
-            state.sftp_status.as_str()
+            status
         }).font(kit.ty.text_xsmall).color(kit.c.text_faint));
     } else {
-        for entry in state.sftp_entries.iter().take(24) {
+        for entry in entries.iter().take(24) {
             let marker = if entry.is_dir { "▸" } else { " " };
             let mut item = row()
                     .key(format!("sftp-entry-{}", entry.full_path))
@@ -1173,7 +1254,7 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
             if entry.is_dir {
                 let path = entry.full_path.clone();
                 item = item.on_press(move |state: &mut State| {
-                    if let Some(handle) = &state.sftp_handle {
+                    if let Some(handle) = state.active_sftp_handle() {
                         handle.list_dir(path.clone());
                     }
                 });
@@ -1181,14 +1262,14 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                 let path = entry.full_path.clone();
                 let download_path = entry.full_path.clone();
                 item = item.on_press(move |state: &mut State| {
-                    if let Some(handle) = &state.sftp_handle {
+                    if let Some(handle) = state.active_sftp_handle() {
                         handle.read_text(path.clone(), false);
                     }
                 });
                 let download_button = Button::new("下载")
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |state: &mut State| {
-                        if let Some(handle) = &state.sftp_handle {
+                        if let Some(handle) = state.active_sftp_handle() {
                             let local_dir = local_download_dir(&state.store.borrow());
                             handle.download(download_path.clone(), local_dir, DownloadConflict::KeepBoth);
                         }
@@ -1207,12 +1288,12 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
         .radius(kit.radius.md)
         .fill(kit.c.layer_01)
         .padding(12.0)
-        .child(row().w_full().center_y().child(text(format!("{title} {}", state.sftp_path)).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(up))
+        .child(row().w_full().center_y().child(text(format!("{title} {path}")).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(up))
         .child(body)
 }
 
 fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let Some((name, content)) = &state.file_view else { return None };
+    let Some((name, content)) = state.active_sftp_view().and_then(|view| view.file_view.as_ref()) else { return None };
     Some(
         el()
             .key("file-view-overlay")
@@ -1224,7 +1305,7 @@ fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
             .border(1.0, kit.c.border_base)
             .padding(20.0)
             .child(col().w_full().h_full().gap(12.0)
-                .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.file_view = None).build(kit)))
+                .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(view) = state.active_sftp_view_mut() { view.file_view = None; } }).build(kit)))
                 .child(col().key("file-view-content").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(content.clone()).font(kit.ty.mono).color(kit.c.text_muted))))
     )
 }
@@ -1960,6 +2041,8 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         Some(screen) => terminal_grid(screen, kit),
         None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
     };
+    let terminal_layout_id = state.selected.clone();
+    let terminal_drag_id = state.selected.clone();
     let command_input = TextInput::new(&state.command_edit)
         .label("Command")
         .placeholder("输入命令，按 Enter 发送")
@@ -2001,11 +2084,38 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
                 let Some(id) = state.selected.clone() else { return false };
                 let Some(buffer) = state.term_buffers.get(&id) else { return false };
                 let Ok(mut buffer) = buffer.lock() else { return false };
-                let moved = buffer.scroll_by_lines((-event.dy / 18.0).clamp(-24.0, 24.0));
+                let moved = buffer.scroll_by_lines((-event.dy / TERMINAL_CELL_HEIGHT).clamp(-24.0, 24.0));
                 if moved {
                     state.terminal_screens.insert(id, buffer.render());
                 }
                 moved
+            })
+            .on_layout(move |state: &mut State, rect| {
+                if let Some(id) = terminal_layout_id.as_deref() {
+                    state.resize_terminal_tab(id, rect[2], rect[3]);
+                }
+            })
+            .on_drag(move |state: &mut State, drag, tx| {
+                let Some(id) = terminal_drag_id.as_deref() else { return };
+                let Some(buffer) = state.term_buffers.get(id) else { return };
+                let Ok(mut buffer) = buffer.lock() else { return };
+                let (cols, rows) = state.terminal_sizes.get(id).copied().unwrap_or((120, 40));
+                let col = ((drag.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16).min(cols.saturating_sub(1));
+                let row = ((drag.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as u16).min(rows.saturating_sub(1));
+                match drag.phase {
+                    Phase::Down => buffer.begin_selection(row, col, false, false),
+                    Phase::Move => buffer.extend_selection(row, col),
+                    Phase::Up if !drag.cancelled() => {
+                        if let Some(selected) = buffer.finish_selection() {
+                            tx.copy(selected.clone());
+                            state.status = format!("已复制终端文本（{} 字符）", selected.chars().count());
+                        }
+                    }
+                    Phase::Up => buffer.clear_selection(),
+                }
+                let rendered = buffer.render();
+                drop(buffer);
+                state.terminal_screens.insert(id.to_string(), rendered);
             })
             .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
             .child(terminal_content))
