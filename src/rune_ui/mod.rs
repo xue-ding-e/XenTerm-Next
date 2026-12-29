@@ -24,6 +24,7 @@ use crate::session::protocol::{
     SessionEvent, SessionHandle,
 };
 use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
+use crate::sftp::browser_state::SftpBrowserState;
 use crate::terminal::{BuiltScreen, TermBuffer};
 #[cfg(feature = "remote-desktop")]
 use crate::remote_desktop::{DesktopFrame, KeyEvent as DesktopKeyEvent, RemoteDesktopInput, RemoteDesktopOutput, RemoteDesktopSession};
@@ -126,6 +127,7 @@ struct GroupItem {
 
 #[derive(Default)]
 struct SftpTabState {
+    browser: SftpBrowserState,
     entries: Vec<RemoteEntry>,
     path: String,
     status: String,
@@ -173,6 +175,7 @@ struct State {
     sftp_pending: HashMap<String, (Session, Vec<Session>)>,
     sftp_handles: HashMap<String, SftpHandle>,
     sftp_views: HashMap<String, SftpTabState>,
+    sftp_search_edit: TextEdit,
     tunnels: Vec<RuntimeTunnelInfo>,
     resource_cpu: Option<f32>,
     resource_memory: Option<(u64, u64)>,
@@ -246,6 +249,7 @@ impl State {
             sftp_pending: HashMap::new(),
             sftp_handles: HashMap::new(),
             sftp_views: HashMap::new(),
+            sftp_search_edit: TextEdit::default(),
             tunnels: Vec::new(),
             resource_cpu: None,
             resource_memory: None,
@@ -339,6 +343,64 @@ impl State {
 
     fn active_sftp_handle(&self) -> Option<&SftpHandle> {
         self.selected.as_deref().and_then(|id| self.sftp_handles.get(id))
+    }
+
+    fn apply_sftp_search(&mut self) {
+        let query = self.sftp_search_edit.text.clone();
+        if let Some(view) = self.active_sftp_view_mut() {
+            view.browser.set_search_query(query);
+        }
+    }
+
+    fn navigate_sftp(&mut self, path: String) {
+        let Some(id) = self.selected.clone() else { return };
+        let changed = self
+            .sftp_views
+            .get_mut(&id)
+            .is_some_and(|view| {
+                let changed = view.browser.navigate_to(&path);
+                if changed {
+                    view.path = view.browser.current_path().to_string();
+                    view.entries.clear();
+                    view.status = format!("正在读取 {}", view.path);
+                }
+                changed
+            });
+        if changed {
+            if let Some(handle) = self.sftp_handles.get(&id) {
+                handle.list_dir(path);
+            }
+        }
+    }
+
+    fn navigate_sftp_history(&mut self, forward: bool) {
+        let Some(id) = self.selected.clone() else { return };
+        let path = self.sftp_views.get_mut(&id).and_then(|view| {
+            let path = if forward {
+                view.browser.go_forward()
+            } else {
+                view.browser.go_back()
+            }?;
+            view.path = path.clone();
+            view.entries.clear();
+            view.status = format!("正在读取 {path}");
+            Some(path)
+        });
+        if let Some(path) = path {
+            if let Some(handle) = self.sftp_handles.get(&id) {
+                handle.list_dir(path);
+            }
+        }
+    }
+
+    fn refresh_sftp(&mut self) {
+        let Some(id) = self.selected.clone() else { return };
+        let path = self.sftp_views.get(&id).map(|view| view.path.clone());
+        if let Some(path) = path {
+            if let Some(handle) = self.sftp_handles.get(&id) {
+                handle.refresh_dir(path);
+            }
+        }
     }
 
     fn resize_terminal_tab(&mut self, id: &str, width: f32, height: f32) {
@@ -797,9 +859,11 @@ impl State {
             }
             SessionEvent::SftpEntries { path, entries } => {
                 let view = self.sftp_views.entry(tab_id.to_string()).or_default();
-                view.path = path;
-                view.entries = entries;
-                view.status = format!("{} entries", view.entries.len());
+                if view.browser.set_entries(&path, entries.clone()) {
+                    view.path = view.browser.current_path().to_string();
+                    view.entries = entries;
+                    view.status = format!("{} entries", view.entries.len());
+                }
             }
             SessionEvent::SftpStatus(status) => {
                 self.sftp_views.entry(tab_id.to_string()).or_default().status = status;
@@ -1215,30 +1279,51 @@ fn pixels_from_frame(frame: &DesktopFrame) -> rune::Pixels {
 
 fn sftp_panel(state: &State, kit: &Kit) -> El {
     let view = state.active_sftp_view();
-    let entries = view.map(|view| view.entries.as_slice()).unwrap_or(&[]);
-    let path = view.map(|view| view.path.as_str()).unwrap_or("");
-    let status = view.map(|view| view.status.as_str()).unwrap_or("");
+    let entries = view
+        .map(|view| view.browser.filtered_entries().into_iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let path = view.map(|view| view.path.clone()).unwrap_or_default();
+    let status = view.map(|view| view.status.clone()).unwrap_or_default();
+    let queue_size = view.map(|view| view.browser.transfer_queue().jobs().len()).unwrap_or(0);
     let title = if entries.is_empty() {
         "SFTP"
     } else {
         "SFTP 目录"
     };
+    let search = TextInput::new(&state.sftp_search_edit)
+        .placeholder("搜索远程文件")
+        .on_edit(|state: &mut State| &mut state.sftp_search_edit)
+        .on_key_preview(|state: &mut State, event, _| {
+            if event.key == Key::Enter { state.apply_sftp_search(); true } else { false }
+        })
+        .build(kit)
+        .key("sftp-search");
+    let back = Button::new("后退")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| state.navigate_sftp_history(false))
+        .build(kit);
+    let forward = Button::new("前进")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| state.navigate_sftp_history(true))
+        .build(kit);
     let up = Button::new("上级")
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut State| {
             let path = parent_remote_path(state.active_sftp_view().map(|view| view.path.as_str()).unwrap_or(""));
-            if let Some(handle) = state.active_sftp_handle() {
-                handle.list_dir(path);
-            }
+            state.navigate_sftp(path);
         })
         .build(kit)
         .key("sftp-up");
+    let refresh = Button::new("刷新")
+        .variant(ButtonVariant::Ghost)
+        .on_press(|state: &mut State| state.refresh_sftp())
+        .build(kit);
     let mut body = col().key("sftp-list").w_full().gap(2.0);
     if entries.is_empty() {
         body = body.child(text(if status.is_empty() {
             "连接 SSH 后将显示远程目录"
         } else {
-            status
+            status.as_str()
         }).font(kit.ty.text_xsmall).color(kit.c.text_faint));
     } else {
         for entry in entries.iter().take(24) {
@@ -1254,9 +1339,7 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
             if entry.is_dir {
                 let path = entry.full_path.clone();
                 item = item.on_press(move |state: &mut State| {
-                    if let Some(handle) = state.active_sftp_handle() {
-                        handle.list_dir(path.clone());
-                    }
+                    state.navigate_sftp(path.clone());
                 });
             } else {
                 let path = entry.full_path.clone();
@@ -1269,9 +1352,19 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                 let download_button = Button::new("下载")
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |state: &mut State| {
+                        let local_dir = local_download_dir(&state.store.borrow());
+                        let job_id = state.active_sftp_view_mut().map(|view| {
+                            view.browser.transfer_queue_mut().enqueue_download(
+                                &download_path,
+                                &local_dir,
+                                DownloadConflict::KeepBoth,
+                            )
+                        });
                         if let Some(handle) = state.active_sftp_handle() {
-                            let local_dir = local_download_dir(&state.store.borrow());
                             handle.download(download_path.clone(), local_dir, DownloadConflict::KeepBoth);
+                        }
+                        if let Some(job_id) = job_id {
+                            state.status = format!("已加入下载队列 {job_id}");
                         }
                     })
                     .build(kit);
@@ -1288,7 +1381,8 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
         .radius(kit.radius.md)
         .fill(kit.c.layer_01)
         .padding(12.0)
-        .child(row().w_full().center_y().child(text(format!("{title} {path}")).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(up))
+        .child(row().w_full().center_y().child(text(format!("{title} {path}")).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(text(format!("{queue_size} 个传输")).font(kit.ty.text_xsmall).color(kit.c.text_faint)).child(back).child(forward).child(up).child(refresh))
+        .child(row().w_full().gap(6.0).child(search).child(Button::new("应用").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.apply_sftp_search()).build(kit)))
         .child(body)
 }
 
