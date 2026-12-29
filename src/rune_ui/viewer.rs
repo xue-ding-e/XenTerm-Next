@@ -53,6 +53,7 @@ pub(super) fn test_pattern(state: &mut State, crop: bool) {
             rgba.extend_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8, 255]);
         }
     }
+    view.connected = true;
     view.image = Some(rune::Pixels::from_rgba(width, height, rgba));
     state.desktops.insert(id, view);
 }
@@ -77,9 +78,39 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+pub(super) fn preview_rdp(state: &mut State, login: bool) {
+    let mut session = Session::new_empty();
+    session.kind = SessionKind::Rdp;
+    session.id = "rdp-example".into();
+    session.host = "desktop.example.org".into();
+    session.name = "远程工作站".into();
+    session.port = 3389;
+    session.user = "demo".into();
+    state.store.borrow_mut().upsert(session.clone());
+    state.refresh();
+    state.set_protocol(ProtocolPage::Rdp);
+    if login {
+        state.desktop_login = Some(Login {
+            user: TextEdit::new(&session.user),
+            secret: TextEdit::default(),
+            session,
+        });
+    } else {
+        let mut screen = Desktop::new(session.remote_display);
+        screen.rdp = true;
+        state.desktops.insert(session.id.clone(), screen);
+        state.selected = Some(session.id.clone());
+        state.open_tabs.push(session.id);
+        state.workspace = Workspace::Terminal;
+    }
+}
+
 pub(super) struct Desktop {
     generation: uuid::Uuid,
     preferences: RemoteDisplay,
+    rdp: bool,
+    pub(super) connected: bool,
     image: Option<rune::Pixels>,
     clipboard: Option<String>,
     last_error: Option<String>,
@@ -92,6 +123,8 @@ impl Desktop {
         Self {
             generation: uuid::Uuid::new_v4(),
             preferences,
+            rdp: false,
+            connected: false,
             image: None,
             clipboard: None,
             last_error: None,
@@ -101,30 +134,132 @@ impl Desktop {
     }
 }
 
+pub(super) struct Login {
+    session: Session,
+    user: TextEdit,
+    secret: TextEdit,
+}
+
+pub(super) fn login_view(prompt: &Login, kit: &Kit, layers: &mut Vec<El>) {
+    let enabled = !prompt.user.text.trim().is_empty()
+        && (!prompt.secret.text.is_empty() || !prompt.session.password.is_empty());
+    let user = TextInput::new(&prompt.user)
+        .label("登录用户")
+        .placeholder("用户名或域名\\用户名")
+        .width(None)
+        .on_edit_opt(|s: &mut State| Some(&mut s.desktop_login.as_mut()?.user))
+        .build(kit);
+    let secret = TextInput::new(&prompt.secret)
+        .label("登录密码")
+        .secure()
+        .placeholder("仅供本次连接使用")
+        .width(None)
+        .on_edit_opt(|s: &mut State| Some(&mut s.desktop_login.as_mut()?.secret))
+        .build(kit);
+    let footer = row()
+        .w_full()
+        .gap(8.)
+        .items_center()
+        .child(el().grow(1.))
+        .child(
+            Button::new("取消")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.desktop_login = None)
+                .build(kit),
+        )
+        .child(
+            action("连接")
+                .disabled(!enabled)
+                .on_press(State::submit_login)
+                .build(kit),
+        );
+    rune_kit::Dialog::new("rdp-login", "远程桌面登录")
+        .width(420.)
+        .fit()
+        .open(true)
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(
+            col()
+                .w_full()
+                .gap(10.)
+                .child(
+                    text(prompt.session.name.clone())
+                        .font(kit.ty.ui_medium)
+                        .color(ink())
+                        .truncate(),
+                )
+                .child(text("登录用户").font(kit.ty.ui).color(quiet()))
+                .child(user)
+                .child(text("登录密码").font(kit.ty.ui).color(quiet()))
+                .child(secret),
+        )
+        .footer(footer)
+        .on_close(|s: &mut State| s.desktop_login = None)
+        .build(kit, layers);
+}
+
 impl State {
-    pub(super) fn connect_vnc(&mut self, session: Session) {
+    pub(super) fn start_desktop(&mut self, session: Session) {
+        if session.kind == SessionKind::Rdp
+            && (session.password.is_empty() || session.user.trim().is_empty())
+        {
+            let user = TextEdit::new(&session.user);
+            self.desktop_login = Some(Login {
+                session,
+                user,
+                secret: TextEdit::default(),
+            });
+        } else {
+            self.connect_desktop(session);
+        }
+    }
+
+    fn submit_login(&mut self) {
+        if let Some(mut prompt) = self.desktop_login.take() {
+            prompt.session.user = prompt.user.text.trim().to_owned();
+            if !prompt.secret.text.is_empty() {
+                prompt.session.password = Secret::new(std::mem::take(&mut prompt.secret.text));
+            }
+            self.connect_desktop(prompt.session);
+        }
+    }
+
+    fn connect_desktop(&mut self, session: Session) {
         let id = session.id.clone();
         let display = session.remote_display;
-        let options = VncOptions {
-            read_only: display.read_only,
-            shared: display.shared,
-            encoding: match display.encoding {
-                DesktopEncoding::Auto => VncEncodingPreference::Auto,
-                DesktopEncoding::Tight => VncEncodingPreference::Tight,
-                DesktopEncoding::Zrle => VncEncodingPreference::Zrle,
-                DesktopEncoding::Raw => VncEncodingPreference::Raw,
-            },
+        let rdp = session.kind == SessionKind::Rdp;
+        let (handle, mut outputs): (
+            Box<dyn RemoteDesktopSession>,
+            tokio::sync::mpsc::UnboundedReceiver<Output>,
+        ) = if rdp {
+            let (handle, rx) =
+                crate::remote_desktop::rdp::spawn_rdp(self.runtime.handle(), id.clone(), session);
+            (Box::new(handle), rx)
+        } else {
+            let options = VncOptions {
+                read_only: display.read_only,
+                shared: display.shared,
+                encoding: match display.encoding {
+                    DesktopEncoding::Auto => VncEncodingPreference::Auto,
+                    DesktopEncoding::Tight => VncEncodingPreference::Tight,
+                    DesktopEncoding::Zrle => VncEncodingPreference::Zrle,
+                    DesktopEncoding::Raw => VncEncodingPreference::Raw,
+                },
+            };
+            let (handle, outputs) = spawn_vnc_with_options(
+                self.runtime.handle(),
+                id.clone(),
+                session.host.clone(),
+                session.port,
+                (!session.password.is_empty()).then(|| session.password.as_str().to_owned()),
+                options,
+            );
+            (Box::new(handle), outputs)
         };
-        let (handle, mut outputs) = spawn_vnc_with_options(
-            self.runtime.handle(),
-            id.clone(),
-            session.host.clone(),
-            session.port,
-            (!session.password.is_empty()).then(|| session.password.as_str().to_owned()),
-            options,
-        );
-        self.vnc_handles.insert(id.clone(), handle);
-        let view = Desktop::new(display);
+        self.desktop_handles.insert(id.clone(), handle);
+        let mut view = Desktop::new(display);
+        view.rdp = rdp;
         let generation = view.generation;
         self.desktops.insert(id.clone(), view);
         if !self.open_tabs.contains(&id) {
@@ -132,12 +267,17 @@ impl State {
         }
         self.select(id.clone());
         self.workspace = Workspace::Terminal;
-        self.status = "正在连接 VNC".into();
+        self.status = if rdp {
+            "正在连接 RDP"
+        } else {
+            "正在连接 VNC"
+        }
+        .into();
         let Some(app) = self.app_handle.clone() else {
             return;
         };
         self.runtime.spawn(async move {
-            // VNC rectangles are already assembled into complete frames. Keep
+            // Rectangles are already assembled into complete frames. Keep
             // just the newest frame while a UI delivery is outstanding.
             let pending = Arc::new(Mutex::new(None));
             while let Some(output) = outputs.recv().await {
@@ -179,6 +319,7 @@ impl State {
         };
         match event {
             Output::Connected(_) => {
+                view.connected = true;
                 self.status = "远程桌面已连接".into();
             }
             Output::Frame(frame) => {
@@ -193,7 +334,8 @@ impl State {
                 view.last_error = Some(error.to_string());
             }
             Output::Disconnected => {
-                self.vnc_handles.remove(id);
+                self.desktop_handles.remove(id);
+                view.connected = false;
                 view.dragging = false;
                 view.clipboard = None;
                 self.layout.disconnected.insert(
@@ -222,7 +364,7 @@ impl State {
         {
             return false;
         }
-        self.vnc_handles
+        self.desktop_handles
             .get(id)
             .is_some_and(|h| h.send_input(input).is_ok())
     }
@@ -234,7 +376,7 @@ impl State {
         let Some(view) = self.desktops.get_mut(id) else {
             return;
         };
-        let Some(handle) = self.vnc_handles.get(id) else {
+        let Some(handle) = self.desktop_handles.get(id) else {
             return;
         };
         let next = !view.preferences.read_only;
@@ -517,7 +659,7 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
             .build(kit)
             .key("desktop-read-only"),
     );
-    if width >= 555. {
+    if width >= 555. && !view.rdp {
         bar = bar
             .child(
                 icon_tool("读取远端剪贴板", &glyphs::COPY)
@@ -548,14 +690,16 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
                     .build(kit),
             );
     }
+    if !view.rdp {
+        bar = bar.child(
+            icon_tool("刷新画面", &icons::REFRESH)
+                .on_press(|s: &mut State| {
+                    s.send_desktop(Input::Refresh);
+                })
+                .build(kit),
+        );
+    }
     bar.child(
-        icon_tool("刷新画面", &icons::REFRESH)
-            .on_press(|s: &mut State| {
-                s.send_desktop(Input::Refresh);
-            })
-            .build(kit),
-    )
-    .child(
         icon_tool(if full { "退出全屏" } else { "全屏" }, &glyphs::FIT)
             .on_press(move |_: &mut State, tx: &mut Tx| tx.set_full_screen(!full))
             .build(kit),
@@ -605,9 +749,15 @@ pub(super) fn desktop_view(
                 ),
         );
     } else if view.image.is_none() {
-        surface = surface
-            .center()
-            .child(text("正在等待远程画面…").font(kit.ty.ui).color(quiet()));
+        surface = surface.center().child(
+            text(if view.connected {
+                "正在等待远程画面…"
+            } else {
+                "正在建立远程桌面连接…"
+            })
+            .font(kit.ty.ui)
+            .color(quiet()),
+        );
     }
     root.child(surface)
 }

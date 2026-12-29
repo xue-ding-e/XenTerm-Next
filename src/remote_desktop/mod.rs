@@ -6,6 +6,10 @@
 
 pub mod fixture;
 #[cfg(feature = "remote-desktop")]
+pub mod rdp;
+#[cfg(feature = "remote-desktop")]
+mod rdp_ipc;
+#[cfg(feature = "remote-desktop")]
 pub mod vnc;
 mod protocol;
 

@@ -547,12 +547,18 @@ fn status_line(state: &State, kit: &Kit) -> El {
         );
     if let Some(item) = state.selected_session() {
         let lost = state.layout.disconnected.contains_key(&item.id);
+        #[cfg(feature = "remote-desktop")]
+        let connecting = state.desktops.get(&item.id).is_some_and(|d| !d.connected);
+        #[cfg(not(feature = "remote-desktop"))]
+        let connecting = false;
         bar = bar
-            .child(
-                el().size(6., 6.)
-                    .radius(3.)
-                    .fill(if lost { kit.c.danger.fg } else { green() }),
-            )
+            .child(el().size(6., 6.).radius(3.).fill(if lost {
+                kit.c.danger.fg
+            } else if connecting {
+                kit.c.warning.fg
+            } else {
+                green()
+            }))
             .child(
                 text(item.kind.as_str().to_ascii_uppercase())
                     .font(kit.ty.ui)

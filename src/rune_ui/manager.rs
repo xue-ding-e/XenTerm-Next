@@ -109,7 +109,7 @@ impl State {
 
     fn session_open(&self, id: &str) -> bool {
         #[cfg(feature = "remote-desktop")]
-        if self.vnc_handles.contains_key(id) {
+        if self.desktop_handles.contains_key(id) {
             return true;
         }
         self.handles.contains_key(id)
@@ -118,6 +118,10 @@ impl State {
     fn open_saved(&mut self, id: &str) {
         self.select(id.to_string());
         self.connect_selected();
+        #[cfg(feature = "remote-desktop")]
+        if self.desktop_login.is_some() {
+            return;
+        }
         if self.workspace == Workspace::Manager {
             self.manager.notice = Some(self.status.clone());
         }

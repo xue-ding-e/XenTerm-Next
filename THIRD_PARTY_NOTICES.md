@@ -1,5 +1,13 @@
 # Third-Party Notices
 
+## IronRDP
+
+The optional `xenterm-rdp` desktop companion uses
+[IronRDP](https://github.com/Devolutions/IronRDP) by Devolutions and
+contributors. The companion has a separate lockfile in `tools/rdp-client`.
+The client engine and TLS adapter are used under the MIT option of their
+dual license. See [the bundled license](licenses/IronRDP-MIT).
+
 ## Devicon
 
 The Rune connection manager uses [Devicon](https://github.com/devicons/devicon)

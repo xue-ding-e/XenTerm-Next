@@ -242,6 +242,10 @@ pub trait RemoteDesktopSession: Send + Sync {
 
     fn send_input(&self, input: RemoteDesktopInput) -> Result<(), RemoteDesktopError>;
 
+    fn set_read_only(&self, _value: bool) -> Result<(), RemoteDesktopError> {
+        Err(RemoteDesktopError::Unsupported("read-only control".into()))
+    }
+
     fn close(&self) -> Result<(), RemoteDesktopError>;
 }
 

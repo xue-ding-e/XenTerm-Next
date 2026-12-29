@@ -1,0 +1,27 @@
+[package]
+name = "xenterm-rdp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Separate resolution is intentional. The SSH executable uses the upstream
+# russh release-candidate key parser, while IronRDP needs stable PKCS packages.
+[workspace]
+
+[dependencies]
+ironrdp-client = { version = "=0.3.0", default-features = false, features = ["native-tls"] }
+ironrdp-tls = { version = "=0.3.2", default-features = false, features = ["native-tls"] }
+ironrdp-pdu = "=0.12.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "io-std", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+zeroize = "1"
+
+[profile.dev]
+incremental = false
+debug = 0
+
+[profile.release]
+strip = true

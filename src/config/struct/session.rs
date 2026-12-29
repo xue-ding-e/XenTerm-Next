@@ -127,6 +127,9 @@ pub struct RemoteDisplay {
     pub shared: bool,
     pub read_only: bool,
     pub encoding: DesktopEncoding,
+    pub width: u16,
+    pub height: u16,
+    pub scale: u16,
 }
 
 impl Default for RemoteDisplay {
@@ -136,6 +139,9 @@ impl Default for RemoteDisplay {
             shared: true,
             read_only: false,
             encoding: DesktopEncoding::Auto,
+            width: 1280,
+            height: 800,
+            scale: 100,
         }
     }
 }

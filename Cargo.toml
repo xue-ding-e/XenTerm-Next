@@ -22,7 +22,7 @@ desktop = ["dep:gpui-kit", "dep:rfd", "dep:serialport", "dep:url", "keyring/appl
 rune-ui = ["dep:rune", "dep:rune-kit", "dep:rfd", "dep:serialport", "dep:url"]
 headless = ["remote-mcp"]
 remote-mcp = ["dep:rmcp", "dep:axum", "dep:jsonwebtoken", "dep:tokio-util", "dep:url"]
-remote-desktop = ["dep:vnc-rs"]
+remote-desktop = ["dep:vnc-rs", "tokio/process"]
 
 [dependencies]
 # The UI toolkit.

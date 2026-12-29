@@ -229,7 +229,12 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
             &d.username,
             false,
         );
-        body = body.child(labelled("登录用户", ssh, 71., user));
+        body = body.child(labelled(
+            "登录用户",
+            ssh || d.kind == SessionKind::Rdp,
+            71.,
+            user,
+        ));
     }
     if ssh && d.auth == Authentication::Key {
         let keep = d.saved_inline && !d.replace_key;

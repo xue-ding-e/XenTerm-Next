@@ -128,6 +128,10 @@ impl VncSession {
 }
 
 impl RemoteDesktopSession for VncSession {
+    fn set_read_only(&self, value: bool) -> Result<(), RemoteDesktopError> {
+        VncSession::set_read_only(self, value)
+    }
+
     fn protocol(&self) -> RemoteDesktopProtocol {
         RemoteDesktopProtocol::Vnc
     }

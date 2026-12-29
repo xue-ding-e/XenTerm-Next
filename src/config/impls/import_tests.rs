@@ -2278,6 +2278,7 @@ fn remote_desktop_kinds_serde_and_import_round_trip_without_transport_access() {
             shared: false,
             read_only: true,
             encoding: crate::config::DesktopEncoding::Zrle,
+            ..Default::default()
         };
         source.cache.sessions.push(saved.clone());
 

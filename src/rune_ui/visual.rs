@@ -464,6 +464,10 @@ fn render_connection_center() {
         (1500, 950, 1.25, "vnc-options"),
         (1500, 950, 1.25, "rdp-options"),
         #[cfg(feature = "remote-desktop")]
+        (1510, 920, 1.25, "rdp-login"),
+        #[cfg(feature = "remote-desktop")]
+        (1220, 780, 1.25, "rdp-waiting"),
+        #[cfg(feature = "remote-desktop")]
         (1400, 880, 1.25, "vnc-fit"),
         #[cfg(feature = "remote-desktop")]
         (740, 590, 1.25, "vnc-crop"),
@@ -500,6 +504,8 @@ fn render_connection_center() {
                 });
                 state.editor_preview(name);
             }
+            #[cfg(feature = "remote-desktop")]
+            "rdp-login" | "rdp-waiting" => viewer::preview_rdp(&mut state, name == "rdp-login"),
             #[cfg(feature = "remote-desktop")]
             "vnc-fit" | "vnc-crop" => viewer::test_pattern(&mut state, name == "vnc-crop"),
             "group" => state.open_group_editor(),

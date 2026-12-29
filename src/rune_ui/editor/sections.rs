@@ -503,6 +503,60 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         .child(control(kit, "只读模式", d.display.read_only, |e| {
             e.display.read_only = !e.display.read_only
         }));
+    if d.kind == SessionKind::Rdp {
+        let resolution = format!("{}×{}", d.display.width, d.display.height);
+        let modes = [
+            "1024×768",
+            "1280×800",
+            "1366×768",
+            "1600×900",
+            "1920×1080",
+            "2560×1440",
+            "3840×2160",
+        ];
+        let choices = modes
+            .into_iter()
+            .map(|t| SelectOption::new(t, t))
+            .collect::<Vec<_>>();
+        let select = choice(
+            state,
+            kit,
+            layer,
+            "rdp-resolution",
+            "桌面分辨率",
+            &choices,
+            Some(&resolution),
+            |e, id| {
+                if let Some((w, h)) = id.split_once('×') {
+                    if let (Ok(w), Ok(h)) = (w.parse(), h.parse()) {
+                        e.display.width = w;
+                        e.display.height = h;
+                    }
+                }
+            },
+        );
+        let scale = d.display.scale.to_string();
+        let choices = [100, 125, 150, 175, 200]
+            .into_iter()
+            .map(|n| SelectOption::new(n.to_string(), format!("{n}%")))
+            .collect::<Vec<_>>();
+        let choose_scale = choice(
+            state,
+            kit,
+            layer,
+            "rdp-scale",
+            "远程缩放",
+            &choices,
+            Some(&scale),
+            |e, id| {
+                if let Ok(value) = id.parse() {
+                    e.display.scale = value;
+                }
+            },
+        );
+        body=body.child(labelled("分辨率",false,78.,select)).child(labelled("远程缩放",false,78.,choose_scale))
+            .child(hint(kit,"使用网络级身份验证。请输入与服务器证书匹配的主机名，登录用户可使用“域名\\用户名”。"));
+    }
     if d.kind == SessionKind::Vnc {
         let encoding = match d.display.encoding {
             DesktopEncoding::Auto => "auto",

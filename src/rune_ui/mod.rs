@@ -45,7 +45,7 @@ use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::sftp::browser_state::SftpBrowserState;
 use crate::terminal::{BuiltScreen, TermBuffer};
 #[cfg(feature = "remote-desktop")]
-use crate::remote_desktop::{RemoteDesktopSession, vnc::VncSession};
+use crate::remote_desktop::RemoteDesktopSession;
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1600.0, 900.0);
 const TERMINAL_CELL_WIDTH: f32 = 7.2;
@@ -167,7 +167,9 @@ struct State {
     app_handle: Option<AppHandle<State>>,
     handles: HashMap<String, SessionHandle>,
     #[cfg(feature = "remote-desktop")]
-    vnc_handles: HashMap<String, VncSession>,
+    desktop_handles: HashMap<String, Box<dyn RemoteDesktopSession>>,
+    #[cfg(feature = "remote-desktop")]
+    desktop_login:Option<viewer::Login>,
     #[cfg(feature = "remote-desktop")]
     desktops: HashMap<String, viewer::Desktop>,
     groups: Vec<GroupItem>,
@@ -230,7 +232,9 @@ impl State {
             app_handle: None,
             handles: HashMap::new(),
             #[cfg(feature = "remote-desktop")]
-            vnc_handles: HashMap::new(),
+            desktop_handles: HashMap::new(),
+            #[cfg(feature = "remote-desktop")]
+            desktop_login:None,
             #[cfg(feature = "remote-desktop")]
             desktops: HashMap::new(),
             groups: Vec::new(),
@@ -495,7 +499,7 @@ impl State {
             || {
                 #[cfg(feature = "remote-desktop")]
                 {
-                    self.vnc_handles.contains_key(&session_id)
+                    self.desktop_handles.contains_key(&session_id)
                 }
                 #[cfg(not(feature = "remote-desktop"))]
                 {
@@ -517,19 +521,11 @@ impl State {
             self.status="当前远程桌面尚不支持此代理或跳板路由，已阻止直连。".into();
             return;
         }
-        if session.kind == SessionKind::Rdp {
-            self.status = "RDP 连接 worker 尚未接入，配置可以先保存".to_string();
-            return;
-        }
-        if session.kind == SessionKind::Vnc {
+        if matches!(session.kind,SessionKind::Vnc|SessionKind::Rdp) {
             #[cfg(feature = "remote-desktop")]
-            {
-                self.connect_vnc(session);
-            }
+            self.start_desktop(session);
             #[cfg(not(feature = "remote-desktop"))]
-            {
-                self.status = "当前构建未启用 VNC 支持".to_string();
-            }
+            {self.status = "当前构建未启用远程桌面支持".to_string();}
             return;
         }
 
@@ -1052,7 +1048,7 @@ impl State {
         self.sftp_views.remove(&id);
         self.session_aux.remove(&id);
         #[cfg(feature = "remote-desktop")]
-        if let Some(handle) = self.vnc_handles.remove(&id) {
+        if let Some(handle) = self.desktop_handles.remove(&id) {
             let _ = handle.close();
         }
         self.layout.disconnected.remove(&id);
@@ -1555,8 +1551,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .or_else(|| mfa_overlay(state, &kit))
         .or_else(|| paste_overlay(state, &kit));
     let mut layers = vec![];
+    #[cfg(feature="remote-desktop")]
+    if let Some(prompt)=&state.desktop_login{viewer::login_view(prompt,&kit,&mut layers);}
     if let Some(dialog) = overlay {
         layers.push(dialog);
+    } else if !layers.is_empty() {
+        // The foreground desktop credential form owns this layer.
     } else if state.editor.open {
         editor::overlay(state,&kit, cx.window_size(), &mut layers);
     } else {
