@@ -208,6 +208,7 @@ struct State {
     mfa_edit: TextEdit,
     pending_paste: Option<String>,
     ime_preedit: String,
+    pending_sftp_delete: Option<String>,
 }
 
 thread_local! {
@@ -281,6 +282,7 @@ impl State {
             mfa_edit: TextEdit::default(),
             pending_paste: None,
             ime_preedit: String::new(),
+            pending_sftp_delete: None,
         };
         state.refresh();
         state
@@ -441,6 +443,18 @@ impl State {
             for (file, _) in &jobs {
                 handle.upload(file.clone(), remote_dir.clone());
             }
+        }
+    }
+
+    fn confirm_sftp_delete(&mut self, accept: bool) {
+        let Some(path) = self.pending_sftp_delete.take() else { return };
+        if !accept {
+            self.status = "已取消删除".to_string();
+            return;
+        }
+        if let Some(handle) = self.active_sftp_handle() {
+            handle.delete(path.clone());
+            self.status = format!("已提交删除：{path}");
         }
     }
 
@@ -1500,6 +1514,11 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                     .build(kit);
                 item = item.child(download_button);
             }
+            let delete_path = entry.full_path.clone();
+            item = item.child(Button::new("删除")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(move |state: &mut State| state.pending_sftp_delete = Some(delete_path.clone()))
+                .build(kit));
             body = body.child(item);
         }
     }
@@ -1888,6 +1907,28 @@ fn paste_overlay(state: &State, kit: &Kit) -> Option<El> {
                     .child(el().grow(1.0))
                     .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_paste(false)).build(kit))
                     .child(Button::new("粘贴").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_paste(true)).build(kit))))
+    )
+}
+
+fn sftp_delete_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let path = state.pending_sftp_delete.as_ref()?;
+    Some(
+        el()
+            .key("sftp-delete-overlay")
+            .absolute(380.0, 260.0)
+            .w(520.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.warning.border)
+            .padding(20.0)
+            .child(col().gap(12.0)
+                .child(text("确认删除远程条目").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(path.clone()).font(kit.ty.mono).color(kit.c.text_muted))
+                .child(text("删除操作会直接发送到当前 SFTP 会话，请确认目标路径。" ).font(kit.ty.text_small).color(kit.c.warning.fg))
+                .child(row().w_full().gap(8.0)
+                    .child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_sftp_delete(false)).build(kit))
+                    .child(Button::new("删除").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_sftp_delete(true)).build(kit))))
     )
 }
 
@@ -2431,6 +2472,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
         .or_else(|| paste_overlay(state, &kit))
+        .or_else(|| sftp_delete_overlay(state, &kit))
         .or_else(|| file_view_overlay(state, &kit))
         .or_else(|| connection_editor_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
