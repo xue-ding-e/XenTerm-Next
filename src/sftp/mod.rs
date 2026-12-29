@@ -1,5 +1,6 @@
 #[path = "impls/capped_stream.rs"]
 mod capped_stream;
+pub(crate) mod browser_state;
 #[path = "impls/sftp.rs"]
 mod sftp;
 #[path = "struct/transfer.rs"]
