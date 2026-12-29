@@ -858,6 +858,7 @@ fn render_connection_center() {
     );
     std::fs::create_dir_all(&dir).unwrap();
     let gpu = Gpu::test_headless().expect("headless GPU");
+    let mut scenes = Vec::new();
     for (w, h, scale, name) in [
         (2115u32, 1426u32, 1.25f32, "manager"),
         (1280, 800, 1.0, "compact"),
@@ -1015,7 +1016,16 @@ fn render_connection_center() {
         if name == "manager" {
             check_rendered_connection_center(&rgba, w as usize);
         }
+        scenes.push(serde_json::json!({"id":name,"width":w,"height":h,"scale":scale}));
     }
+    // Never discover images by directory scan. Only the synthetic frames from
+    // this run may be listed in the local review gallery.
+    let template = include_str!("../../scripts/rune-visual-gallery.html");
+    let slot = "/*__RUNE_SCENES__*/ []";
+    assert_eq!(template.matches(slot).count(), 1);
+    let data = serde_json::to_string(&scenes).unwrap();
+    std::fs::write(dir.join("index.html"), template.replace(slot, &data)).unwrap();
+    std::fs::write(dir.join("scenes.json"), data).unwrap();
 }
 
 /// Check the actual raster as well as layout boxes. Fractional DIP layout

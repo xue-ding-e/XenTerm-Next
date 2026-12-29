@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Rune · 离屏对照</title>
+<style>
+:root { color-scheme:dark; --edge:#353b42; --mint:#68dfad; --muted:#a2abb6 }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; height:100vh; height:100dvh; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto;
+  background:#191d22; color:#e4e9ed; font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+header,footer,.row { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
+header,footer,.row { min-width:0 }
+header { padding:8px 12px; border-bottom:1px solid var(--edge); gap:8px 14px }
+strong { color:var(--mint); letter-spacing:1px }
+button,select { height:30px; padding:0 9px; border:1px solid var(--edge); border-radius:5px;
+  background:#242930; color:inherit; font:inherit; cursor:pointer }
+button:hover:enabled,select:hover:enabled { background:#323941 }
+button[aria-pressed=true] { color:var(--mint); background:#18362e; border-color:#36755c }
+:disabled { opacity:.45; cursor:default }
+:focus-visible { outline:2px solid var(--mint); outline-offset:1px }
+#nav { flex:1 1 340px; min-width:0; flex-wrap:nowrap }
+#scene { flex:1; min-width:0; max-width:430px }
+#count { min-width:5ch; text-align:center }
+#tools { gap:4px }
+#compare { width:100%; justify-content:center; gap:12px }
+#split { flex:1; max-width:480px; min-width:60px; accent-color:var(--mint) }
+#notice { color:#ffca84; overflow-wrap:anywhere }
+main { display:flex; overflow:auto; background:#0e1013; padding:12px; min-width:0 }
+#empty,#plate { margin:auto }
+#plate { position:relative; flex:none; user-select:none; cursor:crosshair; box-shadow:0 0 0 1px #3b4249 }
+#plate.touch { touch-action:none }
+#plate img,#reference { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
+#plate.double img { image-rendering:pixelated }
+#reference { clip-path:inset(0 calc(100% - var(--cut)) 0 0) }
+#line { position:absolute; top:0; bottom:0; left:clamp(0px,var(--cut),100% - 2px); width:2px;
+  background:var(--mint); cursor:ew-resize; touch-action:none; box-shadow:0 0 2px #000 }
+#line::before { content:""; position:absolute; inset:0 -9px }
+#line::after { content:"↔"; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  background:var(--mint); color:#10251b; border-radius:6px; padding:4px; font-weight:bold }
+#box { position:absolute; outline:1px solid #ffcf69; box-shadow:0 0 0 2px #171717; pointer-events:none }
+footer { border-top:1px solid var(--edge); padding:6px 12px; gap:4px 16px; font-size:12px }
+#empty,#count,#hint { color:var(--muted) }
+#hint { margin-left:auto }
+#position,#size { font-family:Consolas,monospace }
+#position { color:var(--mint); min-width:15ch }
+#size { color:#ffcf69 }
+@media(max-width:760px) {
+  header,footer { padding:6px; gap:5px }
+  strong,#hint { display:none }
+  #nav { flex-basis:100% }
+  button,select { padding:0 6px }
+  main { padding:6px }
+}
+@media(max-width:430px) {
+  #tools { flex-basis:100% }
+  #count { min-width:4ch }
+  #group { max-width:25vw }
+  #position { min-width:0 }
+  footer { column-gap:12px }
+}
+</style>
+</head>
+<body>
+<header>
+  <strong>XenTerm · Rune 离屏对照</strong>
+  <div class="row" id="nav">
+    <select id="group" aria-label="分组"><option value="">全部分组</option></select>
+    <select id="scene" aria-label="场景"></select>
+    <button id="prev" aria-label="上一张" title="上一张 (←)">←</button>
+    <span id="count"></span>
+    <button id="next" aria-label="下一张" title="下一张 (→)">→</button>
+  </div>
+  <div class="row" id="tools">
+    <button data-zoom="0" aria-pressed="true">适合窗口</button>
+    <button data-zoom="1" aria-pressed="false">原尺寸</button>
+    <button data-zoom="2" aria-pressed="false">200%</button>
+  </div>
+  <div class="row">
+    <button id="pick" disabled>载入参考图</button>
+    <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden autocomplete="off">
+    <button id="touch" aria-pressed="false" title="开启后可用手指拖框，关闭后可滑动查看">触屏测量</button>
+    <button id="clear" disabled>清除选区</button>
+  </div>
+  <div id="compare" class="row" hidden>
+    参考图<input id="split" type="range" min="0" max="100" step="0.1" value="50" aria-label="参考图占比">Rune
+    <button id="remove">移除参考图</button>
+  </div>
+  <span id="notice" role="status"></span>
+</header>
+<main id="view" tabindex="0" aria-label="离屏图">
+  <div id="empty">暂无场景，请使用离屏导出生成的页面。</div>
+  <div id="plate" hidden>
+    <div id="base"></div>
+    <div id="reference" hidden></div>
+    <div id="box" hidden></div>
+    <div id="line" hidden></div>
+  </div>
+</main>
+<footer>
+  <span id="info"></span><span id="position">X —　Y —</span><span id="size"></span>
+  <span id="hint">← → 切图　0 / 1 / 2 缩放　拖框测量　Esc 清除</span>
+</footer>
+<script>
+"use strict";
+const scenes = /*__RUNE_SCENES__*/ [];
+const groups = {
+  "连接中心": {
+    manager:"连接中心", compact:"紧凑窗口", narrow:"窄窗口", all:"全部连接", empty:"空列表",
+    protocols:"协议管理", "protocols-small":"协议管理 · 小窗", "vnc-list":"VNC 列表",
+    "connection-columns":"列表列设置", drawer:"侧栏抽屉", menu:"连接菜单", group:"编辑分组", subgroups:"子分组"
+  },
+  "全局搜索": {
+    "global-search":"全局搜索", "global-host":"主机结果", "global-settings":"设置结果",
+    "global-small":"小窗搜索", "global-draft":"快速连接", "global-empty":"无结果"
+  },
+  "连接编辑": {
+    editor:"基本信息", "editor-short":"基本信息 · 矮窗", "editor-thin":"基本信息 · 窄窗",
+    hops:"跳板机", forwards:"端口转发", proxy:"代理", "proxy-env":"环境代理", init:"初始化",
+    "init-empty":"初始化 · 空", "proxy-thin":"代理 · 窄窗", "forwards-thin":"转发 · 窄窗", "init-thin":"初始化 · 窄窗"
+  },
+  "隧道": {"tunnel-editor":"编辑隧道", "tunnel-narrow":"编辑隧道 · 窄窗", tunnels:"隧道列表"},
+  "连接提示": {
+    "ask-key":"主机密钥", "ask-changed":"密钥变更", "ask-login":"登录验证", "ask-code":"验证码",
+    "ask-paste":"确认粘贴", "ask-paste-short":"确认粘贴 · 矮窗"
+  },
+  "远程桌面": {
+    "vnc-options":"VNC 选项", "rdp-options":"RDP 选项", "rdp-login":"RDP 登录",
+    "rdp-waiting":"RDP 等待", "vnc-fit":"VNC 适配", "vnc-crop":"VNC 裁剪"
+  },
+  "终端与文件": {
+    workspace:"终端工作区", "workspace-small":"工作区 · 小窗", "files-list":"文件列表",
+    "files-columns":"文件列设置", "files-menu":"文件菜单", "files-editor":"文件编辑",
+    "files-overflow":"更多操作", "files-search":"文件搜索", "files-transfers":"传输列表",
+    "files-transfers-compact":"传输列表 · 紧凑"
+  }
+};
+const $ = id => document.getElementById(id);
+const view = $("view"), plate = $("plate"), scene = $("scene"), group = $("group");
+const catalog = scenes.map(s => {
+  const category = Object.keys(groups).find(k => Object.hasOwn(groups[k], s.id)) || "其他";
+  const name = groups[category]?.[s.id];
+  return {...s, category, label: name || s.id};
+});
+let list, current, width, height, zoom = 0, drag, refURL, revision = 0;
+
+function resize() {
+  if (plate.hidden) return;
+  if (!zoom) plate.style.width = plate.style.height = "0px";
+  const pad = parseFloat(getComputedStyle(view).paddingLeft) * 2;
+  const ratio = zoom || Math.min((view.clientWidth-pad)/width, (view.clientHeight-pad)/height);
+  plate.style.width = width * ratio + "px";
+  plate.style.height = height * ratio + "px";
+  plate.classList.toggle("double", zoom === 2);
+}
+new ResizeObserver(resize).observe(view);
+for (const button of document.querySelectorAll("[data-zoom]")) {
+  button.onclick = () => {
+    zoom = Number(button.dataset.zoom);
+    for (const b of $("tools").children) b.setAttribute("aria-pressed", b === button);
+    resize();
+  };
+}
+
+function clearBox() {
+  $("box").hidden = $("clear").disabled = true;
+  $("size").textContent = "";
+  drag = null;
+}
+$("clear").onclick = clearBox;
+function removeReference() {
+  revision++;
+  $("reference").replaceChildren();
+  $("reference").hidden = $("compare").hidden = $("line").hidden = true;
+  if (refURL) URL.revokeObjectURL(refURL);
+  refURL = null;
+  $("notice").textContent = plate.hidden || (width === current.width && height === current.height) ? "" : "尺寸与清单不符，已按原图测量";
+}
+$("remove").onclick = removeReference;
+function splitAt(percent) {
+  $("split").value = percent;
+  plate.style.setProperty("--cut", $("split").value + "%");
+}
+$("split").oninput = e => splitAt(e.target.value);
+$("pick").onclick = () => $("file").click();
+$("file").onchange = e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || plate.hidden) return;
+  if (!["image/png","image/jpeg","image/webp"].includes(file.type)) {
+    $("notice").textContent = "请选择 PNG、JPEG 或 WebP 图片";
+    return;
+  }
+  const token = ++revision, url = URL.createObjectURL(file), img = new Image();
+  img.alt = "参考图";
+  img.onload = img.onerror = () => {
+    if (token !== revision || img.naturalWidth !== width || img.naturalHeight !== height) {
+      URL.revokeObjectURL(url);
+      if (token === revision) $("notice").textContent = img.naturalWidth
+        ? "参考图为 " + img.naturalWidth + " × " + img.naturalHeight + "，请选择 " + width + " × " + height + " px"
+        : "无法读取参考图";
+      return;
+    }
+    removeReference();
+    refURL = url;
+    $("reference").replaceChildren(img);
+    splitAt(50);
+    $("reference").hidden = $("compare").hidden = $("line").hidden = false;
+  };
+  img.src = url;
+};
+
+function show(index) {
+  if (!list.length) return;
+  scene.selectedIndex = (index + list.length) % list.length;
+  current = list[scene.selectedIndex];
+  $("count").textContent = (scene.selectedIndex + 1) + "/" + list.length;
+  scene.title = current.label;
+  clearBox();
+  plate.hidden = $("pick").disabled = true;
+  removeReference();
+  $("empty").hidden = false;
+  $("empty").textContent = "正在载入…";
+  $("position").textContent = "X —　Y —";
+  $("info").textContent = current.width + " × " + current.height + " px";
+  const img = new Image();
+  img.alt = current.label;
+  $("base").replaceChildren(img);
+  img.onerror = () => {
+    if (img.parentNode) $("empty").textContent = "无法载入 " + current.id + ".png";
+  };
+  img.onload = () => {
+    if (!img.parentNode) return;
+    width = img.naturalWidth;
+    height = img.naturalHeight;
+    $("info").textContent = width + " × " + height + " px · " + Math.round(current.scale * 100) + "% · 示例数据";
+    if (width !== current.width || height !== current.height) $("notice").textContent = "尺寸与清单不符，已按原图测量";
+    $("empty").hidden = true;
+    plate.hidden = $("pick").disabled = false;
+    resize();
+    view.scrollTo(0,0);
+  };
+  img.src = "./" + encodeURIComponent(current.id) + ".png";
+}
+function filter() {
+  list = catalog.filter(s => !group.value || s.category === group.value);
+  scene.replaceChildren();
+  for (const s of list) scene.add(new Option(s.label + "　" + s.width + "×" + s.height, s.id));
+  $("prev").disabled = $("next").disabled = list.length < 2;
+  scene.disabled = group.disabled = !list.length;
+  show(Math.max(0, list.indexOf(current)));
+}
+for (const key of new Set(catalog.map(s => s.category))) group.add(new Option(key));
+group.onchange = filter;
+scene.onchange = () => show(scene.selectedIndex);
+$("prev").onclick = () => show(scene.selectedIndex - 1);
+$("next").onclick = () => show(scene.selectedIndex + 1);
+current = catalog.find(s => s.id === location.hash.slice(1));
+filter();
+window.addEventListener("hashchange", () => {
+  const target = catalog.find(s => s.id === location.hash.slice(1));
+  if (target && target !== current) {
+    current = target;
+    group.value = "";
+    filter();
+  }
+});
+
+$("touch").onclick = e => e.currentTarget.setAttribute("aria-pressed", plate.classList.toggle("touch"));
+function point(e) {
+  const r = plate.getBoundingClientRect();
+  const x = Math.max(0, Math.min(width, (e.clientX-r.left)*width/r.width));
+  const y = Math.max(0, Math.min(height, (e.clientY-r.top)*height/r.height));
+  $("position").textContent = "X " + Math.min(width-1, Math.floor(x)) + "　Y " + Math.min(height-1, Math.floor(y));
+  // Measure distances between pixel edges, including the far edge of the image.
+  return {x:Math.round(x), y:Math.round(y), percent:100*x/width};
+}
+plate.onpointerdown = e => {
+  if (e.button !== 0 || !e.isPrimary || drag) return;
+  const split = e.target === $("line");
+  if (!split && e.pointerType === "touch" && !plate.classList.contains("touch")) return;
+  if (!split) clearBox();
+  plate.setPointerCapture(e.pointerId);
+  drag = {...point(e), id:e.pointerId, split};
+};
+plate.onpointermove = e => {
+  const p = point(e);
+  if (!drag || e.pointerId !== drag.id) return;
+  if (drag.split) return splitAt(p.percent);
+  const w = Math.abs(p.x-drag.x), h = Math.abs(p.y-drag.y);
+  Object.assign($("box").style, {
+    left:100*Math.min(p.x,drag.x)/width+"%", top:100*Math.min(p.y,drag.y)/height+"%",
+    width:100*w/width+"%", height:100*h/height+"%"
+  });
+  $("box").hidden = $("clear").disabled = false;
+  $("size").textContent = w + " × " + h + " px";
+};
+plate.onlostpointercapture = e => { if (drag?.id === e.pointerId) drag = null; };
+plate.onpointerleave = () => { $("position").textContent = "X —　Y —"; };
+document.onkeydown = e => {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target === $("split") && ["ArrowLeft","ArrowRight"].includes(e.key)) {
+    e.preventDefault();
+    splitAt(Number(e.target.value) + (e.key === "ArrowLeft" ? -1 : 1));
+    return;
+  }
+  if (e.target.matches("input,select")) return;
+  if (e.key === "Escape") clearBox();
+  else if (["0","1","2"].includes(e.key)) $("tools").children[Number(e.key)].click();
+  else if (e.key === "ArrowLeft") $("prev").click();
+  else if (e.key === "ArrowRight") $("next").click();
+  else return;
+  e.preventDefault();
+};
+</script>
+</body>
+</html>
