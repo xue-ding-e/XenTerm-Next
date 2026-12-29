@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
+use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextInput};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
@@ -207,6 +207,7 @@ struct State {
     pending_mfa: Option<(String, String, bool, MfaResponder)>,
     mfa_edit: TextEdit,
     pending_paste: Option<String>,
+    ime_preedit: String,
 }
 
 thread_local! {
@@ -279,6 +280,7 @@ impl State {
             pending_mfa: None,
             mfa_edit: TextEdit::default(),
             pending_paste: None,
+            ime_preedit: String::new(),
         };
         state.refresh();
         state
@@ -787,6 +789,26 @@ impl State {
         } else {
             self.status = "已取消粘贴".to_string();
         }
+    }
+
+    fn handle_ime(&mut self, event: &Ime) -> bool {
+        let Some(id) = self.selected.clone() else { return false };
+        let Some(handle) = self.handles.get(&id) else { return false };
+        match event {
+            Ime::Preedit(text, ..) => {
+                self.ime_preedit = text.clone();
+                self.status = if text.is_empty() { "输入法组合已清除".to_string() } else { format!("输入法组合：{text}") };
+            }
+            Ime::Commit(text) => {
+                self.ime_preedit.clear();
+                if !text.is_empty() {
+                    handle.send_raw(text.as_bytes().to_vec());
+                }
+            }
+            Ime::Disabled => self.ime_preedit.clear(),
+            Ime::Enabled | Ime::Select(_) => {}
+        }
+        true
     }
 
     fn check_updates(&mut self) {
@@ -2307,6 +2329,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         .child(tab_strip(state, kit))
         .child(col().key("terminal-surface").w_full().grow(1.0).min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_deep).padding(14.0)
             .focusable(true)
+            .ime_cursor()
             .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
             .on_wheel(|state: &mut State, event, _| {
                 let Some(id) = state.selected.clone() else { return false };
@@ -2417,7 +2440,7 @@ pub(crate) fn run() -> Result<()> {
             view,
         )
     };
-    let app = App::new(spec);
+    let app = App::new(spec).on_ime(|state: &mut State, event, _| state.handle_ime(event));
     let handle = app.handle();
     app.init(move || {
         let mut state = initial_state();
