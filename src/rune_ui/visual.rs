@@ -461,6 +461,12 @@ fn render_connection_center() {
         (1200, 850, 1.25, "menu"),
         (1440, 900, 1.25, "group"),
         (1440, 900, 1.25, "subgroups"),
+        (1500, 950, 1.25, "vnc-options"),
+        (1500, 950, 1.25, "rdp-options"),
+        #[cfg(feature = "remote-desktop")]
+        (1400, 880, 1.25, "vnc-fit"),
+        #[cfg(feature = "remote-desktop")]
+        (740, 590, 1.25, "vnc-crop"),
         (1800, 1125, 1.25, "workspace"),
         (1200, 810, 1.25, "workspace-small"),
         (1800, 1125, 1.25, "files-list"),
@@ -486,6 +492,16 @@ fn render_connection_center() {
                 }
             }
             "hops" | "forwards" => state.editor_preview(name),
+            "vnc-options" | "rdp-options" => {
+                state.set_protocol(if name == "vnc-options" {
+                    ProtocolPage::Vnc
+                } else {
+                    ProtocolPage::Rdp
+                });
+                state.editor_preview(name);
+            }
+            #[cfg(feature = "remote-desktop")]
+            "vnc-fit" | "vnc-crop" => viewer::test_pattern(&mut state, name == "vnc-crop"),
             "group" => state.open_group_editor(),
             "subgroups" => state.preview_subgroups(),
             "menu" => state.manager.popup = Some(manager::Popup::Session("demo-0".into())),

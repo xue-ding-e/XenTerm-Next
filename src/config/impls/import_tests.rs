@@ -186,6 +186,7 @@ fn portable_roundtrip_preserves_every_supported_session_field_across_keys_and_di
             last_used: Some("2026-01-02T03:04:05Z".into()),
             group: format!("Synthetic 分组 {id}"),
             kind,
+            remote_display: crate::config::RemoteDisplay::default(),
             local_distribution: format!("Synthetic-{id}"),
             local_working_dir: format!("/synthetic/{id}/workspace"),
             serial_port: format!("/dev/synthetic-tty-{index}"),
@@ -2272,6 +2273,12 @@ fn remote_desktop_kinds_serde_and_import_round_trip_without_transport_access() {
         saved.kind = kind;
         saved.port = expected_port;
         saved.host = "remote.example.invalid".into();
+        saved.remote_display = crate::config::RemoteDisplay {
+            mode: crate::config::DisplayMode::Original,
+            shared: false,
+            read_only: true,
+            encoding: crate::config::DesktopEncoding::Zrle,
+        };
         source.cache.sessions.push(saved.clone());
 
         let encoded = serde_json::to_value(&saved).unwrap();
@@ -2288,6 +2295,7 @@ fn remote_desktop_kinds_serde_and_import_round_trip_without_transport_access() {
         assert_eq!((preview.added, preview.skipped), (1, 0));
         assert_eq!(destination.import_json(&export).unwrap(), (1, 0));
         assert_eq!(destination.sessions()[0].kind, kind);
+        assert_eq!(destination.sessions()[0].remote_display, saved.remote_display);
         assert_eq!(destination.sessions()[0].port, expected_port);
         cleanup(&source);
         cleanup(&destination);

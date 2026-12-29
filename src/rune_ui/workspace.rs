@@ -582,10 +582,33 @@ fn status_line(state: &State, kit: &Kit) -> El {
     bar
 }
 
-pub(super) fn view(state: &State, kit: &Kit, (width, _height): (f32, f32)) -> El {
+pub(super) fn view(
+    state: &State,
+    kit: &Kit,
+    (width, _height): (f32, f32),
+    _scale: f32,
+    _full_screen: bool,
+) -> El {
     let kind = state.selected_session().map(|s| s.kind);
     let ssh = kind == Some(SessionKind::Ssh);
     let desktop = matches!(kind, Some(SessionKind::Rdp | SessionKind::Vnc));
+    #[cfg(feature = "remote-desktop")]
+    if desktop {
+        return col()
+            .key("desktop-shell")
+            .w_full()
+            .h_full()
+            .min_h(0.)
+            .child(super::viewer::desktop_view(
+                state,
+                kit,
+                width,
+                (_height - TITLEBAR - 32.).max(1.),
+                _scale,
+                _full_screen,
+            ))
+            .child(status_line(state, kit));
+    }
     let (l, r) = state.layout.widths(
         width,
         ssh,

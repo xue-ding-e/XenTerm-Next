@@ -1,0 +1,613 @@
+//! Framebuffer presentation in logical points. Input is always sent in
+//! remote pixels, relative to the displayed image, never the black bars.
+use super::theme::*;
+use super::*;
+use crate::config::{DesktopEncoding, DisplayMode, RemoteDisplay};
+use crate::remote_desktop::vnc::{spawn_vnc_with_options, VncEncodingPreference, VncOptions};
+use crate::remote_desktop::{
+    DesktopFrame, KeyEvent as DesktopKey, KeyModifiers, PixelFormat, PointerButton, PointerEvent,
+    RemoteDesktopInput as Input, RemoteDesktopOutput as Output,
+};
+use rune_kit::glyphs;
+
+const BAR: f32 = 40.;
+
+/// An offline pixel grid, never constructed by an application build.
+#[cfg(test)]
+pub(super) fn test_pattern(state: &mut State, crop: bool) {
+    let id = "desktop-sample".to_owned();
+    let mut session = Session::new_empty();
+    session.id = id.clone();
+    session.name = "VNC 显示样本".into();
+    session.kind = SessionKind::Vnc;
+    session.host = "192.0.2.100".into();
+    session.port = 5900;
+    state.store.borrow_mut().upsert(session);
+    state.refresh();
+    state.selected = Some(id.clone());
+    state.workspace = Workspace::Terminal;
+    state.open_tabs = vec![id.clone()];
+    let mut view = Desktop::new(RemoteDisplay {
+        mode: if crop {
+            DisplayMode::Crop
+        } else {
+            DisplayMode::Fit
+        },
+        read_only: true,
+        ..Default::default()
+    });
+    let (width, height) = (1024u32, 768u32);
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let ring = ((x as f32 - 512.).hypot(y as f32 - 384.) - 230.).abs() < 3.;
+            let color = if ring || x == 512 || y == 384 {
+                0x65d390
+            } else if x % 64 == 0 || y % 64 == 0 {
+                0x384253
+            } else if (x / 64 + y / 64) % 2 == 0 {
+                0x1a222e
+            } else {
+                0x212b39
+            };
+            rgba.extend_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8, 255]);
+        }
+    }
+    view.image = Some(rune::Pixels::from_rgba(width, height, rgba));
+    state.desktops.insert(id, view);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn viewport_modes_keep_native_aspect_and_use_device_pixels() {
+        for (width, height) in [(1400., 800.), (618., 855.), (512., 384.)] {
+            for mode in [DisplayMode::Fit, DisplayMode::Crop, DisplayMode::Original] {
+                let [x, y, w, h] = screen_rect(mode, (1024, 768), width, height, 1.25);
+                assert!((w / h - 4. / 3.).abs() < 0.001);
+                assert!((2. * x + w - width).abs() < 0.01 && (2. * y + h - height).abs() < 0.01);
+                match mode {
+                    DisplayMode::Fit => assert!(x >= -0.01 && y >= -0.01),
+                    DisplayMode::Crop => assert!(x <= 0.01 && y <= 0.01),
+                    DisplayMode::Original => assert!((w * 1.25 - 1024.).abs() < 0.01),
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct Desktop {
+    generation: uuid::Uuid,
+    preferences: RemoteDisplay,
+    image: Option<rune::Pixels>,
+    clipboard: Option<String>,
+    last_error: Option<String>,
+    position: (u32, u32),
+    dragging: bool,
+}
+
+impl Desktop {
+    fn new(preferences: RemoteDisplay) -> Self {
+        Self {
+            generation: uuid::Uuid::new_v4(),
+            preferences,
+            image: None,
+            clipboard: None,
+            last_error: None,
+            position: (0, 0),
+            dragging: false,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn connect_vnc(&mut self, session: Session) {
+        let id = session.id.clone();
+        let display = session.remote_display;
+        let options = VncOptions {
+            read_only: display.read_only,
+            shared: display.shared,
+            encoding: match display.encoding {
+                DesktopEncoding::Auto => VncEncodingPreference::Auto,
+                DesktopEncoding::Tight => VncEncodingPreference::Tight,
+                DesktopEncoding::Zrle => VncEncodingPreference::Zrle,
+                DesktopEncoding::Raw => VncEncodingPreference::Raw,
+            },
+        };
+        let (handle, mut outputs) = spawn_vnc_with_options(
+            self.runtime.handle(),
+            id.clone(),
+            session.host.clone(),
+            session.port,
+            (!session.password.is_empty()).then(|| session.password.as_str().to_owned()),
+            options,
+        );
+        self.vnc_handles.insert(id.clone(), handle);
+        let view = Desktop::new(display);
+        let generation = view.generation;
+        self.desktops.insert(id.clone(), view);
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id.clone());
+        }
+        self.select(id.clone());
+        self.workspace = Workspace::Terminal;
+        self.status = "正在连接 VNC".into();
+        let Some(app) = self.app_handle.clone() else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            // VNC rectangles are already assembled into complete frames. Keep
+            // just the newest frame while a UI delivery is outstanding.
+            let pending = Arc::new(Mutex::new(None));
+            while let Some(output) = outputs.recv().await {
+                let id = id.clone();
+                if let Output::Frame(frame) = output {
+                    if pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .replace(frame)
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    let waiting = Arc::clone(&pending);
+                    app.update(move |s: &mut State, tx| {
+                        let frame = waiting.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(frame) = frame {
+                            s.desktop_event(&id, generation, Output::Frame(frame));
+                        }
+                        tx.instant();
+                    });
+                } else {
+                    app.update(move |s: &mut State, tx| {
+                        s.desktop_event(&id, generation, output);
+                        tx.instant();
+                    });
+                }
+            }
+        });
+    }
+
+    fn desktop_event(&mut self, id: &str, generation: uuid::Uuid, event: Output) {
+        let Some(view) = self
+            .desktops
+            .get_mut(id)
+            .filter(|d| d.generation == generation)
+        else {
+            return;
+        };
+        match event {
+            Output::Connected(_) => {
+                self.status = "远程桌面已连接".into();
+            }
+            Output::Frame(frame) => {
+                if let Some(pixels) = pixels(frame) {
+                    view.image = Some(pixels);
+                }
+            }
+            Output::Resized(size) => {
+                self.status = format!("{} × {}", size.width, size.height);
+            }
+            Output::Error(error) => {
+                view.last_error = Some(error.to_string());
+            }
+            Output::Disconnected => {
+                self.vnc_handles.remove(id);
+                view.dragging = false;
+                view.clipboard = None;
+                self.layout.disconnected.insert(
+                    id.to_owned(),
+                    view.last_error
+                        .take()
+                        .unwrap_or_else(|| "远程桌面已断开".into()),
+                );
+            }
+            Output::Clipboard(text) => {
+                view.clipboard = Some(text);
+            }
+            Output::Cursor { .. } | Output::AuthenticationRequired(_) => {}
+        }
+    }
+
+    fn send_desktop(&self, input: Input) -> bool {
+        let Some(id) = self.selected.as_ref() else {
+            return false;
+        };
+        if !matches!(input, Input::Refresh)
+            && self
+                .desktops
+                .get(id)
+                .is_none_or(|d| d.preferences.read_only)
+        {
+            return false;
+        }
+        self.vnc_handles
+            .get(id)
+            .is_some_and(|h| h.send_input(input).is_ok())
+    }
+
+    fn readonly_desktop(&mut self) {
+        let Some(id) = self.selected.as_ref() else {
+            return;
+        };
+        let Some(view) = self.desktops.get_mut(id) else {
+            return;
+        };
+        let Some(handle) = self.vnc_handles.get(id) else {
+            return;
+        };
+        let next = !view.preferences.read_only;
+        if next && view.dragging {
+            let _ = handle.send_input(Input::Pointer(PointerEvent::move_to(
+                view.position.0,
+                view.position.1,
+            )));
+        }
+        if handle.set_read_only(next).is_ok() {
+            view.preferences.read_only = next;
+            view.dragging = false;
+        }
+    }
+
+    fn pointer(
+        &mut self,
+        pos: (u32, u32),
+        button: Option<PointerButton>,
+        pressed: bool,
+        wheel_delta: i32,
+    ) {
+        let Some(view) = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.desktops.get_mut(id))
+        else {
+            return;
+        };
+        if view.preferences.read_only {
+            return;
+        }
+        view.position = pos;
+        if let Some(PointerButton::Left) = button {
+            view.dragging = pressed;
+        }
+        self.send_desktop(Input::Pointer(PointerEvent {
+            x: pos.0,
+            y: pos.1,
+            button,
+            pressed,
+            wheel_delta,
+        }));
+    }
+
+    fn desktop_click(&mut self, pos: (u32, u32), button: PointerButton) {
+        self.pointer(pos, Some(button), true, 0);
+        self.pointer(pos, Some(button), false, 0);
+    }
+
+    fn desktop_key(&self, code: u32, pressed: bool) {
+        self.send_desktop(Input::Key(DesktopKey::new(
+            code,
+            pressed,
+            KeyModifiers::default(),
+        )));
+    }
+
+    pub(super) fn desktop_text(&self, value: &str) {
+        for ch in value.chars() {
+            let code = if ch as u32 <= 255 {
+                ch as u32
+            } else {
+                0x0100_0000 | ch as u32
+            };
+            self.desktop_key(code, true);
+            self.desktop_key(code, false);
+        }
+    }
+
+    fn desktop_chord(&self, e: &KeyEvent) -> bool {
+        let code = match &e.key {
+            Key::Text(_) | Key::Command(_) => 0,
+            Key::Enter => 0xff0d,
+            Key::Escape => 0xff1b,
+            Key::Backspace => 0xff08,
+            Key::Tab => 0xff09,
+            Key::Home => 0xff50,
+            Key::Left => 0xff51,
+            Key::Up => 0xff52,
+            Key::Right => 0xff53,
+            Key::Down => 0xff54,
+            Key::PageUp => 0xff55,
+            Key::PageDown => 0xff56,
+            Key::End => 0xff57,
+            Key::Insert => 0xff63,
+            Key::Delete => 0xffff,
+            Key::Function(n) if (1..=12).contains(n) => 0xffbd + u32::from(*n),
+            _ => return false,
+        };
+        // Rune delivers typed key strokes. Pair every press and release so a
+        // focus change never leaves Ctrl or Shift held on the remote desktop.
+        let mods = [
+            (e.mods.ctrl, 0xffe3),
+            (e.mods.alt, 0xffe9),
+            (e.mods.logo, 0xffeb),
+            (e.mods.shift, 0xffe1),
+        ];
+        for (held, key) in mods {
+            if held {
+                self.desktop_key(key, true);
+            }
+        }
+        match &e.key {
+            Key::Text(t) => self.desktop_text(t),
+            Key::Command(c) => self.desktop_text(&c.to_string()),
+            _ => {
+                self.desktop_key(code, true);
+                self.desktop_key(code, false);
+            }
+        }
+        for (held, key) in mods.into_iter().rev() {
+            if held {
+                self.desktop_key(key, false);
+            }
+        }
+        true
+    }
+}
+
+fn pixels(mut frame: DesktopFrame) -> Option<rune::Pixels> {
+    let (w, h) = (frame.size.width, frame.size.height);
+    let count = (w as usize).checked_mul(h as usize)?;
+    if count == 0 || count > 64 * 1024 * 1024 {
+        return None;
+    }
+    match frame.format {
+        PixelFormat::Bgra8 => {
+            for p in frame.pixels.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+        }
+        PixelFormat::Rgb8 => {
+            if frame.pixels.len() != count * 3 {
+                return None;
+            }
+            frame.pixels = frame
+                .pixels
+                .chunks_exact(3)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect();
+        }
+        PixelFormat::Rgba8 => {}
+    }
+    (frame.pixels.len() == count * 4).then(|| rune::Pixels::from_rgba(w, h, frame.pixels))
+}
+
+fn screen_rect(
+    mode: DisplayMode,
+    remote: (u32, u32),
+    width: f32,
+    height: f32,
+    dpi: f32,
+) -> [f32; 4] {
+    let (sw, sh) = (remote.0.max(1) as f32, remote.1.max(1) as f32);
+    let ratio = match mode {
+        DisplayMode::Fit => (width / sw).min(height / sh),
+        DisplayMode::Original => 1. / dpi.max(0.1),
+        DisplayMode::Crop => (width / sw).max(height / sh),
+    };
+    let (w, h) = (sw * ratio, sh * ratio);
+    [(width - w) / 2., (height - h) / 2., w, h]
+}
+
+fn image_surface(view: &Desktop, frame: &rune::Pixels, width: f32, height: f32, dpi: f32) -> El {
+    let remote = frame.size();
+    let [x, y, w, h] = screen_rect(view.preferences.mode, remote, width, height, dpi);
+    let pos = move |px: f32, py: f32| -> (u32, u32) {
+        let map = |v: f32, length: f32, extent: u32| {
+            ((v / length.max(0.01) * extent as f32).floor() as u32).min(extent.saturating_sub(1))
+        };
+        (map(px, w, remote.0), map(py, h, remote.1))
+    };
+    let mut image = el()
+        .size(w, h)
+        .key("terminal-surface")
+        .label("远程桌面画面")
+        .pixels(frame)
+        .focusable(true)
+        .ime_cursor()
+        .on_focus_change(|s: &mut State, on, _| s.layout.terminal_focus = on)
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", false));
+    if !view.preferences.read_only {
+        image = image
+            .on_key_preview(|s: &mut State, e, _| s.desktop_chord(e))
+            .on_pointer_move_local(move |s: &mut State, p, _| {
+                if !p.pressing {
+                    s.pointer(pos(p.x, p.y), None, false, 0);
+                }
+            })
+            .on_drag(move |s: &mut State, d, tx| {
+                if d.phase == Phase::Down {
+                    tx.focus("terminal-surface", false);
+                }
+                s.pointer(
+                    pos(d.x, d.y),
+                    Some(PointerButton::Left),
+                    d.phase != Phase::Up && !d.cancelled(),
+                    0,
+                );
+            })
+            .on_secondary_press_local(move |s: &mut State, p, _| {
+                s.desktop_click(pos(p.x, p.y), PointerButton::Right)
+            })
+            .on_middle_press(|s: &mut State| {
+                if let Some(view) = s.selected.as_ref().and_then(|id| s.desktops.get(id)) {
+                    s.desktop_click(view.position, PointerButton::Middle);
+                }
+            })
+            .on_wheel(move |s: &mut State, event, _| {
+                if event.dy == 0. {
+                    return false;
+                }
+                let point = pos(event.x, event.y);
+                s.pointer(point, None, false, if event.dy < 0. { 1 } else { -1 });
+                s.pointer(point, None, false, 0);
+                true
+            });
+    }
+    if view.preferences.mode == DisplayMode::Original {
+        col()
+            .w_full()
+            .h_full()
+            .scroll_xy()
+            .child(el().w(w.max(width)).h(h.max(height)).center().child(image))
+    } else {
+        el().w_full()
+            .h_full()
+            .clip_soft(0.)
+            .child(image.absolute(x, y))
+    }
+}
+
+fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
+    let mut bar = row()
+        .key("desktop-toolbar")
+        .w_full()
+        .h(BAR)
+        .gap(6.)
+        .items_center()
+        .px(10.)
+        .fill(Color::srgb(0x151515))
+        .child(rule());
+    for (mode, label) in [
+        (DisplayMode::Fit, "适应窗口"),
+        (DisplayMode::Original, "原始比例"),
+        (DisplayMode::Crop, "填充裁剪"),
+    ] {
+        let active = view.preferences.mode == mode;
+        bar = bar.child(
+            Button::new(label)
+                .variant(ButtonVariant::Ghost)
+                .skin_with(move |b| {
+                    if active {
+                        b.fill(selected()).ink(accent())
+                    } else {
+                        b
+                    }
+                })
+                .on_press(move |s: &mut State| {
+                    if let Some(d) = s.selected.as_ref().and_then(|id| s.desktops.get_mut(id)) {
+                        d.preferences.mode = mode;
+                    }
+                })
+                .build(kit)
+                .key(format!("display-{mode:?}")),
+        );
+    }
+    if width >= 780. {
+        if let Some(frame) = &view.image {
+            let (w, h) = frame.size();
+            bar = bar.child(text(format!("{w} × {h}")).font(kit.ty.ui).color(quiet()));
+        }
+    }
+    let read_only = view.preferences.read_only;
+    bar = bar.child(el().grow(1.)).child(
+        tool(if read_only { "只读" } else { "可控制" }, &glyphs::LOCK)
+            .on_press(State::readonly_desktop)
+            .build(kit)
+            .key("desktop-read-only"),
+    );
+    if width >= 555. {
+        bar = bar
+            .child(
+                icon_tool("读取远端剪贴板", &glyphs::COPY)
+                    .disabled(view.clipboard.is_none())
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        if let Some(content) = s
+                            .selected
+                            .as_ref()
+                            .and_then(|id| s.desktops.get(id))
+                            .and_then(|v| v.clipboard.as_ref())
+                        {
+                            tx.copy(content.clone());
+                        }
+                    })
+                    .build(kit),
+            )
+            .child(
+                icon_tool("发送本机剪贴板文本", &icons::SEND)
+                    .disabled(read_only)
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        let id = s.selected.clone();
+                        tx.read_clipboard(move |s: &mut State, data, _| {
+                            if s.selected == id && !data.text().is_empty() {
+                                s.send_desktop(Input::Clipboard(data.text().to_string()));
+                            }
+                        });
+                    })
+                    .build(kit),
+            );
+    }
+    bar.child(
+        icon_tool("刷新画面", &icons::REFRESH)
+            .on_press(|s: &mut State| {
+                s.send_desktop(Input::Refresh);
+            })
+            .build(kit),
+    )
+    .child(
+        icon_tool(if full { "退出全屏" } else { "全屏" }, &glyphs::FIT)
+            .on_press(move |_: &mut State, tx: &mut Tx| tx.set_full_screen(!full))
+            .build(kit),
+    )
+}
+
+pub(super) fn desktop_view(
+    state: &State,
+    kit: &Kit,
+    width: f32,
+    height: f32,
+    dpi: f32,
+    full: bool,
+) -> El {
+    let mut root = col()
+        .key("desktop-viewport")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .fill(Color::srgb(0x0a0a0a));
+    let Some((id, view)) = state
+        .selected
+        .as_ref()
+        .and_then(|id| state.desktops.get(id).map(|v| (id, v)))
+    else {
+        return root;
+    };
+    let h = (height - BAR).max(1.);
+    root = root.child(bar(view, kit, width, full));
+    let mut surface = el().key("desktop-canvas").w_full().h(h).clip_soft(0.);
+    if let Some(image) = &view.image {
+        surface = surface.child(image_surface(view, image, width, h, dpi));
+    }
+    if let Some(reason) = state.layout.disconnected.get(id) {
+        surface = surface.child(
+            col()
+                .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .padding(30.)
+                .gap(16.)
+                .center()
+                .fill(Color::BLACK.alpha(0.7))
+                .child(text(reason).font(kit.ty.ui).color(ink()).wrap())
+                .child(
+                    action("重新连接")
+                        .on_press(State::connect_selected)
+                        .build(kit),
+                ),
+        );
+    } else if view.image.is_none() {
+        surface = surface
+            .center()
+            .child(text("正在等待远程画面…").font(kit.ty.ui).color(quiet()));
+    }
+    root.child(surface)
+}

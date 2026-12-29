@@ -471,8 +471,14 @@ pub(in crate::rune_ui) fn overlay(
 ) {
     let (width, height) = size;
     let w = (width - 30.).clamp(270., 640.);
-    let h = (height - TITLEBAR - 20.).clamp(160., 548.);
-    let compact = w < 570. || h < 476.;
+    let preferred = if state.editor.page == Section::Basic && state.editor.kind == SessionKind::Ssh
+    {
+        548.
+    } else {
+        464.
+    };
+    let h = (height - TITLEBAR - 20.).clamp(160., preferred);
+    let compact = w < 570. || h < 462. || state.editor.message.is_some() && h < 500.;
     let mut menus = Vec::new();
     let d = &state.editor;
     let left = picker(state, kit, &mut menus, compact);

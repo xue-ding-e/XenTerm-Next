@@ -468,9 +468,90 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     )
 }
 
+fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
+    use crate::config::{DesktopEncoding, DisplayMode};
+    let d = &state.editor;
+    let mode = match d.display.mode {
+        DisplayMode::Fit => "fit",
+        DisplayMode::Original => "original",
+        DisplayMode::Crop => "crop",
+    };
+    let select = choice(
+        state,
+        kit,
+        layer,
+        "view-mode",
+        "显示模式",
+        &[
+            SelectOption::new("fit", "适应窗口"),
+            SelectOption::new("original", "原始比例"),
+            SelectOption::new("crop", "填充裁剪"),
+        ],
+        Some(mode),
+        |e, id| {
+            e.display.mode = match id {
+                "original" => DisplayMode::Original,
+                "crop" => DisplayMode::Crop,
+                _ => DisplayMode::Fit,
+            }
+        },
+    );
+    let mut body = col()
+        .w_full()
+        .gap(20.)
+        .child(labelled("显示模式", false, 78., select))
+        .child(control(kit, "只读模式", d.display.read_only, |e| {
+            e.display.read_only = !e.display.read_only
+        }));
+    if d.kind == SessionKind::Vnc {
+        let encoding = match d.display.encoding {
+            DesktopEncoding::Auto => "auto",
+            DesktopEncoding::Tight => "tight",
+            DesktopEncoding::Zrle => "zrle",
+            DesktopEncoding::Raw => "raw",
+        };
+        let select = choice(
+            state,
+            kit,
+            layer,
+            "vnc-encoding",
+            "编码偏好",
+            &[
+                SelectOption::new("auto", "自动协商"),
+                SelectOption::new("tight", "Tight"),
+                SelectOption::new("zrle", "ZRLE"),
+                SelectOption::new("raw", "Raw"),
+            ],
+            Some(encoding),
+            |e, id| {
+                e.display.encoding = match id {
+                    "tight" => DesktopEncoding::Tight,
+                    "zrle" => DesktopEncoding::Zrle,
+                    "raw" => DesktopEncoding::Raw,
+                    _ => DesktopEncoding::Auto,
+                }
+            },
+        );
+        body = body
+            .child(control(kit, "共享连接", d.display.shared, |e| {
+                e.display.shared = !e.display.shared
+            }))
+            .child(labelled("编码偏好", false, 78., select))
+            .child(hint(
+                kit,
+                "共享连接允许其他客户端同时访问桌面。关闭后，服务器可能断开其他客户端。",
+            ));
+    }
+    body.child(hint(
+        kit,
+        "只读模式会阻止向远程桌面发送键盘、鼠标和剪贴板内容。",
+    ))
+}
+
 pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     match state.editor.page {
         Section::Basic => unreachable!(),
+        Section::Display => display(state, kit, layer),
         Section::Transport => transport(state, kit, layer),
         Section::Hops => hops(state, kit, layer),
         Section::Proxy => proxy(state, kit),

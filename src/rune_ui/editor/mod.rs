@@ -16,6 +16,7 @@ pub(super) use form::overlay;
 enum Section {
     #[default]
     Basic,
+    Display,
     Transport,
     Init,
     Hops,
@@ -28,6 +29,7 @@ impl Section {
     fn label(self) -> &'static str {
         match self {
             Self::Basic => "基本信息",
+            Self::Display => "显示设置",
             Self::Transport => "连接设置",
             Self::Init => "初始化",
             Self::Hops => "跳板机",
@@ -120,6 +122,7 @@ pub(super) struct Editor {
     proxy_mode: ProxyMode,
     proxy: TextEdit,
     encoding: String,
+    display: crate::config::RemoteDisplay,
     vt100: bool,
     integration: bool,
     hops: Vec<String>,
@@ -161,6 +164,7 @@ impl Editor {
             saved_inline: !session.private_key_inline.is_empty(),
             note: TextEdit::new(&session.note),
             encoding: session.encoding.clone(),
+            display: session.remote_display,
             vt100: session.vt100_drawing,
             integration: !session.disable_shell_integration,
             proxy_mode: if session.proxy.is_empty() {
@@ -195,7 +199,7 @@ impl Editor {
         match self.kind {
             SessionKind::Ssh => &[Basic, Transport, Init, Hops, Proxy, Advanced, Other],
             SessionKind::Telnet => &[Basic, Transport, Init, Proxy, Other],
-            SessionKind::Rdp | SessionKind::Vnc => &[Basic],
+            SessionKind::Rdp | SessionKind::Vnc => &[Basic, Display],
             _ => &[Basic],
         }
     }
@@ -208,7 +212,9 @@ impl Editor {
                 .ok_or("这项连接已被移除，请重新选择。")?,
             None => Session::new_empty(),
         };
-        if self.kind == SessionKind::Ssh && self.username.text.trim().is_empty() {
+        if matches!(self.kind, SessionKind::Ssh | SessionKind::Rdp)
+            && self.username.text.trim().is_empty()
+        {
             return Err("请输入登录用户。".into());
         }
         if self.name.text.trim().is_empty() {
@@ -226,6 +232,7 @@ impl Editor {
             .filter(|p| *p > 0)
             .ok_or("端口应在 1 到 65535 之间。")?;
         result.kind = self.kind;
+        result.remote_display = self.display;
         result.name = self.name.text.trim().to_owned();
         result.group = self.group.clone();
         result.host = self.host.text.trim().to_owned();
@@ -342,7 +349,9 @@ impl State {
     #[cfg(test)]
     pub(super) fn editor_preview(&mut self, page: &str) {
         self.open_connection_editor();
-        if page == "hops" {
+        if page == "vnc-options" || page == "rdp-options" {
+            self.editor.page = Section::Display;
+        } else if page == "hops" {
             self.editor.page = Section::Hops;
             self.editor.hops = (1..13).map(|i| format!("demo-{i}")).collect();
         } else {

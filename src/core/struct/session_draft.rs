@@ -72,6 +72,7 @@ pub struct SessionDraft {
     pub flow_control: String,
     pub encoding: String,
     pub vt100_drawing: bool,
+    pub remote_display: crate::config::RemoteDisplay,
     pub disable_shell_integration: bool,
     pub note: String,
     /// Another saved session to tunnel through, or empty for a direct connection.
@@ -177,6 +178,7 @@ impl SessionDraft {
             flow_control: session.flow_control.clone(),
             encoding: session.encoding.clone(),
             vt100_drawing: session.vt100_drawing,
+            remote_display: session.remote_display,
             disable_shell_integration: session.disable_shell_integration,
             note: session.note.clone(),
             jump_session_id: session.jump_session_id.clone(),
@@ -374,6 +376,7 @@ impl SessionDraft {
             flow_control: self.flow_control.clone(),
             encoding: self.encoding.clone(),
             vt100_drawing: self.vt100_drawing,
+            remote_display: self.remote_display,
             forwards: self.forwards(),
             triggers: self.triggers(),
             disable_shell_integration: self.disable_shell_integration,

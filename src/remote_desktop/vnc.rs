@@ -22,7 +22,35 @@ use super::protocol::{
     RemoteDesktopSession, SessionId,
 };
 
+/// Preferred framebuffer encoding advertised during connection setup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VncEncodingPreference {
+    #[default]
+    Auto,
+    Tight,
+    Zrle,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VncOptions {
+    pub shared: bool,
+    pub read_only: bool,
+    pub encoding: VncEncodingPreference,
+}
+
+impl Default for VncOptions {
+    fn default() -> Self {
+        Self {
+            shared: true,
+            read_only: false,
+            encoding: VncEncodingPreference::Auto,
+        }
+    }
+}
+
 enum VncCommand {
+    SetReadOnly(bool),
     Input(RemoteDesktopInput),
     Close,
 }
@@ -43,6 +71,25 @@ pub fn spawn_vnc(
     port: u16,
     password: Option<String>,
 ) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
+    spawn_vnc_with_options(
+        runtime,
+        session_id,
+        host,
+        port,
+        password,
+        VncOptions::default(),
+    )
+}
+
+/// Starts a VNC worker with per-session connection and input options.
+pub fn spawn_vnc_with_options(
+    runtime: &Handle,
+    session_id: impl Into<SessionId>,
+    host: impl Into<String>,
+    port: u16,
+    password: Option<String>,
+    options: VncOptions,
+) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
     let session_id = session_id.into();
     let (commands, command_rx) = unbounded_channel();
     let (outputs, output_rx) = unbounded_channel();
@@ -51,7 +98,7 @@ pub fn spawn_vnc(
     let panic_outputs = outputs.clone();
     runtime.spawn(async move {
         let result = std::panic::AssertUnwindSafe(run_vnc(
-            worker_id, host, port, password, command_rx, outputs,
+            worker_id, host, port, password, options, command_rx, outputs,
         ))
         .catch_unwind()
         .await;
@@ -69,6 +116,15 @@ pub fn spawn_vnc(
         },
         output_rx,
     )
+}
+
+impl VncSession {
+    /// Queues a session-only change in the same order as input commands.
+    pub fn set_read_only(&self, value: bool) -> Result<(), RemoteDesktopError> {
+        self.commands
+            .send(VncCommand::SetReadOnly(value))
+            .map_err(|_| RemoteDesktopError::Closed)
+    }
 }
 
 impl RemoteDesktopSession for VncSession {
@@ -98,6 +154,7 @@ async fn run_vnc(
     host: String,
     port: u16,
     password: Option<String>,
+    options: VncOptions,
     mut commands: UnboundedReceiver<VncCommand>,
     outputs: UnboundedSender<RemoteDesktopOutput>,
 ) {
@@ -111,14 +168,30 @@ async fn run_vnc(
     };
 
     let password = password.unwrap_or_default();
-    let connector = VncConnector::new(stream)
+    let mut connector = VncConnector::new(stream)
         .set_auth_method(async move { Ok(password) })
-        .allow_shared(true)
-        .set_pixel_format(PixelFormat::bgra())
-        .add_encoding(VncEncoding::Tight)
-        .add_encoding(VncEncoding::Zrle)
-        .add_encoding(VncEncoding::CopyRect)
-        .add_encoding(VncEncoding::Raw)
+        .allow_shared(options.shared)
+        .set_pixel_format(PixelFormat::bgra());
+    // vnc-rs advertises encodings in insertion order. Always include Raw once.
+    let encodings: &[VncEncoding] = match options.encoding {
+        VncEncodingPreference::Auto => &[
+            VncEncoding::Tight,
+            VncEncoding::Zrle,
+            VncEncoding::CopyRect,
+            VncEncoding::Raw,
+        ],
+        VncEncodingPreference::Tight => {
+            &[VncEncoding::Tight, VncEncoding::CopyRect, VncEncoding::Raw]
+        }
+        VncEncodingPreference::Zrle => {
+            &[VncEncoding::Zrle, VncEncoding::CopyRect, VncEncoding::Raw]
+        }
+        VncEncodingPreference::Raw => &[VncEncoding::Raw, VncEncoding::CopyRect],
+    };
+    for &encoding in encodings {
+        connector = connector.add_encoding(encoding);
+    }
+    let connector = connector
         .add_encoding(VncEncoding::DesktopSizePseudo)
         .add_encoding(VncEncoding::CursorPseudo);
     let state = match connector.build() {
@@ -152,6 +225,7 @@ async fn run_vnc(
         }
     };
 
+    let mut read_only = options.read_only;
     let mut size = DesktopSize::new(0, 0);
     let mut framebuffer = Vec::new();
     let _ = outputs.send(RemoteDesktopOutput::Connected(RemoteDesktopInfo {
@@ -164,20 +238,33 @@ async fn run_vnc(
         tokio::select! {
             command = commands.recv() => {
                 match command {
+                    Some(VncCommand::SetReadOnly(value)) => read_only = value,
                     Some(VncCommand::Input(input)) => {
+                        if read_only && matches!(
+                            input,
+                            RemoteDesktopInput::Key(_)
+                                | RemoteDesktopInput::Pointer(_)
+                                | RemoteDesktopInput::Clipboard(_)
+                                | RemoteDesktopInput::Resize(_)
+                        ) {
+                            continue;
+                        }
                         if let Err(error) = apply_input(&client, input, size).await {
                             emit_error(&outputs, error);
                         }
                     }
-                    Some(VncCommand::Close) | None => {
-                        let _ = client.close().await;
-                        break;
-                    }
+                    Some(VncCommand::Close) | None => break,
                 }
             }
+            _ = outputs.closed() => break,
             event = client.poll_event() => {
                 match event {
-                    Ok(Some(event)) => handle_event(event, &outputs, &mut size, &mut framebuffer),
+                    Ok(Some(event)) => {
+                        if let Err(error)=handle_event(event,&outputs,&mut size,&mut framebuffer) {
+                            emit_error(&outputs,error);
+                            break;
+                        }
+                    }
                     Ok(None) => tokio::time::sleep(Duration::from_millis(4)).await,
                     Err(error) => {
                         emit_error(&outputs, RemoteDesktopError::Protocol(error.to_string()));
@@ -187,6 +274,7 @@ async fn run_vnc(
             }
         }
     }
+    let _ = client.close().await;
     let _ = outputs.send(RemoteDesktopOutput::Disconnected);
 }
 
@@ -261,18 +349,52 @@ fn handle_event(
     outputs: &UnboundedSender<RemoteDesktopOutput>,
     size: &mut DesktopSize,
     framebuffer: &mut Vec<u8>,
-) {
+) -> Result<(), RemoteDesktopError> {
     match event {
         VncEvent::SetResolution(screen) => {
             *size = DesktopSize::new(u32::from(screen.width), u32::from(screen.height));
+            if frame_len(*size) == 0 || frame_len(*size) > 8192 * 4320 * 4 {
+                return Err(RemoteDesktopError::Protocol(
+                    "unsupported VNC framebuffer size".into(),
+                ));
+            }
             *framebuffer = vec![0; frame_len(*size)];
             let _ = outputs.send(RemoteDesktopOutput::Resized(*size));
         }
         VncEvent::RawImage(rect, data) => {
+            check_region(*size, rect)?;
             copy_rect(*size, framebuffer, rect, &data);
             emit_frame(outputs, *size, framebuffer);
         }
+        VncEvent::JpegImage(rect, data) => {
+            check_region(*size, rect)?;
+            let mut reader = image::ImageReader::with_format(
+                std::io::Cursor::new(data),
+                image::ImageFormat::Jpeg,
+            );
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(u32::from(rect.width));
+            limits.max_image_height = Some(u32::from(rect.height));
+            limits.max_alloc = Some(160 * 1024 * 1024);
+            reader.limits(limits);
+            let image = reader
+                .decode()
+                .map_err(|_| RemoteDesktopError::Protocol("invalid Tight image".into()))?;
+            if image.width() != u32::from(rect.width) || image.height() != u32::from(rect.height) {
+                return Err(RemoteDesktopError::Protocol(
+                    "unexpected Tight image dimensions".into(),
+                ));
+            }
+            let mut pixels = image.into_rgba8().into_raw();
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            copy_rect(*size, framebuffer, rect, &pixels);
+            emit_frame(outputs, *size, framebuffer);
+        }
         VncEvent::Copy(destination, source) => {
+            check_region(*size, source)?;
+            check_region(*size, destination)?;
             copy_framebuffer_rect(*size, framebuffer, destination, source);
             emit_frame(outputs, *size, framebuffer);
         }
@@ -286,11 +408,23 @@ fn handle_event(
         VncEvent::Text(value) => {
             let _ = outputs.send(RemoteDesktopOutput::Clipboard(value));
         }
-        VncEvent::Error(message) => emit_error(outputs, RemoteDesktopError::Protocol(message)),
-        VncEvent::SetPixelFormat(_) | VncEvent::JpegImage(_, _) | VncEvent::Bell => {}
+        VncEvent::Error(message) => return Err(RemoteDesktopError::Protocol(message)),
+        VncEvent::SetPixelFormat(_) | VncEvent::Bell => {}
         VncEvent::DesktopUpdate(_) => {}
         _ => {}
     }
+    Ok(())
+}
+
+fn check_region(size: DesktopSize, rect: Rect) -> Result<(), RemoteDesktopError> {
+    if u32::from(rect.x) + u32::from(rect.width) > size.width
+        || u32::from(rect.y) + u32::from(rect.height) > size.height
+    {
+        return Err(RemoteDesktopError::Protocol(
+            "VNC update exceeds the current viewport".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn frame_len(size: DesktopSize) -> usize {

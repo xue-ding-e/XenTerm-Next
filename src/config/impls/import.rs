@@ -54,6 +54,7 @@ fn compatibility_warnings(value: &serde_json::Value) -> Result<Vec<ImportWarning
         .cloned()
         .collect();
     supported.insert("jump_session_ids".into()); // Omitted when empty in v1 exports.
+    supported.insert("remote_display".into()); // Defaults are omitted for older profiles.
     let mut warnings = Vec::new();
     let ignored_settings = value.as_object().map_or(0, |object| {
         object

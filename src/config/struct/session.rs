@@ -99,7 +99,52 @@ impl AuthMethod {
     }
 }
 
-/// A single saved SSH target.
+/// Scale locally without changing the remote screen resolution. The original
+/// mode scrolls a native-size canvas, while Crop fills and clips the viewport.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    #[default]
+    Fit,
+    Original,
+    Crop,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopEncoding {
+    #[default]
+    Auto,
+    Tight,
+    Zrle,
+    Raw,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RemoteDisplay {
+    pub mode: DisplayMode,
+    pub shared: bool,
+    pub read_only: bool,
+    pub encoding: DesktopEncoding,
+}
+
+impl Default for RemoteDisplay {
+    fn default() -> Self {
+        Self {
+            mode: DisplayMode::Fit,
+            shared: true,
+            read_only: false,
+            encoding: DesktopEncoding::Auto,
+        }
+    }
+}
+
+impl RemoteDisplay {
+    fn is_default(&self) -> bool { *self == Self::default() }
+}
+
+/// A single saved connection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -142,6 +187,8 @@ pub struct Session {
     /// SSH (default), Serial, or Telnet. Absent in old config files → Ssh.
     #[serde(default)]
     pub kind: SessionKind,
+    #[serde(default, skip_serializing_if = "RemoteDisplay::is_default")]
+    pub remote_display: RemoteDisplay,
 
     /// WSL distribution and startup directory for generated local sessions.
     /// The directory defaults to the selected distribution user's home (`~`).
@@ -256,6 +303,7 @@ impl Session {
             last_used: None,
             group: String::new(),
             kind: SessionKind::Ssh,
+            remote_display: RemoteDisplay::default(),
             local_distribution: String::new(),
             local_working_dir: String::new(),
             serial_port: String::new(),

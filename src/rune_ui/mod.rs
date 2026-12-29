@@ -15,6 +15,8 @@ mod icons;
 mod manager;
 mod theme;
 mod terminal_grid;
+#[cfg(feature = "remote-desktop")]
+mod viewer;
 
 #[cfg(test)]
 mod visual;
@@ -43,9 +45,7 @@ use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::sftp::browser_state::SftpBrowserState;
 use crate::terminal::{BuiltScreen, TermBuffer};
 #[cfg(feature = "remote-desktop")]
-use crate::remote_desktop::{DesktopFrame, KeyEvent as DesktopKeyEvent, RemoteDesktopInput, RemoteDesktopOutput, RemoteDesktopSession};
-#[cfg(feature = "remote-desktop")]
-use crate::remote_desktop::vnc::{spawn_vnc, VncSession};
+use crate::remote_desktop::{RemoteDesktopSession, vnc::VncSession};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1600.0, 900.0);
 const TERMINAL_CELL_WIDTH: f32 = 7.2;
@@ -169,7 +169,7 @@ struct State {
     #[cfg(feature = "remote-desktop")]
     vnc_handles: HashMap<String, VncSession>,
     #[cfg(feature = "remote-desktop")]
-    desktop_pixels: HashMap<String, rune::Pixels>,
+    desktops: HashMap<String, viewer::Desktop>,
     groups: Vec<GroupItem>,
     manager: Manager,
     protocol_page: ProtocolPage,
@@ -232,7 +232,7 @@ impl State {
             #[cfg(feature = "remote-desktop")]
             vnc_handles: HashMap::new(),
             #[cfg(feature = "remote-desktop")]
-            desktop_pixels: HashMap::new(),
+            desktops: HashMap::new(),
             groups: Vec::new(),
             manager: Manager::default(),
             protocol_page: ProtocolPage::Ssh,
@@ -512,6 +512,11 @@ impl State {
             return;
         }
 
+        if matches!(session.kind,SessionKind::Vnc|SessionKind::Rdp) &&
+            (!session.proxy.trim().is_empty() || !session.jump_session_id.trim().is_empty() || !session.jump_session_ids.is_empty()){
+            self.status="当前远程桌面尚不支持此代理或跳板路由，已阻止直连。".into();
+            return;
+        }
         if session.kind == SessionKind::Rdp {
             self.status = "RDP 连接 worker 尚未接入，配置可以先保存".to_string();
             return;
@@ -602,64 +607,6 @@ impl State {
         });
     }
 
-    #[cfg(feature = "remote-desktop")]
-    fn connect_vnc(&mut self, session: Session) {
-        let id = session.id.clone();
-        let (handle, mut outputs) = spawn_vnc(
-            self.runtime.handle(),
-            id.clone(),
-            session.host.clone(),
-            session.port,
-            (!session.password.is_empty()).then(|| session.password.as_str().to_string()),
-        );
-        self.vnc_handles.insert(id.clone(), handle);
-        if !self.open_tabs.iter().any(|tab| tab == &id) {
-            self.open_tabs.push(id.clone());
-        }
-        self.selected = Some(id.clone());
-        self.workspace = Workspace::Terminal;
-        self.status = "正在连接 VNC".to_string();
-        let app = self.app_handle.clone();
-        self.runtime.spawn(async move {
-            while let Some(output) = outputs.recv().await {
-                let Some(app) = app.clone() else { break };
-                let event_tab = id.clone();
-                app.update(move |state, tx| {
-                    state.apply_remote_desktop_event(&event_tab, output);
-                    tx.instant();
-                });
-            }
-        });
-    }
-
-    #[cfg(feature = "remote-desktop")]
-    fn apply_remote_desktop_event(&mut self, tab_id: &str, output: RemoteDesktopOutput) {
-        match output {
-            RemoteDesktopOutput::Connected(info) => {
-                self.status = format!("VNC 已连接 {}", info.protocol);
-            }
-            RemoteDesktopOutput::Resized(size) => {
-                self.status = format!("VNC 画面 {}×{}", size.width, size.height);
-            }
-            RemoteDesktopOutput::Frame(frame) => {
-                self.desktop_pixels.insert(tab_id.to_string(), pixels_from_frame(&frame));
-                self.status = "VNC 画面已更新".to_string();
-            }
-            RemoteDesktopOutput::Clipboard(value) => {
-                self.status = format!("VNC 剪贴板已更新（{} 字符）", value.chars().count());
-            }
-            RemoteDesktopOutput::Error(error) => {
-                self.status = format!("VNC 错误: {error}");
-            }
-            RemoteDesktopOutput::Disconnected => {
-                self.vnc_handles.remove(tab_id);
-                self.layout.disconnected.insert(tab_id.to_owned(),"VNC 已断开".into());
-                self.status = "VNC 已断开，标签页已保留".to_string();
-            }
-            RemoteDesktopOutput::Cursor { .. } | RemoteDesktopOutput::AuthenticationRequired(_) => {}
-        }
-    }
-
     fn submit_command(&mut self) {
         let command = self.command_edit.text.trim().to_string();
         if command.is_empty() {
@@ -715,29 +662,6 @@ impl State {
                 }
             });
             return true;
-        }
-        #[cfg(feature = "remote-desktop")]
-        if let Some(handle) = self.vnc_handles.get(&session_id) {
-            let code = match &event.key {
-                Key::Text(value) => value.chars().next().map(u32::from),
-                Key::Enter => Some(0xFF0D),
-                Key::Escape => Some(0xFF1B),
-                Key::Backspace => Some(0xFF08),
-                Key::Tab => Some(0xFF09),
-                Key::Up => Some(0xFF52),
-                Key::Down => Some(0xFF54),
-                Key::Left => Some(0xFF51),
-                Key::Right => Some(0xFF53),
-                _ => None,
-            };
-            if let Some(code) = code {
-                let _ = handle.send_input(RemoteDesktopInput::Key(DesktopKeyEvent::new(
-                    code,
-                    true,
-                    Default::default(),
-                )));
-                return true;
-            }
         }
         let Some(handle) = self.handles.get(&session_id) else { return false };
         let key = match &event.key {
@@ -801,6 +725,11 @@ impl State {
             return false;
         }
         let Some(id) = self.selected.clone() else { return false };
+        #[cfg(feature = "remote-desktop")]
+        if self.desktops.contains_key(&id){
+            if let Ime::Commit(text)=event{self.desktop_text(text);}
+            return true;
+        }
         let Some(handle) = self.handles.get(&id) else { return false };
         match event {
             Ime::Preedit(text, ..) => {
@@ -1133,7 +1062,7 @@ impl State {
         self.terminal_outputs.remove(&id);
         self.terminal_sizes.remove(&id);
         #[cfg(feature = "remote-desktop")]
-        self.desktop_pixels.remove(&id);
+        self.desktops.remove(&id);
         if self.selected.as_deref() == Some(id.as_str()) {
             self.selected = self.open_tabs.last().cloned();
         }
@@ -1243,17 +1172,6 @@ fn render_grid(state:&State,screen:&BuiltScreen,kit:&Kit)->El {
     let visible_rows=state.selected.as_ref().and_then(|id|state.terminal_sizes.get(id))
         .map(|&(_,rows)|i32::from(rows)).unwrap_or(screen.rows_used);
     terminal_grid::terminal_grid(screen,kit,matches.as_deref().unwrap_or_default(),visible_rows)
-}
-
-#[cfg(feature = "remote-desktop")]
-fn pixels_from_frame(frame: &DesktopFrame) -> rune::Pixels {
-    let mut rgba = frame.pixels.clone();
-    if matches!(frame.format, crate::remote_desktop::PixelFormat::Bgra8) {
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-    }
-    rune::Pixels::from_rgba(frame.size.width, frame.size.height, rgba)
 }
 
 fn tunnel_panel(state: &State, kit: &Kit) -> El {
@@ -1559,18 +1477,6 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
 fn terminal_surface(state:&State,kit:&Kit)->El {
     let active_screen = state.selected.as_deref().and_then(|id| state.terminal_screens.get(id));
     let active_output = state.selected.as_deref().and_then(|id| state.terminal_outputs.get(id)).map(String::as_str).unwrap_or("");
-    #[cfg(feature = "remote-desktop")]
-    let active_pixels = state.selected.as_deref().and_then(|id| state.desktop_pixels.get(id)).cloned();
-    #[cfg(feature = "remote-desktop")]
-    let terminal_content = if let Some(pixels) = active_pixels {
-        el().key("remote-desktop-surface").w_full().h_full().pixels(&pixels)
-    } else {
-        match active_screen {
-            Some(screen) => render_grid(state,screen,kit),
-            None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
-        }
-    };
-    #[cfg(not(feature = "remote-desktop"))]
     let terminal_content = match active_screen {
         Some(screen) => render_grid(state,screen,kit),
         None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
@@ -1642,7 +1548,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let bar = chrome::titlebar(state, &kit, cx);
     let body = match state.workspace {
         Workspace::Manager => manager::workspace(state, &kit, cx.window_width()),
-        Workspace::Terminal => workspace::view(state, &kit, cx.window_size()),
+        Workspace::Terminal => workspace::view(state, &kit, cx.window_size(),cx.env().scale,cx.is_full_screen()),
     };
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
