@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextArea, TextInput};
+use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TableStyle, TextArea, TextInput};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
@@ -31,7 +31,7 @@ use crate::remote_desktop::{DesktopFrame, KeyEvent as DesktopKeyEvent, RemoteDes
 #[cfg(feature = "remote-desktop")]
 use crate::remote_desktop::vnc::{spawn_vnc, VncSession};
 
-const RUNE_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
+const RUNE_WINDOW_SIZE: (f32, f32) = (1600.0, 900.0);
 const TERMINAL_CELL_WIDTH: f32 = 8.0;
 const TERMINAL_CELL_HEIGHT: f32 = 18.0;
 const TERMINAL_SURFACE_PADDING: f32 = 28.0;
@@ -2220,7 +2220,7 @@ fn protocol_matches(page: ProtocolPage, kind: SessionKind) -> bool {
 
 fn protocol_tabs(state: &State, kit: &Kit) -> El {
     let pages = [ProtocolPage::Ssh, ProtocolPage::Rdp, ProtocolPage::Telnet, ProtocolPage::Forward, ProtocolPage::Vnc];
-    TabStrip::<State>::new("protocol-tabs", TabOrientation::Horizontal)
+    let tabs = TabStrip::<State>::new("protocol-tabs", TabOrientation::Horizontal)
         .tabs(pages.into_iter().map(|page| {
             TabItem::<State>::new(page.label(), page.label()).closable(false)
         }))
@@ -2246,6 +2246,14 @@ fn protocol_tabs(state: &State, kit: &Kit) -> El {
         })
         .build(kit)
         .key("protocol-tabs")
+        .h_full();
+    row()
+        .key("protocol-bar")
+        .w_full()
+        .h(52.0)
+        .padding(8.0)
+        .fill(kit.c.bg_deep)
+        .child(tabs)
 }
 
 fn filtered_groups(state: &State) -> Vec<GroupItem> {
@@ -2271,14 +2279,18 @@ fn filtered_groups(state: &State) -> Vec<GroupItem> {
 
 fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
     let search = TextInput::new(&state.session_search)
-        .label("搜索")
         .placeholder("搜索会话或地址")
         .on_edit(|state: &mut State| &mut state.session_search)
         .build(kit)
         .key("session-search");
-    let header = row()
+    let header = col()
         .w_full()
-        .gap(6.0)
+        .gap(8.0)
+        .child(row().w_full().gap(6.0)
+            .child(Button::new("☰ 收起").variant(ButtonVariant::GhostMuted).build(kit).h(34.0))
+            .child(Button::new("刷新").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit).h(34.0))
+            .child(Button::new("+ 分组").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| state.open_group_editor()).build(kit).h(34.0))
+            .child(Button::new("+ SSH").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| state.open_connection_editor()).build(kit).h(34.0)))
         .child(search);
     groups.iter().map(|group| group_section(state, group, kit))
         .fold(Sidebar::new().label("全部").header(header), |sidebar, section| sidebar.child(section))
@@ -2366,11 +2378,15 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
                                 state.select(connect_id.clone());
                                 state.connect_selected();
                             })
-                            .build(&cell_kit))
+                             .build(&cell_kit)
+                             .h(40.0)
+                             .w(72.0))
                         .child(Button::new("编辑")
                             .variant(ButtonVariant::GhostMuted)
                             .on_press(move |state: &mut State| state.edit_connection(edit_id.clone()))
-                            .build(&cell_kit)))
+                             .build(&cell_kit)
+                             .h(40.0)
+                             .w(52.0)))
                 }
                 _ => Cell::text(""),
             }
@@ -2378,6 +2394,7 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
         .on_select(|state: &mut State, id, _| state.select(id.to_string()))
         .on_open(|state: &mut State, id, _| { state.select(id.to_string()); state.connect_selected(); })
         .on_sort(|_: &mut State, _: &str, _: SortDir, _| {})
+        .style(TableStyle { row_height: 54.0, header_height: 48.0, cell_pad: 14.0, ..TableStyle::from_kit(kit) })
         .zebra(true)
         .build(state, kit)
         .w_full()
@@ -2392,15 +2409,16 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
     let toolbar = row()
         .key("manager-toolbar")
         .w_full()
-        .h(44.0)
-        .gap(8.0)
+        .h(52.0)
+        .gap(10.0)
         .center_y()
-        .child(Button::new("全部").variant(if state.browse_scope == BrowseScope::All { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::All).build(kit))
-        .child(Button::new("收藏").variant(if state.browse_scope == BrowseScope::Favorites { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Favorites).build(kit))
-        .child(Button::new("最近").variant(if state.browse_scope == BrowseScope::Recent { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Recent).build(kit))
-        .child(Button::new("+ 分组").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.open_group_editor()).build(kit).w(76.0))
+        .child(text("最近连接").font(kit.ty.body_medium).color(kit.c.text_base))
+        .child(el().w(16.0))
+        .child(Button::new("全部").variant(if state.browse_scope == BrowseScope::All { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::All).build(kit).h(36.0))
+        .child(Button::new("收藏").variant(if state.browse_scope == BrowseScope::Favorites { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Favorites).build(kit).h(36.0))
+        .child(Button::new("最近").variant(if state.browse_scope == BrowseScope::Recent { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Recent).build(kit).h(36.0))
         .child(el().grow(1.0))
-        .child(Button::new("刷新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit))
+        .child(Button::new("刷新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit).h(36.0))
         .child(Button::new(new_label)
             .variant(ButtonVariant::Contrast)
             .skin_with(|skin: ButtonSkin| skin
@@ -2408,9 +2426,9 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
                 .ink(Color::WHITE)
                 .icon(Color::WHITE))
             .on_press(|state: &mut State| state.open_connection_editor())
-            .build(kit));
-    row().key("manager-body").w_full().h_full().gap(12.0)
-        .child(col().key("manager-sidebar").w(300.0).h_full().child(session_sidebar(state, &groups, kit)))
+            .build(kit).h(36.0).min_w(132.0));
+    row().key("manager-body").w_full().h_full().gap(16.0)
+        .child(col().key("manager-sidebar").w(316.0).h_full().child(session_sidebar(state, &groups, kit)))
         .child(col().key("manager-content").w_full().h_full().grow(1.0).gap(12.0)
             .child(toolbar)
             .child(connection_table(state, &groups, kit)))
@@ -2419,26 +2437,29 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
 fn workspace_rail(state: &State, kit: &Kit) -> El {
     col()
         .key("workspace-rail")
-        .w(58.0)
+        .w(72.0)
         .h_full()
-        .gap(8.0)
+        .gap(10.0)
         .padding(8.0)
         .fill(kit.c.bg_deep)
         .child(Button::new("连")
             .variant(if state.workspace == Workspace::Manager { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
             .on_press(|state: &mut State| state.show_manager())
             .build(kit)
+            .h(40.0)
             .key("rail-manager"))
         .child(Button::new("终")
             .variant(if state.workspace == Workspace::Terminal { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
             .on_press(|state: &mut State| state.show_terminal())
             .build(kit)
+            .h(40.0)
             .key("rail-terminal"))
         .child(el().grow(1.0))
         .child(Button::new("设")
             .variant(ButtonVariant::GhostMuted)
             .on_press(|state: &mut State| state.status = "设置工作台正在接入".to_string())
             .build(kit)
+            .h(40.0)
             .key("rail-settings"))
 }
 
