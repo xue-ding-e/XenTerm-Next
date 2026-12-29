@@ -424,6 +424,26 @@ impl State {
         }
     }
 
+    fn upload_sftp_files(&mut self, files: &[std::path::PathBuf]) {
+        let Some(id) = self.selected.clone() else { return };
+        let Some(remote_dir) = self.sftp_views.get(&id).map(|view| view.path.clone()) else { return };
+        if files.is_empty() || !self.sftp_handles.contains_key(&id) {
+            return;
+        }
+        let mut jobs = Vec::new();
+        if let Some(view) = self.sftp_views.get_mut(&id) {
+            for file in files {
+                jobs.push((file.clone(), view.browser.transfer_queue_mut().enqueue_upload(file, &remote_dir)));
+            }
+            view.status = format!("已加入 {} 个上传任务", jobs.len());
+        }
+        if let Some(handle) = self.sftp_handles.get(&id) {
+            for (file, _) in &jobs {
+                handle.upload(file.clone(), remote_dir.clone());
+            }
+        }
+    }
+
     fn resize_terminal_tab(&mut self, id: &str, width: f32, height: f32) {
         if !self.handles.contains_key(id) {
             return;
@@ -1503,6 +1523,11 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
         .radius(kit.radius.md)
         .fill(kit.c.layer_01)
         .padding(12.0)
+        .accepts_files(|path| path.is_file())
+        .on_drop_hover(|state: &mut State, over, _| {
+            state.status = if over { "松开以上传到当前远程目录" } else { "" }.to_string();
+        })
+        .on_drop_files(|state: &mut State, files, _| state.upload_sftp_files(files))
         .child(row().w_full().center_y().child(text(format!("{title} {path}")).font(kit.ty.ui_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(text(format!("{queue_size} 个传输")).font(kit.ty.text_xsmall).color(kit.c.text_faint)).child(back).child(forward).child(up).child(refresh))
         .child(row().w_full().gap(6.0).child(search).child(Button::new("应用").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.apply_sftp_search()).build(kit)))
         .child(body)
