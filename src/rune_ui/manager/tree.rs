@@ -64,8 +64,9 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
         .child(controls)
         .child(
             el().pin(Some(8.), None, Some(8.), Some(0.))
-                .h(HAIRLINE)
-                .fill(Color::srgb(0x404040)),
+                .h(1.6)
+                .offset(0., 1.6)
+                .fill(Color::srgb(0x303030)),
         )
 }
 
@@ -234,7 +235,7 @@ fn disclosure(
         .min_w(0.)
         .h(TOOL)
         .radius(6.)
-        .gap(5.)
+        .gap(6.4)
         .px(7.)
         .items_center()
         .role("button")
@@ -387,8 +388,8 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
             state,
             kit,
             Popup::Tree,
-            icon_button("分组设置", &icons::SETTINGS)
-                .side(22.)
+            compact_icon("分组设置", &icons::PREFERENCES, 11.)
+                .side(21.)
                 .skin_with(|s| s.icon(quiet()))
                 .build(kit),
         ));
@@ -481,5 +482,5 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
         .h_full()
         .min_h(0.)
         .child(sidebar)
-        .child(right_rule())
+        .child(right_rule().fill(Color::srgb(0x2d2d2d)))
 }

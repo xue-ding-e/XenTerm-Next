@@ -194,7 +194,9 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         state,
         kit,
         Popup::Settings,
-        icon_button("设置", &icons::SETTINGS).side(28.).build(kit),
+        icon_button("设置", &icons::PREFERENCES)
+            .side(28.)
+            .build(kit),
     ));
     let available = cx.window_width()
         - reserved
@@ -258,6 +260,11 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
             30.
         };
         let button = Button::new(page.label())
+            .label_with(move |_, ink| {
+                text(page.label())
+                    .font(ui(12., if active { 470. } else { 400. }).lh(18.))
+                    .color(ink)
+            })
             .variant(ButtonVariant::Ghost)
             .skin_with(move |s| s.ink(color).hover(Color::WHITE.alpha(0.045)))
             .on_press(move |s: &mut State| s.set_protocol(page))
@@ -265,7 +272,7 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
             .key(format!("protocol-{}", page.label()))
             .size(tab_width, PROTOCOL)
             .px(0.)
-            .pt(6.4)
+            .pt(4.8)
             .radius(0.);
         if active {
             button.child(
@@ -294,7 +301,7 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
             state,
             kit,
             Popup::Protocol,
-            icon_button("列表设置", &icons::SETTINGS)
+            compact_icon("列表设置", &icons::SETTINGS, 13.)
                 .size_px(44., 40.)
                 .skin_with(|s| s.icon(quiet()))
                 .build(kit)

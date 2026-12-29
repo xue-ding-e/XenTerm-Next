@@ -25,7 +25,11 @@ fn checkbox(
         .build(kit)
 }
 fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> El {
-    let mut cell = row().w_full().items_center().gap(8.).px(12.);
+    let mut cell = row()
+        .w_full()
+        .items_center()
+        .gap(if id == "latency" { 7.6 } else { 9.6 })
+        .px(12.);
     if id == "check" {
         let count = rows
             .iter()
@@ -54,19 +58,29 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
     }
     if id == "operation" {
         return cell
-            .px(11.)
+            .pl(12.8)
+            .pr(12.8)
             .child(text("操作").font(kit.ty.ui_medium).color(kit.c.text_muted))
             .child(el().grow(1.))
             .child(trigger(
                 state,
                 kit,
                 Popup::Columns,
-                icon_tool("设置显示列", &icons::SETTINGS)
-                    .side(22.)
+                compact_icon("设置显示列", &icons::SETTINGS, 12.8)
+                    .variant(IconButtonVariant::Outline)
+                    .skin_with(|s| s.icon(quiet()).ring(Some((HAIRLINE, line()))))
+                    .side(22.4)
                     .build(kit),
             ));
     }
-    cell = cell.child(icon(&icons::GRIP, 14.).color(quiet()).a11y_hidden());
+    cell = cell.child(
+        el().size(14., 16.)
+            .radius(3.)
+            .fill(Color::BLACK)
+            .center()
+            .a11y_hidden()
+            .child(icon(&icons::GRIP, 13.).color(Color::srgb(0x999999))),
+    );
     let label = match id {
         "system" => "系统",
         "latency" => "延迟",
@@ -134,17 +148,25 @@ fn system_badge(item: &SessionItem, details: Option<&SessionAuxState>) -> El {
         )
 }
 
-fn info_tag(value: String) -> El {
+const TAG_PAD: f32 = 7.;
+const TAG_GAP: f32 = 8.;
+const TAG_INSET: f32 = 11.2;
+
+fn tag_font() -> TextStyle {
+    ui(10., 400.).lh(15.).tracking(-0.08)
+}
+
+fn info_tag(label: &str, width: f32) -> El {
     row()
-        .h(19.)
-        .px(7.)
+        .size(width, 19.2)
+        .px(TAG_PAD)
         .radius(4.)
         .items_center()
         .fill(Color::srgb(0x1d1d1d))
         .border(HAIRLINE, Color::srgb(0x404040))
         .child(
-            text(value)
-                .font(ui(10., 500.).lh(15.))
+            text(label)
+                .font(tag_font())
                 .color(Color::srgb(0xdadada))
                 .truncate()
                 .shrink()
@@ -153,36 +175,72 @@ fn info_tag(value: String) -> El {
 }
 
 fn detail_tags(state: &State, item: &SessionItem, aux: Option<&SessionAuxState>) -> El {
-    let mut tags = row().w_full().gap(8.).items_center().pl(12.).clip_soft(0.);
+    let mut entries = Vec::with_capacity(6);
     if state.manager.expanded_details {
         if let Some(s) = state.store.borrow().get(&item.id) {
             if !state.manager.hide_addresses && !s.user.is_empty() {
-                tags = tags.child(info_tag(s.user.clone()).max_w(85.));
+                entries.push(s.user.clone());
             }
-            tags = tags.child(info_tag(format!("端口 {}", s.port)));
+            entries.push(format!("端口 {}", s.port));
         }
     }
     if let Some(aux) = aux {
         if let Some(os) = &aux.system {
-            tags = tags.child(
-                info_tag(os.split_whitespace().next().unwrap_or(os).to_string())
-                    .max_w(96.)
-                    .help(os),
-            );
+            entries.push(os.split_whitespace().next().unwrap_or(os).to_string());
         }
-        {
-            if let Some(n) = aux.cores.filter(|n| *n > 0) {
-                tags = tags.child(info_tag(format!("{n} 核")));
-            }
-            if let Some((_, total)) = aux.resource_memory.filter(|(_, n)| *n > 0) {
-                tags = tags.child(info_tag(format!("{} 内存", memory_size(total))));
-            }
-            if let Some(n) = aux.storage.filter(|v| *v > 0) {
-                tags = tags.child(info_tag(format!("{} 硬盘", memory_size(n / 1024))));
-            }
+        if let Some(n) = aux.cores.filter(|n| *n > 0) {
+            entries.push(format!("{n} 核"));
+        }
+        if let Some((_, total)) = aux.resource_memory.filter(|(_, n)| *n > 0) {
+            entries.push(format!("{} 内存", memory_size(total)));
+        }
+        if let Some(n) = aux.storage.filter(|v| *v > 0) {
+            entries.push(format!("{} 硬盘", memory_size(n / 1024)));
         }
     } else if state.session_open(&item.id) {
-        tags = tags.child(info_tag("已连接".into()));
+        entries.push("已连接".into());
+    }
+    // A flexible information column can end underneath the sticky action cell.
+    // Fit complete tags, reserving space for a count with the remaining text.
+    let mut tags = row()
+        .key(format!("system-tags-{}", item.id))
+        .w_full()
+        .gap(TAG_GAP)
+        .items_center()
+        .pl(TAG_INSET)
+        .offset(0., -HAIRLINE)
+        .clip_soft(0.);
+    let available = state
+        .connection_table
+        .laid_out_width("info")
+        .or_else(|| state.connection_table.column_width("info"))
+        .unwrap_or(115.);
+    let mut space = (available - TAG_INSET - 8.).max(0.);
+    let measure = |value: &str| {
+        (rune::text::measure(value, &[], tag_font(), None).0 + TAG_PAD * 2.)
+            .ceil()
+            .min(96.)
+    };
+    for (index, label) in entries.iter().enumerate() {
+        let more = format!("+{}", entries.len() - index);
+        let width = measure(label);
+        let reserve = if index + 1 < entries.len() {
+            TAG_GAP + measure(&more)
+        } else {
+            0.
+        };
+        if space < width + reserve {
+            let hidden = entries[index..].join(" · ");
+            tags = tags.child(
+                info_tag(&more, measure(&more).min(space))
+                    .key(format!("more-tags-{}", item.id))
+                    .label(&hidden)
+                    .help(&hidden),
+            );
+            break;
+        }
+        tags = tags.child(info_tag(label, width).help(label));
+        space -= width + TAG_GAP;
     }
     tags
 }
@@ -204,12 +262,24 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
         "连接"
     };
     let connect = action(action_title)
+        .label_with(move |_, ink| {
+            text(action_title)
+                .font(ui(12., 590.).lh(18.))
+                .color(ink)
+                .offset(0., -HAIRLINE)
+        })
         .on_press(move |s: &mut State| s.open_saved(&launch))
         .build(kit)
         .key(format!("connect-{}", item.id))
         .px(4.)
         .size(ACTION_WIDTH, ACTION_HEIGHT);
     let editor = Button::new("编辑")
+        .label_with(|_, ink| {
+            text("编 辑")
+                .font(ui(12., 450.).lh(18.))
+                .color(ink)
+                .offset(2.8, -HAIRLINE)
+        })
         .variant(ButtonVariant::Ghost)
         .disabled(item.id.starts_with("system:"))
         .on_press(move |s: &mut State| s.edit_connection(edit.clone()))
@@ -225,6 +295,7 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
             .trailing(icon(&icons::MORE, 12.).color(quiet()))
             .build(kit)
             .size(46., ACTION_HEIGHT)
+            .offset(1.2, -HAIRLINE)
             .gap(1.)
             .px(2.)
     };
@@ -232,14 +303,14 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
     row()
         .w_full()
         .h(ROW)
+        .pb(HAIRLINE)
         .items_center()
         .pr(if compact { 4. } else { 10.8 })
         .gap(if compact { 4. } else { 8. })
         .child(
-            el().absolute(0., 0.)
-                .h_full()
+            el().pin(Some(0.), Some(1.6), None, Some(1.6))
                 .w(HAIRLINE)
-                .fill(Color::srgb(0x1d1d1d))
+                .fill(Color::srgb(0x191919))
                 .a11y_hidden(),
         )
         .child(el().grow(1.))
@@ -309,11 +380,11 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
                 .skin_with(move |s| s.icon(if on { Color::srgb(0xf5ba42) } else { quiet() }))
                 .on_press(move |s: &mut State| s.toggle_favorite(key.clone()))
                 .build(kit);
-            Cell::el(centered().child(control))
+            Cell::el(centered().child(control.offset(-HAIRLINE, -HAIRLINE)))
         }
-        "system" => Cell::el(centered().child(system_badge(item, aux))),
+        "system" => Cell::el(centered().child(system_badge(item, aux).offset(-1.2, 0.))),
         "latency" => {
-            let mut cell = row().w_full().items_center().pl(16.).gap(5.);
+            let mut cell = row().w_full().items_center().pl(18.4).gap(5.);
             if let Some(ms) = aux.and_then(|data| data.round_trip_ms) {
                 let tint = match ms {
                     0..=100 => 0x65b82b,
@@ -323,10 +394,14 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
                 cell = cell
                     .help("本次 SSH 连接建立后的往返时间")
                     .child(icon(&glyphs::CLOCK, 14.).color(Color::srgb(tint)))
-                    .child(text(format!("{ms} ms")).font(kit.ty.ui_medium).color(ink()));
+                    .child(
+                        text(format!("{ms} ms"))
+                            .font(ui(12., 400.).lh(18.))
+                            .color(ink()),
+                    );
             } else {
                 cell = cell.child(
-                    icon(&icons::LINK, 12.)
+                    icon(&icons::DISCONNECTED, 12.)
                         .color(Color::srgb(0x868686))
                         .help("暂无延迟采样"),
                 );
@@ -382,7 +457,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         fill: green(),
         border: green(),
         mark: Color::WHITE,
-        unchecked_border: Some(Color::srgb(0x242424)),
+        unchecked_border: Some(Color::srgb(0x161616)),
         size: 13.,
         radius: 4.,
         border_width: HAIRLINE,
@@ -470,12 +545,12 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     }
     let style = TableStyle {
         row_height: ROW,
-        header_height: HEADER,
+        header_height: HEADER + HAIRLINE,
         cell_pad: 0.,
         font: kit.ty.ui_medium,
         header_font: kit.ty.ui_medium,
         header_text: kit.c.text_muted,
-        rule: line(),
+        rule: Color::srgb(0x1f1f1f),
         selected: selected(),
         stripe: Color::BLACK,
         ..TableStyle::from_kit(kit)
@@ -488,7 +563,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         ))
         .header_cell(move |s, id, _| Some(heading(s, id, &head_kit, &headings)))
         .cell(move |s, i, id| cell(s, &cell_kit, &rows[i], id, compact))
-        .row(|_, _, row| row.child(rule().offset(0., HAIRLINE)))
+        .row(|_, _, row| row.child(rule()))
         .on_open(|s: &mut State, id, _| s.open_saved(id))
         .on_reorder(|_, _, _, _| {})
         .style(style)
@@ -507,7 +582,13 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         .min_h(0.)
         .clip_corners([6., 6., 0., 0.])
         .fill(Color::BLACK)
-        .child(table);
+        .child(table)
+        .child(
+            el().pin(Some(0.), Some(HEADER), Some(0.), None)
+                .h(HAIRLINE)
+                .fill(Color::srgb(0x2d2d2d))
+                .a11y_hidden(),
+        );
     if count == 0 {
         let message = if !state.session_search.text.trim().is_empty() {
             "没有匹配的连接"

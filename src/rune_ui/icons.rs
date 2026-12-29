@@ -43,10 +43,22 @@ pub(super) static SETTINGS: Icon = Icon {
     body: outline!("M6.5 1.5H9.5L10 3.5L11.3 4.3L13.3 3.8L14.7 6.2L13.2 7.3V8.7L14.7 9.8L13.3 12.2L11.3 11.7L10 12.5L9.5 14.5H6.5L6 12.5L4.7 11.7L2.7 12.2L1.3 9.8L2.8 8.7V7.3L1.3 6.2L2.7 3.8L4.7 4.3L6 3.5ZM10.3 8C10.3 11.1 5.7 11.1 5.7 8C5.7 4.9 10.3 4.9 10.3 8Z"),
 };
 
+pub(super) static CONTACTS: Icon = Icon {
+    name: "xenterm-contacts",
+    view: 16.0,
+    body: outline!("M1 2H15V14H1ZM3 5H5M3 8H5M3 11H5M12 6C12 8.5 8.5 8.5 8.5 6C8.5 3.5 12 3.5 12 6ZM7.4 11.5C7.9 8.3 12.6 8.3 13.1 11.5"),
+};
+
+pub(super) static PREFERENCES: Icon = Icon {
+    name: "xenterm-preferences",
+    view: 16.0,
+    body: outline!("M4.5 2H11.5L15 8L11.5 14H4.5L1 8ZM10.2 8C10.2 10.9 5.8 10.9 5.8 8C5.8 5.1 10.2 5.1 10.2 8Z"),
+};
+
 pub(super) static REFRESH: Icon = Icon {
     name: "xenterm-connections-refresh",
     view: 16.0,
-    body: outline!("M13.5 5.5C11 0 2 1 2 8C2 15 11.5 16.3 13.8 10M13.5 2V5.5H10"),
+    body: r#"<path fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" d="M13 5.6C10.8 1.2 2.5 1.8 2.5 8C2.5 14.3 11 15 13.1 10M13 2.8V5.6H10.25"/>"#,
 };
 
 pub(super) static COLLAPSE: Icon = Icon {

@@ -288,6 +288,39 @@ fn manager_buttons_stay_in_bounds_across_dpi_and_widths() {
 }
 
 #[test]
+fn resource_tags_fit_inside_the_column_when_the_window_shrinks() {
+    for (width, scale) in [(1692., 1.25), (1280., 1.), (1216., 1.5)] {
+        let rt = layout(fixture(), (width, 700.), scale);
+        let [x, _, w, _] = bounds(&rt, "system-tags-demo-0");
+        let mut count = 0;
+        let mut overflow = false;
+        for item in rt
+            .elements()
+            .iter()
+            .filter(|e| e.path.contains("/system-tags-demo-0/"))
+        {
+            let [left, _, width, _] = item.rect;
+            assert!(
+                left >= x - 0.1 && left + width <= x + w + 0.1,
+                "{} crosses information column: {:?} vs {x}+{w}",
+                item.path,
+                item.rect
+            );
+            if let Some(text) = &item.text {
+                count += 1;
+                overflow |= text.starts_with('+');
+            }
+        }
+        if width > 1600. {
+            assert_eq!(count, 4);
+            assert!(!overflow);
+        } else {
+            assert!(overflow && count >= 2, "at {width}: {count} tags");
+        }
+    }
+}
+
+#[test]
 fn editor_bounds_and_footer_are_independent_of_content() {
     for (w, h) in [
         (1344., 864.),
@@ -584,5 +617,44 @@ fn render_connection_center() {
             image::ColorType::Rgba8,
         )
         .unwrap();
+        if name == "manager" {
+            check_rendered_connection_center(&rgba, w as usize);
+        }
+    }
+}
+
+/// Check the actual raster as well as layout boxes. Fractional DIP layout
+/// can round the same box to different scanlines for the label and the fill.
+fn check_rendered_connection_center(rgba: &[u8], width: usize) {
+    let pixel = |x: usize, y: usize| {
+        let start = 4 * (y * width + x);
+        &rgba[start..start + 3]
+    };
+    let expect = |x, y, color: [u8; 3]| {
+        let actual = pixel(x, y);
+        assert!(
+            actual.iter().zip(color).all(|(&a, b)| a.abs_diff(b) <= 1),
+            "pixel ({x},{y}) is {actual:?}, expected {color:?}"
+        );
+    };
+    expect(320, 21, [49; 3]);
+    expect(423, 300, [45; 3]);
+    expect(320, 272, [32, 71, 48]);
+    expect(1460, 172, [38; 3]);
+    expect(1460, 228, [8; 3]);
+    expect(1460, 229, [45; 3]);
+    expect(1460, 230, [0; 3]);
+    for i in 0..13 {
+        let top = 242 + 65 * i;
+        expect(1902, top + 7, [0; 3]);
+        expect(1903, top + 7, [55, 165, 99]);
+        expect(1964, top + 7, [55, 165, 99]);
+        expect(1965, top + 7, [0; 3]);
+        expect(1911, top - 1, [0; 3]);
+        expect(1911, top, [55, 165, 99]);
+        expect(1911, top + 39, [55, 165, 99]);
+        expect(1911, top + 40, [0; 3]);
+        expect(1460, top + 52, [38; 3]);
+        expect(1460, top + 53, [0; 3]);
     }
 }

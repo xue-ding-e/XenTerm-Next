@@ -339,7 +339,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
             state,
             kit,
             Popup::List,
-            icon_tool("连接视图", &icons::USER).build(kit),
+            icon_tool("连接视图", &icons::CONTACTS).build(kit),
         ));
     }
     bar = bar.child(el().grow(1.));
@@ -394,6 +394,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                     })
                     .build(kit)
                     .w(92.)
+                    .offset(1.6,0.)
                     .key("local-repository"),
             )
             .child(
@@ -403,6 +404,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                     .on_press(|s: &mut State| s.manager.remote_storage = true)
                     .build(kit)
                     .w(81.)
+                    .offset(4.,0.)
                     .key("cloud-repository"),
             );
     }

@@ -56,7 +56,9 @@ pub(super) fn ui(size: f32, weight: f32) -> TextStyle {
     let style = TextStyle::new(size, weight);
     #[cfg(target_os = "windows")]
     let style = style.family(rune::Family::Named(
-        "Segoe UI, Microsoft YaHei UI, Microsoft YaHei",
+        // Prefer the variable face for the intermediate weights used in
+        // dense lists. Windows installations without it use system faces.
+        "Noto Sans SC, Segoe UI, Microsoft YaHei UI, Microsoft YaHei",
     ));
     style
 }
@@ -96,7 +98,7 @@ pub(super) fn workbench_kit() -> Kit {
     c.pressed = Color::WHITE.alpha(0.145);
     c.success.fg = accent();
     k.ty.ui = ui(12., 400.).lh(18.);
-    k.ty.ui_medium = ui(12., 500.).lh(18.);
+    k.ty.ui_medium = ui(12., 460.).lh(18.);
     k.ty.text_small = k.ty.ui;
     k.ty.body = ui(13., 400.).lh(20.);
     k.ty.body_medium = ui(13., 550.).lh(20.);
@@ -157,6 +159,15 @@ pub(super) fn icon_button(label: impl Into<String>, glyph: &'static Icon) -> Ico
     let label = label.into();
     IconButton::new(glyph)
         .label(label.clone())
+        .help(label)
+        .side(TOOL)
+        .variant(IconButtonVariant::Ghost)
+}
+
+/// Keep the pointer target independent of the glyph's optical size.
+pub(super) fn compact_icon(label: &'static str, glyph: &'static Icon, points: f32) -> IconButton {
+    IconButton::from_el_with(move |color| rune::icon(glyph, points).color(color))
+        .label(label)
         .help(label)
         .side(TOOL)
         .variant(IconButtonVariant::Ghost)
