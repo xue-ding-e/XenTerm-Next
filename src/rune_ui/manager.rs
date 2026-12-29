@@ -6,10 +6,12 @@ use rune::{icon, TextStyle};
 use rune_kit::{glyphs, IconButtonVariant, Sidebar, SidebarRow};
 use std::collections::HashSet;
 
+mod address;
 mod groups;
 mod menus;
 mod platform;
 mod preferences;
+mod search;
 mod table;
 mod tunnels;
 pub(super) use tunnels::dock as tunnel_dock;
@@ -40,6 +42,7 @@ impl BrowseScope {
 #[derive(Default)]
 pub(super) struct Manager {
     group_ui: groups::GroupUi,
+    search: search::Search,
     protocols: preferences::Protocols,
     protocol_draft: Option<preferences::Protocols>,
     protocol_sort: rune_kit::SortableState,
@@ -267,7 +270,10 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
         .clear_button()
         .on_edit(|s: &mut State| &mut s.session_search)
         .on_key_preview(|s: &mut State, event, _| {
-            if event.key == Key::Escape && !s.session_search.text.is_empty() {
+            if event.key == Key::Enter && s.address_draft().is_some() {
+                s.new_from_search();
+                true
+            } else if event.key == Key::Escape && !s.session_search.text.is_empty() {
                 s.session_search.replace_text("");
                 true
             } else {
@@ -521,7 +527,8 @@ pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
         .min_h(0.)
         .on_key_preview(|s: &mut State, e, tx| {
             if (e.mods.ctrl || e.mods.cmd)
-                && matches!(&e.key,Key::Text(t) if t.eq_ignore_ascii_case("k"))
+                && !e.mods.shift
+                && matches!(&e.key,Key::Text(t) if t.eq_ignore_ascii_case("f"))
             {
                 focus_search(s, tx);
                 true

@@ -495,6 +495,38 @@ fn collapsed_tree_can_be_opened_on_even_the_narrowest_layout() {
 }
 
 #[test]
+fn global_results_fit_whole_rows_and_omit_hidden_protocols() {
+    for (w, h) in [(1440., 900.), (760., 540.), (480., 364.), (360., 320.)] {
+        let mut s = fixture();
+        s.preview_palette("");
+        let rt = layout(s, (w, h), 1.25);
+        let [x, y, width, height] = bounds(&rt, "global-search-panel");
+        let [sx, sy, sw, sh] = bounds(&rt, "global-query");
+        let [rx, ry, rw, rh] = bounds(&rt, "global-results");
+        assert!(x >= 0. && y >= 43. && x + width <= w && y + height <= h);
+        assert!(sx >= x && sy >= y && sx + sw <= x + width && sy + sh <= ry);
+        assert!(rx >= x && rx + rw <= x + width && ry + rh <= y + height);
+        assert_eq!(rh % 46., 0.);
+        assert!(rt
+            .elements()
+            .iter()
+            .any(|e| e.path.ends_with("/global-rows/hit-0") && e.rect[3] == 46.));
+    }
+    let mut s = fixture();
+    saved_protocol_view(&mut s);
+    s.preview_palette("Telnet");
+    let rt = layout(s, (920., 710.), 1.25);
+    assert!(rt.find("no-search-results").is_some());
+    let mut s = fixture();
+    s.preview_palette("ssh demo@example.org:2222");
+    let rt = layout(s, (920., 710.), 1.25);
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("填写 SSH 连接")));
+}
+
+#[test]
 fn manager_spacing_at_reference_scale() {
     // These numbers are physical bounds measured in the 2115 × 1426 reference.
     // Do not derive them from the theme. This catches simultaneous token changes.
@@ -837,6 +869,12 @@ fn render_connection_center() {
         (1640, 940, 1.25, "vnc-list"),
         (1620, 984, 1.25, "connection-columns"),
         (590, 756, 1.25, "drawer"),
+        (1440, 900, 1.25, "global-search"),
+        (1400, 850, 1.25, "global-host"),
+        (620, 506, 1.25, "global-settings"),
+        (484, 492, 1.25, "global-small"),
+        (1260, 760, 1.25, "global-draft"),
+        (1080, 772, 1.25, "global-empty"),
         (1680, 1080, 1.25, "editor"),
         (810, 590, 1.25, "editor-short"),
         (590, 756, 1.25, "editor-thin"),
@@ -892,6 +930,11 @@ fn render_connection_center() {
             "vnc-list" => saved_protocol_view(&mut state),
             "connection-columns" => state.manager.popup = Some(manager::Popup::Columns),
             "drawer" => state.manager.drawer = true,
+            "global-search" | "global-small" => state.preview_palette(""),
+            "global-host" => state.preview_palette("测试"),
+            "global-draft" => state.preview_palette("ssh demo@example.org:2222"),
+            "global-empty" => state.preview_palette("not-registered"),
+            "global-settings" => state.preview_palette("设置"),
             "empty" => {
                 state.protocol_page = ProtocolPage::Vnc;
                 state.browse_scope = BrowseScope::All;

@@ -635,7 +635,9 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
                 .a11y_hidden(),
         );
     if count == 0 {
-        let message = if !state.session_search.text.trim().is_empty() {
+        let message = if state.address_draft().is_some() {
+            "按 Enter 将地址填入新连接"
+        } else if !state.session_search.text.trim().is_empty() {
             "没有匹配的连接"
         } else {
             match state.browse_scope {
@@ -656,7 +658,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
                 .child(text(message).font(kit.ty.ui).color(kit.c.text_muted))
                 .children((state.protocol_page != ProtocolPage::Forward).then(|| {
                     action(state.protocol_page.new_label())
-                        .on_press(State::open_connection_editor)
+                        .on_press(State::new_from_search)
                         .build(kit)
                 })),
         );

@@ -708,7 +708,7 @@ impl State {
         #[cfg(feature = "remote-desktop")]
         if self.desktop_login.is_some() { return false; }
         if self.workspace!=Workspace::Terminal || !self.layout.terminal_focus || self.editor.open ||
-            !self.prompts.is_empty(){
+            !self.prompts.is_empty() || self.search_open() {
             return false;
         }
         let Some(id) = self.selected.clone() else { return false };
@@ -1368,7 +1368,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             files::overlays(state,&kit,&mut layers);
         }
     }
+    let shortcuts_enabled = layers.is_empty() && !state.manager.drawer;
     col().key("rune-shell").w_full().h_full().fill(kit.c.page)
+        .on_key_preview(move |s: &mut State, event, tx| shortcuts_enabled && s.global_keys(event, tx))
         .child(bar)
         .child(col().w_full().grow(1.0).min_h(0.0).child(body))
         .children(layers)

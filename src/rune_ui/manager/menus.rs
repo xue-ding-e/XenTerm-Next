@@ -349,7 +349,9 @@ pub(in crate::rune_ui) fn overlays(
     layers: &mut Vec<El>,
     size: (f32, f32),
 ) {
-    if preferences::overlay(state, kit, size, layers) || tunnels::overlays(state, kit, layers, size)
+    if search::overlay(state, kit, size, layers)
+        || preferences::overlay(state, kit, size, layers)
+        || tunnels::overlays(state, kit, layers, size)
     {
         return;
     }

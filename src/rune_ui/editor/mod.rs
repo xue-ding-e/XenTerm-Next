@@ -414,6 +414,16 @@ impl State {
         self.editor = Editor::from_session(&item, &self.store.borrow(), false);
     }
 
+    /// The user must still review the form before saving or testing it.
+    pub(super) fn prefill_destination(&mut self, host: &str, user: &str, port: u16) {
+        if self.editor.open && self.editor.id.is_none() {
+            self.editor.host.replace_text(host);
+            self.editor.port.replace_text(&port.to_string());
+            self.editor.username.replace_text(user);
+            self.editor.name.replace_text(host);
+        }
+    }
+
     pub(super) fn edit_connection(&mut self, id: String) {
         let Some(item) = self.store.borrow().get(&id).cloned() else {
             return;

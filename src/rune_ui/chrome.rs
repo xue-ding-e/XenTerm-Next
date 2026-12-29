@@ -138,9 +138,9 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         .build(kit)
         .corners([5., 5., 0., 0.]);
     let mut right = row().gap(8.).items_center().child(
-        icon_button("搜索连接", &glyphs::SEARCH)
+        icon_button("全局搜索  Ctrl+Shift+F", &glyphs::SEARCH)
             .side(27.)
-            .on_press(manager::focus_search)
+            .on_press(State::open_search)
             .build(kit)
             .key("global-search"),
     );
