@@ -832,6 +832,63 @@ fn tunnel_fields_and_footer_fit_above_and_below_the_height_breakpoint() {
 }
 
 #[test]
+fn nested_group_rows_keep_room_for_labels_and_a_visible_drop_target() {
+    let mut s = fixture();
+    {
+        let mut store = s.store.borrow_mut();
+        let mut parent = String::new();
+        for i in 0..25 {
+            let name = format!("文件夹{i}");
+            store.cache.groups.push(name.clone());
+            store.cache.group_display.insert(
+                name.clone(),
+                crate::config::GroupDisplay {
+                    parent,
+                    color: None,
+                },
+            );
+            parent = name;
+        }
+        store.cache.sessions[0].group = parent;
+    }
+    s.refresh();
+    let rt = layout(s, (1220., 1580.), 1.25);
+    let [_, _, tree_w, _] = bounds(&rt, "manager-sidebar");
+    let [x, _, w, _] = bounds(&rt, "tree-folder-group-文件夹24");
+    assert!(x + w <= tree_w && w >= 120.);
+    for width in [360., 590., 790., 900., 1112., 1320., 1692.] {
+        let mut s = fixture();
+        s.preview_drop(true);
+        let rt = layout(s, (width, 760.), 1.25);
+        let [left, _, sw, _] = bounds(&rt, "manager-search");
+        let [scope, top, cw, ch] = bounds(&rt, "group-search-scope");
+        for element in rt
+            .elements()
+            .iter()
+            .filter(|e| e.path.contains("/group-search-scope/"))
+        {
+            let [_, y, ew, eh] = element.rect;
+            assert!(
+                y >= top - 0.1 && y + eh <= top + ch + 0.1,
+                "switch overhang at {width}: {y}+{eh} vs {top}+{ch}"
+            );
+            if element.text.as_deref() == Some("当前组") {
+                assert!(ew >= 36., "group label clipped in {ew} pt");
+            }
+        }
+        let [x, _, w, _] = bounds(&rt, "new-connection");
+        assert!(
+            left + sw < scope && scope + cw <= x && x + w <= width && ch == 24.,
+            "bad toolbar geometry at {width}: search {left}+{sw}, scope {scope}+{cw}, new {x}+{w}"
+        );
+        assert!(
+            rt.find("connect-demo-8").is_some(),
+            "global match at {width}"
+        );
+    }
+}
+
+#[test]
 fn group_dialog_and_tree_have_independent_geometry() {
     let mut state = fixture();
     state.open_group_editor();
@@ -894,6 +951,9 @@ fn render_connection_center() {
         (674, 612, 1.25, "tunnel-narrow"),
         (1650, 970, 1.25, "tunnels"),
         (1440, 900, 1.25, "subgroups"),
+        (1540, 945, 1.25, "drop-group"),
+        (1720, 970, 1.25, "group-search"),
+        (662, 705, 1.25, "group-search-small"),
         (1400, 850, 1.25, "ask-key"),
         (690, 570, 1.25, "ask-changed"),
         (1280, 810, 1.25, "ask-login"),
@@ -969,6 +1029,8 @@ fn render_connection_center() {
             "vnc-fit" | "vnc-crop" => viewer::test_pattern(&mut state, name == "vnc-crop"),
             "group" => state.open_group_editor(),
             "subgroups" => state.preview_subgroups(),
+            "drop-group" => state.preview_drop(false),
+            "group-search" | "group-search-small" => state.preview_drop(true),
             "tunnel-editor" | "tunnel-narrow" | "tunnels" => {
                 state.set_protocol(ProtocolPage::Forward);
                 for (index, kind) in ["local", "remote", "dynamic"].into_iter().enumerate() {

@@ -88,7 +88,9 @@ fn rows(s: &State, server: Option<&str>) -> Vec<Rule> {
                 BrowseScope::Favorites => store.is_session_favorite(&owner.id),
                 BrowseScope::Recent => store.session_recent().contains(&owner.id),
                 BrowseScope::Frequent => frequent.contains(&owner.id),
-                BrowseScope::Group(name) => &owner.group == name,
+                BrowseScope::Group(name) => {
+                    (!q.is_empty() && s.manager.search_all_groups) || &owner.group == name
+                }
             };
             if !included {
                 continue;

@@ -301,34 +301,6 @@ impl State {
         };
     }
 
-    fn move_session_to_group(&mut self, drag: SessionDrag, target_group: String) {
-        let target = if target_group == "default" {
-            String::new()
-        } else {
-            target_group
-        };
-        let mut store = self.store.borrow_mut();
-        let Some(mut session) = store.get(&drag.id).cloned() else {
-            self.status = "The dragged session no longer exists".to_string();
-            return;
-        };
-        if session.group == target {
-            self.status = "Session is already in this group".to_string();
-            return;
-        }
-        session.group = target;
-        match store.upsert_and_save(session) {
-            Ok(()) => {
-                drop(store);
-                self.refresh();
-                self.status = "Session moved".to_string();
-            }
-            Err(error) => {
-                self.status = format!("Could not move session: {error}");
-            }
-        }
-    }
-
     fn selected_session(&self) -> Option<&SessionItem> {
         let id = self.selected.as_deref()?;
         self.groups

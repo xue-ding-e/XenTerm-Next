@@ -83,6 +83,26 @@ pub(super) fn display(state: &State, name: &str) -> GroupDisplay {
 
 impl State {
     #[cfg(test)]
+    pub(in crate::rune_ui) fn preview_drop(&mut self, global: bool) {
+        self.preview_subgroups();
+        self.manager.group_ui = GroupUi::default();
+        {
+            let mut store = self.store.borrow_mut();
+            store.cache.sessions[0].group = "示例项目".into();
+            store.cache.sessions[2].group = "示例项目".into();
+            store.cache.groups.push("归档".into());
+        }
+        self.refresh();
+        self.browse_scope = BrowseScope::Group("示例项目".into());
+        if global {
+            self.manager.search_all_groups = true;
+            self.session_search.replace_text("测试");
+        } else {
+            self.drag_over_group = Some("开发".into());
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::rune_ui) fn preview_subgroups(&mut self) {
         {
             let mut store = self.store.borrow_mut();

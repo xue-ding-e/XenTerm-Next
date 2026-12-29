@@ -55,7 +55,8 @@ pub(super) struct Manager {
     force_tree: bool,
     pages: HashMap<ProtocolPage, PageState>,
     collapsed_groups: HashSet<BrowseScope>,
-    hide_addresses: bool,
+    search_all_groups: bool,
+    pub(super) hide_addresses: bool,
     expanded_details: bool,
     pub(super) popup: Option<Popup>,
     menu_position: Option<(f32, f32)>,
@@ -72,6 +73,7 @@ struct PageState {
     search: TextEdit,
     table: TableState,
     collapsed: HashSet<BrowseScope>,
+    search_all_groups: bool,
 }
 
 impl Manager {
@@ -81,11 +83,69 @@ impl Manager {
 }
 
 impl State {
+    fn reveal_group(&mut self, target: &str) {
+        let mut current = target.to_owned();
+        let mut visited = HashSet::new();
+        while !current.is_empty() && visited.insert(current.clone()) {
+            self.manager
+                .collapsed_groups
+                .remove(&BrowseScope::Group(current.clone()));
+            current = groups::display(self, &current).parent;
+        }
+    }
+
+    fn move_session_to_group(&mut self, drag: SessionDrag, target: String) {
+        let destination = if target == "default" {
+            String::new()
+        } else {
+            target
+        };
+        let mut store = self.store.borrow_mut();
+        if !destination.is_empty()
+            && (crate::config::is_reserved_session_group(&destination)
+                || !store.session_group_exists(&destination))
+        {
+            self.manager.show_notice("目标分组已变化，请刷新后重试。");
+            return;
+        }
+        let Some(mut session) = store.get(&drag.id).cloned() else {
+            self.manager.show_notice("这条连接已不在列表中。");
+            return;
+        };
+        if session.group != destination {
+            session.group = destination.clone();
+            if store.upsert_and_save(session).is_err() {
+                self.manager
+                    .show_notice("无法保存新的分组，连接仍在原来的位置。");
+                return;
+            }
+        }
+        drop(store);
+        self.refresh();
+        self.reveal_group(&destination);
+        if self.workspace == Workspace::Manager {
+            self.set_scope(if destination.is_empty() {
+                BrowseScope::All
+            } else {
+                BrowseScope::Group(destination)
+            });
+            self.session_search.replace_text("");
+            self.connection_table
+                .select(if self.protocol_page == ProtocolPage::Forward {
+                    format!("{}:forward:0", drag.id)
+                } else {
+                    drag.id
+                });
+        }
+        self.status = "连接分组已更新".into();
+    }
+
     pub(super) fn set_scope(&mut self, scope: BrowseScope) {
         self.manager.popup = None;
         self.manager.drawer = false;
         if self.browse_scope != scope {
             self.browse_scope = scope;
+            self.manager.search_all_groups = false;
             self.connection_table.reset_selection();
             self.manager.checked.clear();
         }
@@ -102,6 +162,7 @@ impl State {
                     search: TextEdit::default(),
                     table: self.restored_table(page),
                     collapsed: HashSet::new(),
+                    search_all_groups: false,
                 });
             self.session_search.focused = false;
             self.manager.pages.insert(
@@ -109,6 +170,10 @@ impl State {
                 PageState {
                     scope: std::mem::replace(&mut self.browse_scope, next.scope),
                     table: std::mem::replace(&mut self.connection_table, next.table),
+                    search_all_groups: std::mem::replace(
+                        &mut self.manager.search_all_groups,
+                        next.search_all_groups,
+                    ),
                     search: std::mem::replace(&mut self.session_search, next.search),
                     collapsed: std::mem::replace(
                         &mut self.manager.collapsed_groups,
@@ -201,7 +266,10 @@ fn scope_items(state: &State) -> Vec<SessionItem> {
         scope => state
             .groups
             .iter()
-            .filter(|g| !matches!(scope,BrowseScope::Group(name) if &g.name!=name))
+            .filter(|g| {
+                (!query.is_empty() && state.manager.search_all_groups)
+                    || !matches!(scope,BrowseScope::Group(name) if &g.name!=name)
+            })
             .flat_map(|g| &g.sessions)
             .filter(|item| state.matches_filter(item, &query))
             .cloned()
@@ -268,6 +336,10 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
         .width(Some(width))
         .text_style(kit.ty.ui)
         .clear_button()
+        .on_change(|s: &mut State, _| {
+            s.connection_table.reset_selection();
+            s.manager.checked.clear();
+        })
         .on_edit(|s: &mut State| &mut s.session_search)
         .on_key_preview(|s: &mut State, event, _| {
             if event.key == Key::Enter && s.address_draft().is_some() {
@@ -336,14 +408,64 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     } else {
         174.
     };
+    let grouped = matches!(state.browse_scope, BrowseScope::Group(_));
+    let segmented = grouped && available >= 620.;
+    let scope_width = if segmented {
+        112.
+    } else if grouped {
+        68.
+    } else {
+        0.
+    };
     let search_width =
-        (available - used - title_width - if collapsed { 32. } else { 0. }).clamp(78., 248.);
+        (available - used - title_width - scope_width - if collapsed { 32. } else { 0. })
+            .clamp(78., 248.);
     bar = bar.child(search(state, kit, search_width));
+    if grouped {
+        let all = state.manager.search_all_groups;
+        let select = |s: &mut State, value: bool, tx: &mut Tx| {
+            s.manager.search_all_groups = value;
+            s.connection_table.reset_selection();
+            s.manager.checked.clear();
+            tx.focus_in("manager-search", "input", true);
+        };
+        let control = if segmented {
+            let active = usize::from(all);
+            let mut scope_kit = kit.clone();
+            scope_kit.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+                height: TOOL,
+                padding_x: 6.,
+                radius: 4.,
+                inset: 1.,
+                gap: 0.,
+            });
+            rune_kit::SegmentedControl::new(&["当前组", "全局"], Some(active))
+                .label("搜索范围")
+                .flat()
+                .width(Some(104.))
+                .segment_active_tint(active, selected(), ink())
+                .on_pick(move |s: &mut State, i, tx| select(s, i == 1, tx))
+                .build(&scope_kit)
+                .size(104., TOOL)
+        } else {
+            Button::new(if all { "全局" } else { "当前组" })
+                .variant(ButtonVariant::Outline)
+                .help(if all {
+                    "仅搜索当前组"
+                } else {
+                    "搜索全部分组"
+                })
+                .on_press(move |s: &mut State, tx: &mut Tx| select(s, !all, tx))
+                .build(kit)
+                .size(60., TOOL)
+        };
+        bar = bar.child(control.key("group-search-scope"));
+    }
     let checked = rows
         .iter()
         .filter(|r| state.manager.checked.contains(&r.id))
         .collect::<Vec<_>>();
-    if available >= 860. {
+    if available >= 860. + scope_width {
         let shortcut = if checked.is_empty() {
             Button::new("管理连接分组")
                 .variant(ButtonVariant::Ghost)

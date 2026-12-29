@@ -103,15 +103,35 @@ fn drop_target(state: &State, element: El, group: &str) -> El {
                 }
             }
         })
-        .on_payload_drop_as(move |s: &mut State, payload: &TreeDrag, _, _| {
+        .on_payload_drop_as(move |s: &mut State, payload: &TreeDrag, _, tx| {
             s.drag_over_group = None;
             match payload {
-                TreeDrag::Session(drag) => s.move_session_to_group(drag.clone(), target.clone()),
+                TreeDrag::Session(drag) => {
+                    s.move_session_to_group(drag.clone(), target.clone());
+                    if s.workspace == Workspace::Manager {
+                        if let Some(id) = s.connection_table.cursor() {
+                            tx.scroll_into_view_in("connection-table", id.to_owned());
+                        }
+                    }
+                }
                 TreeDrag::Folder(source) => s.drop_folder(source, &target),
             }
         });
     if active {
-        e.fill(selected()).border(1., accent())
+        e.fill(selected())
+            .border(1., accent())
+            .radius(5.)
+            .child(el().grow(1.))
+            .child(
+                text(if group == "default" {
+                    "移出分组"
+                } else {
+                    "移入"
+                })
+                .font(ui(11., 450.))
+                .color(Color::srgb(0x91e5af))
+                .pr(4.),
+            )
     } else {
         e
     }
@@ -131,7 +151,14 @@ fn leaf(
     let chosen = if state.workspace == Workspace::Terminal {
         state.selected.as_ref() == Some(&id)
     } else {
-        state.connection_table.is_selected(&id)
+        if state.protocol_page == ProtocolPage::Forward {
+            state
+                .connection_table
+                .selected()
+                .any(|key| key.starts_with(&format!("{id}:forward:")))
+        } else {
+            state.connection_table.is_selected(&id)
+        }
     };
     let mut link = SidebarRow::new(&item.name)
         .height(TOOL)
@@ -143,6 +170,21 @@ fn leaf(
                     s.select(id.clone());
                 }
             } else {
+                s.manager.drawer = false;
+                if !scope_items(s).iter().any(|entry| entry.id == id) {
+                    let group = s
+                        .groups
+                        .iter()
+                        .find(|g| g.sessions.iter().any(|entry| entry.id == id))
+                        .map(|g| g.name.clone());
+                    s.set_scope(
+                        group
+                            .filter(|name| !crate::config::is_reserved_session_group(name))
+                            .map(BrowseScope::Group)
+                            .unwrap_or(BrowseScope::All),
+                    );
+                    s.session_search.replace_text("");
+                }
                 let row_id = if s.protocol_page == ProtocolPage::Forward {
                     format!("{id}:forward:0")
                 } else {
@@ -169,6 +211,7 @@ fn leaf(
     if !item.id.starts_with("system:") {
         let payload = item.id.clone();
         link = link
+            .drag_preview_label(item.name.clone())
             .long_press_delay(Duration::from_millis(380))
             .drag_threshold(5.)
             .on_drag_payload(move |_: &State| {
@@ -205,11 +248,11 @@ fn disclosure(
     scope: BrowseScope,
     title: &str,
     items: &[SessionItem],
-    children: Vec<El>,
+    has_children: bool,
     last: bool,
 ) -> El {
     let active = scope == state.browse_scope;
-    let can_expand = !items.is_empty() || !children.is_empty();
+    let can_expand = !items.is_empty() || has_children;
     let open = !state.manager.collapsed_groups.contains(&scope) && can_expand;
     let group = match &scope {
         BrowseScope::Group(name) if !crate::config::is_reserved_session_group(name) => {
@@ -268,6 +311,7 @@ fn disclosure(
             .on_secondary_press(move |s: &mut State, p, _| {
                 s.group_menu(Target::Group(context.clone()), p.x, p.y)
             })
+            .drag_preview_label(format!("分组 · {name}"))
             .drag_threshold(6.)
             .on_drag_payload(move |_: &State| {
                 Some(DragPayload::new(TreeDrag::Folder(source.clone())))
@@ -310,61 +354,84 @@ fn disclosure(
         .w_full()
         .child(head.child(folder));
     if open {
-        for child in children {
-            section = section.child(
-                row()
-                    .w_full()
-                    .pl(INDENT)
-                    .child(el().grow(1.).min_w(0.).child(child)),
-            );
-        }
-        section = section.children(
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| leaf(state, item, kit, true, i + 1 == items.len(), !last)),
-        );
+        section = section.children(items.iter().enumerate().map(|(i, item)| {
+            leaf(
+                state,
+                item,
+                kit,
+                true,
+                i + 1 == items.len() && !has_children,
+                !last,
+            )
+        }));
     }
     section
 }
 
-fn named_branch(
+/// Walk a flat stack so custom group depth cannot exhaust the layout stack.
+/// Only the indentation is capped: descendants remain reachable on small screens.
+fn named_branches(
     state: &State,
     kit: &Kit,
-    g: &GroupItem,
     map: &HashMap<String, Vec<&GroupItem>>,
-    depth: usize,
-    last: bool,
-) -> El {
-    let scope = BrowseScope::Group(g.name.clone());
-    let entries = g
-        .sessions
-        .iter()
-        .filter(|s| state.matches_filter(s, ""))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut nested = vec![];
-    // The store never accepts cycles. Bound descendants even for a hand-edited file.
-    if depth < 12 {
-        if let Some(kids) = map.get(&g.name) {
-            for (i, child) in kids.iter().enumerate() {
-                nested.push(named_branch(
-                    state,
-                    kit,
-                    child,
-                    map,
-                    depth + 1,
-                    i + 1 == kids.len() && entries.is_empty(),
-                ));
+    width: f32,
+    tail: bool,
+) -> Vec<El> {
+    let mut stack = Vec::new();
+    if let Some(roots) = map.get("") {
+        for (i, g) in roots.iter().enumerate().rev() {
+            stack.push((*g, 0usize, i + 1 == roots.len() && !tail));
+        }
+    }
+    let max_depth = ((width - 164.).max(0.) / INDENT).floor() as usize;
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    while let Some((group, depth, last)) = stack.pop() {
+        if !seen.insert(&group.name) {
+            continue;
+        }
+        let scope = BrowseScope::Group(group.name.clone());
+        let open = !state.manager.collapsed_groups.contains(&scope);
+        let children = map.get(&group.name);
+        let sessions = group
+            .sessions
+            .iter()
+            .filter(|s| state.matches_filter(s, ""))
+            .cloned()
+            .collect::<Vec<_>>();
+        let name = if group.name == "system" {
+            "本地终端"
+        } else {
+            group.name.as_str()
+        };
+        let section = disclosure(state, kit, scope, name, &sessions, children.is_some(), last);
+        if depth == 0 {
+            rows.push(section);
+        } else {
+            let indent = depth.min(max_depth) as f32 * INDENT;
+            let line = el()
+                .absolute(BRANCH, 0.)
+                .w(HAIRLINE)
+                .h_full()
+                .fill(Color::srgb(0x404040))
+                .a11y_hidden();
+            rows.push(
+                row()
+                    .w_full()
+                    .pl(indent)
+                    .children((!last && indent > 0.).then_some(line))
+                    .child(el().grow(1.).min_w(0.).child(section)),
+            );
+        }
+        if open {
+            if let Some(children) = children {
+                for (i, g) in children.iter().enumerate().rev() {
+                    stack.push((*g, depth + 1, last && i + 1 == children.len()));
+                }
             }
         }
     }
-    let name = if g.name == "system" {
-        "本地终端"
-    } else {
-        g.name.as_str()
-    };
-    disclosure(state, kit, scope, name, &entries, nested, last)
+    rows
 }
 
 pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
@@ -377,7 +444,7 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
         .key("tree-all")
         .px(0.)
         .w(36.);
-    let root = drop_target(state, root, "default").help("显示全部连接，拖到这里可移出分组");
+    let root = root.help("显示全部连接，拖到这里可移出分组");
     let title = row()
         .w_full()
         .h(40.4)
@@ -395,6 +462,7 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
                 .skin_with(|s| s.icon(quiet()))
                 .build(kit),
         ));
+    let title = drop_target(state, title, "default");
     let mut list = col()
         .key("connection-tree")
         .w_full()
@@ -435,27 +503,16 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     for (scope, label, entries) in shortcuts {
         let last = scope == BrowseScope::Frequent && map.is_empty() && ungrouped.is_empty();
         list = list.child(disclosure(
-            state,
-            &tree_kit,
-            scope,
-            label,
-            &entries,
-            vec![],
-            last,
+            state, &tree_kit, scope, label, &entries, false, last,
         ));
     }
-    if let Some(roots) = map.get("") {
-        list = list.children(roots.iter().enumerate().map(|(i, g)| {
-            named_branch(
-                state,
-                &tree_kit,
-                g,
-                &map,
-                0,
-                i + 1 == roots.len() && ungrouped.is_empty(),
-            )
-        }));
-    }
+    list = list.children(named_branches(
+        state,
+        &tree_kit,
+        &map,
+        width,
+        !ungrouped.is_empty(),
+    ));
     list = list.children(ungrouped.iter().enumerate().map(|(i, item)| {
         leaf(
             state,

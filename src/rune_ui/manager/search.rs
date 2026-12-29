@@ -347,7 +347,7 @@ impl State {
                 self.set_protocol(*page);
                 self.session_search.replace_text("");
                 self.set_scope(BrowseScope::Group(name.clone()));
-                self.manager.collapsed_groups.remove(&self.browse_scope);
+                self.reveal_group(name);
             }
             Choice::Tunnel(id) => {
                 self.set_protocol(ProtocolPage::Forward);
