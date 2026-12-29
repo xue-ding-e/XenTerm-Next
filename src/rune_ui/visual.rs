@@ -486,7 +486,15 @@ fn editor_bounds_and_footer_are_independent_of_content() {
         (472., 604.),
         (500., 355.),
     ] {
-        for page in ["basic", "hops", "forwards"] {
+        for page in [
+            "basic",
+            "hops",
+            "forwards",
+            "proxy",
+            "proxy-env",
+            "init",
+            "init-empty",
+        ] {
             let mut state = fixture();
             if page == "basic" {
                 state.open_connection_editor();
@@ -675,6 +683,13 @@ fn render_connection_center() {
         (590, 756, 1.25, "editor-thin"),
         (1500, 900, 1.25, "hops"),
         (1500, 900, 1.25, "forwards"),
+        (1500, 900, 1.25, "proxy"),
+        (810, 590, 1.25, "proxy-env"),
+        (1500, 900, 1.25, "init"),
+        (590, 756, 1.25, "init-empty"),
+        (590, 756, 1.25, "proxy-thin"),
+        (590, 756, 1.25, "forwards-thin"),
+        (590, 756, 1.25, "init-thin"),
         (1200, 850, 1.25, "menu"),
         (1440, 900, 1.25, "group"),
         (1500, 925, 1.25, "tunnel-editor"),
@@ -725,7 +740,8 @@ fn render_connection_center() {
                     state.active_sftp_view_mut().unwrap().ui.preview(name);
                 }
             }
-            "hops" | "forwards" => state.editor_preview(name),
+            "hops" | "forwards" | "proxy" | "proxy-env" | "init" | "init-empty" | "proxy-thin"
+            | "forwards-thin" | "init-thin" => state.editor_preview(name.trim_end_matches("-thin")),
             "vnc-options" | "rdp-options" => {
                 state.set_protocol(if name == "vnc-options" {
                     ProtocolPage::Vnc

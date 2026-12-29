@@ -18,6 +18,18 @@ pub(super) const ACTION_WIDTH: f32 = 49.6;
 pub(super) const ACTION_HEIGHT: f32 = 32.;
 pub(super) const HAIRLINE: f32 = 0.8;
 
+/// Overlay the scroll indicator on a reserved edge. Overflowing lists keep
+/// the same content width before and after a resize.
+pub(super) fn scroll_style(kit: &Kit) -> rune_kit::ScrollBarStyle {
+    rune_kit::ScrollBarStyle::from_kit(kit)
+        .inside()
+        .always_visible()
+        .width(4.)
+        .hover_width(6.)
+        .thumb(Color::srgb(0x555555))
+        .thumb_hover(Color::srgb(0x888888))
+}
+
 pub(super) fn green() -> Color {
     Color::srgb(0x37a563)
 }

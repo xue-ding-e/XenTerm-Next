@@ -1,6 +1,7 @@
 //! A draft test only runs when the user presses its button. Use the existing
 //! SSH / Telnet transports without starting a shell or persisting the draft.
 use super::*;
+use crate::rune_ui::prompts::view::{login_field, target, warning};
 use crate::session::protocol::HostKeyDecision;
 use crate::ssh::LoginTestError;
 
@@ -131,25 +132,68 @@ impl State {
 
 pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
     let attempt = state.editor.probe.as_ref()?;
-    let mut fields = col().w_full().gap(10.);
+    let name = state.editor.name.text.trim();
+    let mut content = col().w_full().gap(14.);
     let mut allow = true;
     let mut accept = "继续";
-    let (label, message) = match attempt.request.as_ref()? {
+    let mut dismiss = "取消";
+    let mut width = 456.;
+    let title = match attempt.request.as_ref()? {
         SessionEvent::HostKeyPrompt {
             host,
             port,
+            key_type,
             fingerprint,
             changed,
             ..
         } => {
+            width = 520.;
             accept = "仅本次信任";
+            dismiss = "拒绝";
             allow = !*changed;
-            let title = if *changed {
-                "主机密钥已变化，请先核对服务器身份。"
+            content = content
+                .child(target(name, &format!("{host}:{port}"), kit))
+                .child(warning(
+                    if *changed {
+                        "主机密钥与上次记录不同，无法继续测试。请通过可信渠道核对指纹。"
+                    } else {
+                        "首次连接这台主机，请与管理员提供的指纹核对。"
+                    },
+                    *changed,
+                    kit,
+                ))
+                .child(
+                    col()
+                        .w_full()
+                        .gap(6.)
+                        .child(
+                            text(format!("主机指纹  ·  {key_type}"))
+                                .font(kit.ty.ui_medium)
+                                .color(ink())
+                                .w_full()
+                                .wrap_anywhere(),
+                        )
+                        .child(
+                            col()
+                                .w_full()
+                                .padding(10.)
+                                .radius(5.)
+                                .fill(Color::srgb(0x161616))
+                                .child(
+                                    text(fingerprint)
+                                        .w_full()
+                                        .font(kit.ty.mono)
+                                        .color(ink())
+                                        .selectable(true)
+                                        .wrap_anywhere(),
+                                ),
+                        ),
+                );
+            if *changed {
+                "主机密钥已更改"
             } else {
-                "请核对主机密钥指纹"
-            };
-            (title, format!("{host}:{port}\n{fingerprint}"))
+                "确认主机身份"
+            }
         }
         SessionEvent::CredentialPrompt {
             host,
@@ -157,81 +201,113 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
             need_password,
             ..
         } => {
+            content = content.child(target(name, host, kit));
             if *need_user {
-                fields = fields.child(
+                content = content.child(login_field(
+                    "登录用户",
                     TextInput::new(&attempt.username)
+                        .plain()
                         .width(None)
-                        .placeholder("用户名")
-                        .on_edit(|s: &mut State| &mut s.editor.probe.as_mut().unwrap().username)
-                        .build(kit),
-                );
+                        .height(32.)
+                        .text_style(kit.ty.ui)
+                        .label("登录用户")
+                        .placeholder("请输入用户名")
+                        .on_edit_opt(|s: &mut State| Some(&mut s.editor.probe.as_mut()?.username))
+                        .build(kit)
+                        .key("probe-user"),
+                    attempt.username.focused,
+                    kit,
+                ));
             }
             if *need_password {
-                fields = fields.child(
-                    TextInput::new(&attempt.secret)
-                        .width(None)
-                        .secure()
-                        .placeholder("登录密码")
-                        .on_edit(|s: &mut State| &mut s.editor.probe.as_mut().unwrap().secret)
-                        .build(kit),
-                );
+                content = content.child(answer_field(
+                    attempt,
+                    kit,
+                    "登录密码",
+                    "仅用于本次测试",
+                    true,
+                ));
             }
-            ("测试连接凭据", host.clone())
+            "测试连接凭据"
         }
         SessionEvent::MfaPrompt {
             host, prompt, echo, ..
         } => {
-            let mut value = TextInput::new(&attempt.secret)
-                .width(None)
-                .placeholder("验证信息")
-                .on_edit(|s: &mut State| &mut s.editor.probe.as_mut().unwrap().secret);
-            if !echo {
-                value = value.secure();
-            }
-            fields = fields.child(value.build(kit));
-            ("交互认证", format!("{host}\n{prompt}"))
+            content = content
+                .child(target(name, host, kit))
+                .child(
+                    text(prompt)
+                        .w_full()
+                        .wrap_anywhere()
+                        .font(kit.ty.ui)
+                        .color(ink()),
+                )
+                .child(answer_field(
+                    attempt,
+                    kit,
+                    "验证信息",
+                    "请输入验证信息",
+                    !echo,
+                ));
+            "交互认证"
         }
         _ => return None,
     };
-    let body = col()
-        .key("probe-confirmation")
-        .role("dialog")
-        .label(label)
-        .modal(true, State::cancel_draft)
+    let footer = row()
         .w_full()
-        .max_w(440.)
-        .gap(14.)
-        .radius(10.)
-        .padding(18.)
-        .fill(kit.c.layer_03)
-        .child(text(label).font(kit.ty.body_medium).color(ink()))
+        .items_center()
+        .gap(6.)
+        .child(el().grow(1.))
         .child(
-            text(message)
-                .w_full()
-                .wrap()
-                .font(kit.ty.ui)
-                .color(kit.c.text_muted),
+            Button::new(dismiss)
+                .variant(ButtonVariant::Outline)
+                .on_press(State::cancel_draft)
+                .build(kit)
+                .size(60., 32.),
         )
-        .child(fields)
-        .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .items_center()
-                .child(el().grow(1.))
-                .child(
-                    Button::new("取消")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(State::cancel_draft)
-                        .build(kit),
-                )
-                .children(allow.then(|| action(accept).on_press(State::answer_draft).build(kit))),
-        );
+        .children(allow.then(|| {
+            action(accept)
+                .on_press(State::answer_draft)
+                .build(kit)
+                .min_w(60.)
+                .h(32.)
+        }));
+    let mut layers = Vec::new();
+    rune_kit::Dialog::new("probe-dialog", title)
+        .content_key("probe-confirmation")
+        .open(true)
+        .width(width)
+        .fit()
+        .layer_margin(16.)
+        .body_padded(true)
+        .body_scrollable(true)
+        .click_outside(false)
+        .on_close(State::cancel_draft)
+        .child(content)
+        .footer(footer)
+        .build(kit, &mut layers);
     Some(
         el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .center()
-            .padding(14.)
-            .fill(Color::BLACK.alpha(0.65))
-            .child(body),
+            .children(layers),
+    )
+}
+
+fn answer_field(attempt: &Attempt, kit: &Kit, label: &str, placeholder: &str, secure: bool) -> El {
+    let mut field = TextInput::new(&attempt.secret)
+        .plain()
+        .width(None)
+        .height(32.)
+        .text_style(kit.ty.ui)
+        .label(label)
+        .placeholder(placeholder)
+        .on_edit_opt(|s: &mut State| Some(&mut s.editor.probe.as_mut()?.secret));
+    if secure {
+        field = field.secure();
+    }
+    login_field(
+        label,
+        field.build(kit).key("probe-answer"),
+        attempt.secret.focused,
+        kit,
     )
 }

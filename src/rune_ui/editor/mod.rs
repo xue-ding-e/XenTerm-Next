@@ -351,6 +351,24 @@ impl State {
         self.open_connection_editor();
         if page == "vnc-options" || page == "rdp-options" {
             self.editor.page = Section::Display;
+        } else if matches!(page, "proxy" | "proxy-env") {
+            self.editor.page = Section::Proxy;
+            self.editor.proxy_mode = if page == "proxy" {
+                ProxyMode::Replace
+            } else {
+                ProxyMode::Inherit
+            };
+        } else if matches!(page, "init" | "init-empty") {
+            self.editor.page = Section::Init;
+            if page == "init" {
+                self.editor.rules = (0..3)
+                    .map(|i| LoginRule {
+                        enter: i != 1,
+                        repeat: i == 1,
+                        ..Default::default()
+                    })
+                    .collect();
+            }
         } else if page == "hops" {
             self.editor.page = Section::Hops;
             self.editor.hops = (1..13).map(|i| format!("demo-{i}")).collect();

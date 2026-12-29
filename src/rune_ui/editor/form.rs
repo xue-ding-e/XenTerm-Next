@@ -1,5 +1,5 @@
 use super::*;
-use rune_kit::TextArea;
+use rune_kit::{ScrollBar, TextArea};
 
 const FIELD: f32 = 32.;
 const STEP: f32 = 24.;
@@ -512,10 +512,11 @@ pub(in crate::rune_ui) fn overlay(
         .child(
             col()
                 .w_full()
-                .pr(if compact { 1. } else { 30. })
+                .pr(if compact { 8. } else { 30. })
                 .pb(20.)
                 .child(form),
-        );
+        )
+        .scroll_bar_styled(scroll_style(kit));
     let panels = if compact {
         col()
             .w_full()
