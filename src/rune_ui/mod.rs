@@ -7,6 +7,7 @@
 #![cfg(feature = "rune-ui")]
 
 mod chrome;
+mod editor;
 mod icons;
 mod manager;
 mod theme;
@@ -190,15 +191,7 @@ struct State {
     session_search: TextEdit,
     group_editor_open: bool,
     group_edit: TextEdit,
-    connection_editor_open: bool,
-    connection_editing_id: Option<String>,
-    connection_editor_section: usize,
-    connection_name_edit: TextEdit,
-    connection_host_edit: TextEdit,
-    connection_port_edit: TextEdit,
-    connection_user_edit: TextEdit,
-    connection_note_edit: TextEdit,
-    connection_password_edit: TextEdit,
+    editor: editor::Editor,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
     terminal_screens: HashMap<String, BuiltScreen>,
     sftp_pending: HashMap<String, (Session, Vec<Session>)>,
@@ -268,15 +261,7 @@ impl State {
             session_search: TextEdit::default(),
             group_editor_open: false,
             group_edit: TextEdit::default(),
-            connection_editor_open: false,
-            connection_editing_id: None,
-            connection_editor_section: 0,
-            connection_name_edit: TextEdit::default(),
-            connection_host_edit: TextEdit::default(),
-            connection_port_edit: TextEdit::default(),
-            connection_user_edit: TextEdit::default(),
-            connection_note_edit: TextEdit::default(),
-            connection_password_edit: TextEdit::default(),
+            editor: editor::Editor::default(),
             term_buffers: HashMap::new(),
             terminal_screens: HashMap::new(),
             sftp_pending: HashMap::new(),
@@ -1185,99 +1170,6 @@ impl State {
         self.status = "分组已保存".to_string();
     }
 
-    fn open_connection_editor(&mut self) {
-        if self.protocol_page == ProtocolPage::Forward {
-            self.status = "隧道编辑器正在接入，已连接 SSH 的动态转发面板可用".to_string();
-            return;
-        }
-        self.connection_editing_id = None;
-        self.connection_editor_section = 0;
-        self.connection_name_edit.replace_text("");
-        self.connection_host_edit.replace_text("");
-        self.connection_port_edit.replace_text(match self.protocol_page {
-            ProtocolPage::Telnet => "23",
-            ProtocolPage::Rdp => "3389",
-            ProtocolPage::Vnc => "5900",
-            _ => "22",
-        });
-        self.connection_user_edit.replace_text("root");
-        self.connection_note_edit.replace_text("");
-        self.connection_password_edit.replace_text("");
-        self.connection_editor_open = true;
-    }
-
-    fn edit_connection(&mut self, id: String) {
-        let Some(session) = self.store.borrow().get(&id).cloned() else {
-            self.status = "连接已不存在".to_string();
-            return;
-        };
-        self.protocol_page = match session.kind {
-            SessionKind::Telnet => ProtocolPage::Telnet,
-            SessionKind::Rdp => ProtocolPage::Rdp,
-            SessionKind::Vnc => ProtocolPage::Vnc,
-            _ => ProtocolPage::Ssh,
-        };
-        self.connection_editing_id = Some(id);
-        self.connection_editor_section = 0;
-        self.connection_name_edit.replace_text(session.name);
-        self.connection_host_edit.replace_text(session.host);
-        self.connection_port_edit.replace_text(session.port.to_string());
-        self.connection_user_edit.replace_text(session.user);
-        self.connection_note_edit.replace_text(session.note);
-        self.connection_password_edit.replace_text("");
-        self.connection_editor_open = true;
-    }
-
-    fn save_connection(&mut self) {
-        let name = self.connection_name_edit.text.trim().to_string();
-        let host = self.connection_host_edit.text.trim().to_string();
-        if name.is_empty() || host.is_empty() {
-            self.status = "名称和地址不能为空".to_string();
-            return;
-        }
-        let port = self.connection_port_edit.text.trim().parse::<u16>().unwrap_or_else(|_| match self.protocol_page {
-            ProtocolPage::Telnet => 23,
-            ProtocolPage::Rdp => 3389,
-            ProtocolPage::Vnc => 5900,
-            _ => 22,
-        });
-        let mut session = self
-            .connection_editing_id
-            .as_deref()
-            .and_then(|id| self.store.borrow().get(id).cloned())
-            .unwrap_or_else(Session::new_empty);
-        let editing_existing_secret = session.password.as_str().to_string();
-        session.name = name;
-        session.host = host;
-        session.port = port;
-        session.user = self.connection_user_edit.text.trim().to_string();
-        session.note = self.connection_note_edit.text.trim().to_string();
-        let entered_secret = self.connection_password_edit.text.clone();
-        session.password = if entered_secret.is_empty() {
-            Secret::new(editing_existing_secret)
-        } else {
-            Secret::new(entered_secret)
-        };
-        session.kind = match self.protocol_page {
-            ProtocolPage::Telnet => SessionKind::Telnet,
-            ProtocolPage::Rdp => SessionKind::Rdp,
-            ProtocolPage::Vnc => SessionKind::Vnc,
-            _ => SessionKind::Ssh,
-        };
-        let id = session.id.clone();
-        let result = self.store.borrow_mut().upsert_and_save(session);
-        match result {
-            Ok(()) => {
-                self.connection_editor_open = false;
-                self.connection_editing_id = None;
-                self.refresh();
-                self.selected = Some(id);
-                self.status = "连接已保存".to_string();
-            }
-            Err(error) => self.status = format!("保存连接失败: {error}"),
-        }
-    }
-
     fn restart_after_update(&mut self) {
         if !self.restart_ready {
             return;
@@ -1842,94 +1734,6 @@ fn group_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
     )
 }
 
-fn connection_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
-    if !state.connection_editor_open { return None }
-    let name = TextInput::new(&state.connection_name_edit)
-        .label("名称")
-        .placeholder("例如：月团团生产服务器")
-        .on_edit(|state: &mut State| &mut state.connection_name_edit)
-        .build(kit)
-        .key("connection-name");
-    let host = TextInput::new(&state.connection_host_edit)
-        .label("地址")
-        .placeholder("服务器地址或 IP")
-        .on_edit(|state: &mut State| &mut state.connection_host_edit)
-        .build(kit)
-        .key("connection-host");
-    let port = TextInput::new(&state.connection_port_edit)
-        .label("端口")
-        .placeholder("22")
-        .on_edit(|state: &mut State| &mut state.connection_port_edit)
-        .build(kit)
-        .key("connection-port");
-    let user = TextInput::new(&state.connection_user_edit)
-        .label("用户名")
-        .placeholder("root")
-        .on_edit(|state: &mut State| &mut state.connection_user_edit)
-        .build(kit)
-        .key("connection-user");
-    let secret = TextInput::new(&state.connection_password_edit)
-        .label("密码")
-        .placeholder("可选")
-        .secure()
-        .on_edit(|state: &mut State| &mut state.connection_password_edit)
-        .build(kit)
-        .key("connection-password");
-    let note = TextInput::new(&state.connection_note_edit)
-        .label("备注")
-        .placeholder("可选")
-        .on_edit(|state: &mut State| &mut state.connection_note_edit)
-        .build(kit)
-        .key("connection-note");
-    let remote_desktop_editor = matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc);
-    let section_tabs = remote_desktop_editor.then(|| row().w_full().gap(6.0)
-        .child(Button::new("基础").variant(if state.connection_editor_section == 0 { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.connection_editor_section = 0).build(kit))
-        .child(Button::new("显示").variant(if state.connection_editor_section == 1 { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.connection_editor_section = 1).build(kit))
-        .child(Button::new("高级").variant(if state.connection_editor_section == 2 { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.connection_editor_section = 2).build(kit)));
-    let section_hint = if !remote_desktop_editor || state.connection_editor_section == 0 {
-        text("基础").font(kit.ty.text_small).color(kit.c.text_muted)
-    } else if state.connection_editor_section == 1 {
-        text(if state.protocol_page == ProtocolPage::Vnc { "显示与画质" } else { "显示、分辨率与色深" }).font(kit.ty.text_small).color(kit.c.text_muted)
-    } else {
-        text("高级连接选项").font(kit.ty.text_small).color(kit.c.text_muted)
-    };
-    let section_content = if !remote_desktop_editor || state.connection_editor_section == 0 {
-        col().w_full().gap(10.0).child(name).child(row().w_full().gap(10.0).child(host).child(port)).child(user).child(secret).child(note)
-    } else if state.connection_editor_section == 1 {
-        col().w_full().gap(10.0)
-            .child(text(if state.protocol_page == ProtocolPage::Vnc { "认证方式：VNC 密码" } else { "认证方式：用户名 + 密码" }).font(kit.ty.text_small).color(kit.c.text_muted))
-            .child(text(if state.protocol_page == ProtocolPage::Vnc { "画质、压缩和缩放参数将在远程桌面 worker 接入后使用" } else { "分辨率和色深参数将在 RDP worker 接入后使用" }).font(kit.ty.text_small).color(kit.c.text_faint))
-    } else {
-        col().w_full().gap(10.0)
-            .child(text("跳板链与代理配置可在 SSH 连接编辑器中设置" ).font(kit.ty.text_small).color(kit.c.text_muted))
-            .child(text("RDP/VNC 跳板路由目前会被配置校验明确拒绝，避免静默直连" ).font(kit.ty.text_small).color(kit.c.text_faint))
-    };
-    Some(
-        el()
-            .key("connection-editor-overlay")
-            .absolute(180.0, 60.0)
-            .w(760.0)
-            .h(700.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.bg_base)
-            .border(1.0, kit.c.border_base)
-            .padding(20.0)
-            .child(col().w_full().h_full().gap(12.0)
-                .child(row().w_full().center_y()
-                    .child(text(format!("新建{}连接", state.protocol_page.label())).font(kit.ty.body_medium).color(kit.c.text_base))
-                    .child(el().grow(1.0))
-                    .child(Button::new("×").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.connection_editor_open = false).build(kit)))
-                .children(section_tabs)
-                .child(section_hint)
-                .child(section_content)
-                .child(el().grow(1.0))
-                .child(row().w_full().gap(8.0)
-                    .child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.connection_editor_open = false).build(kit))
-                    .child(Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.save_connection()).build(kit))))
-    )
-}
-
 fn credential_overlay(state: &State, kit: &Kit) -> Option<El> {
     let Some((_, host, _)) = &state.pending_credential else {
         return None;
@@ -2316,11 +2120,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .or_else(|| sftp_delete_overlay(state, &kit))
         .or_else(|| sftp_rename_overlay(state, &kit))
         .or_else(|| file_view_overlay(state, &kit))
-        .or_else(|| connection_editor_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
     let mut layers = vec![];
     if let Some(dialog) = overlay {
         layers.push(dialog);
+    } else if state.editor.open {
+        editor::overlay(state,&kit, cx.window_size(), &mut layers);
     } else {
         manager::overlays(state, &kit, &mut layers);
     }

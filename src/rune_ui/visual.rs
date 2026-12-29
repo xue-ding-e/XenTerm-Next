@@ -158,6 +158,60 @@ fn manager_buttons_stay_in_bounds_across_dpi_and_widths() {
 }
 
 #[test]
+fn editor_bounds_and_footer_are_independent_of_content() {
+    for (w, h) in [
+        (1344., 864.),
+        (940., 622.),
+        (648., 472.),
+        (472., 604.),
+        (500., 355.),
+    ] {
+        for page in ["basic", "hops", "forwards"] {
+            let mut state = fixture();
+            if page == "basic" {
+                state.open_connection_editor();
+            } else {
+                state.editor_preview(page);
+            }
+            let rt = layout(state, (w, h), 1.25);
+            let [x, y, width, height] = bounds(&rt, "connection-editor-overlay");
+            assert!(
+                (x * 2. + width - w).abs() < 1.0 && y >= 42. && y + height <= h,
+                "{w}×{h}: {x} {y} {width} {height}"
+            );
+            let [fx, fy, fw, fh] = bounds(&rt, "editor-actions");
+            assert!(fx >= x && fx + fw <= x + width + 0.1 && (fy + fh - y - height).abs() < 0.1);
+            let [sx, sy, sw, sh] = bounds(&rt, "editor-save");
+            assert!(
+                (sw - 60.).abs() < 0.1
+                    && (sh - 32.).abs() < 0.1
+                    && sy >= fy
+                    && sx + sw <= fx + fw + 0.1
+            );
+            for e in rt.elements().iter().filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("editor-body-") || k == "editor-navigation")
+            }) {
+                assert!(
+                    e.rect[1] + e.rect[3] <= fy,
+                    "content overlaps footer at {w}×{h}"
+                );
+            }
+            if w == 1344. && page == "basic" {
+                assert_eq!([width, height], [640., 548.]);
+                let [_, host_y, _, _] = bounds(&rt, "connection-host");
+                let [_, port_y, _, _] = bounds(&rt, "connection-port");
+                assert_eq!(port_y, host_y);
+                assert_eq!(bounds(&rt, "connection-name")[1] + 56., host_y);
+                let note = bounds(&rt, "connection-note");
+                assert!(note[1] + note[3] < fy);
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "manual offscreen reference images, requires a GPU"]
 fn render_connection_center() {
     use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
@@ -173,6 +227,10 @@ fn render_connection_center() {
         (1600, 920, 1.25, "all"),
         (1400, 850, 1.25, "empty"),
         (1680, 1080, 1.25, "editor"),
+        (810, 590, 1.25, "editor-short"),
+        (590, 756, 1.25, "editor-thin"),
+        (1500, 900, 1.25, "hops"),
+        (1500, 900, 1.25, "forwards"),
         (1200, 850, 1.25, "menu"),
     ] {
         let mut state = fixture();
@@ -184,7 +242,8 @@ fn render_connection_center() {
             "all" => {
                 state.browse_scope = BrowseScope::All;
             }
-            "editor" => state.connection_editor_open = true,
+            "editor" | "editor-thin" | "editor-short" => state.open_connection_editor(),
+            "hops" | "forwards" => state.editor_preview(name),
             "menu" => state.manager.popup = Some(manager::Popup::Session("demo-0".into())),
             _ => {}
         }

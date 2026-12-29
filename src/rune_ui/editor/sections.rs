@@ -1,0 +1,494 @@
+use super::form::{choice, input, labelled};
+use super::*;
+
+fn hint(kit: &Kit, value: &str) -> El {
+    text(value)
+        .font(kit.ty.ui)
+        .color(kit.c.text_muted)
+        .w_full()
+        .wrap()
+}
+
+fn header(kit: &Kit, title: &str) -> El {
+    row()
+        .w_full()
+        .h(32.)
+        .items_center()
+        .child(text(title).font(kit.ty.body_medium).color(ink()))
+}
+
+fn control(kit: &Kit, title: &str, enabled: bool, flip: impl Fn(&mut Editor) + 'static) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .h(32.)
+        .child(text(title).font(kit.ty.ui).color(ink()))
+        .child(el().grow(1.))
+        .child(
+            Switch::new(enabled)
+                .flat()
+                .label(title)
+                .hide_label()
+                .track_on_color(green())
+                .on_toggle(move |s: &mut State| flip(&mut s.editor))
+                .build(kit),
+        )
+}
+
+fn transport(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
+    let d = &state.editor;
+    let mut values = vec![
+        "UTF-8",
+        "GBK",
+        "GB18030",
+        "Big5",
+        "Shift_JIS",
+        "EUC-KR",
+        "windows-1252",
+    ];
+    if !values.contains(&d.encoding.as_str()) && !d.encoding.is_empty() {
+        values.push(&d.encoding);
+    }
+    let options = values
+        .into_iter()
+        .map(|label| SelectOption::new(label, label))
+        .collect::<Vec<_>>();
+    let encoding = choice(
+        state,
+        kit,
+        layer,
+        "encoding",
+        "字符编码",
+        &options,
+        Some(&d.encoding),
+        |e, id| e.encoding = id.to_string(),
+    );
+    col()
+        .w_full()
+        .gap(16.)
+        .child(header(kit, "终端连接"))
+        .child(labelled("字符编码", false, 74., encoding))
+        .child(control(kit, "VT100 线条绘制", d.vt100, |e| {
+            e.vt100 = !e.vt100
+        }))
+        .child(hint(
+            kit,
+            "字符编码用于终端输入和输出。修改后在下一次连接时生效。",
+        ))
+}
+
+fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
+    let d = &state.editor;
+    let mut body = col()
+        .w_full()
+        .gap(12.)
+        .child(header(kit, "SSH 跳板链"))
+        .child(hint(
+            kit,
+            "从本机开始，依次选取外层到内层的跳板。每一跳使用该连接保存的凭据。",
+        ));
+    let available = state
+        .groups
+        .iter()
+        .flat_map(|g| &g.sessions)
+        .filter(|r| r.kind == SessionKind::Ssh && d.id.as_ref() != Some(&r.id))
+        .collect::<Vec<_>>();
+    if d.legacy_hop && !d.hops_changed {
+        body = body.child(hint(
+            kit,
+            "当前沿用原连接的跳板设置。编辑列表后使用这里指定的顺序。",
+        ));
+    }
+    for (index, hop) in d.hops.iter().enumerate() {
+        let options = available
+            .iter()
+            .filter(|item| &item.id == hop || !d.hops.contains(&item.id))
+            .map(|r| SelectOption::new(&r.id, &r.name))
+            .collect::<Vec<_>>();
+        let selector = choice(
+            state,
+            kit,
+            layer,
+            format!("hop-{index}"),
+            "跳板机",
+            &options,
+            (!hop.is_empty()).then_some(hop.as_str()),
+            move |e, id| {
+                e.hops[index] = id.to_owned();
+                e.hops_changed = true;
+            },
+        );
+        let arrows = |up: bool| {
+            icon_button(
+                if up { "上移" } else { "下移" },
+                if up {
+                    &glyphs::CHEVRON_UP
+                } else {
+                    &glyphs::CHEVRON_DOWN
+                },
+            )
+            .disabled(if up {
+                index == 0
+            } else {
+                index + 1 >= d.hops.len()
+            })
+            .on_press(move |s: &mut State| {
+                let target = if up {
+                    index.saturating_sub(1)
+                } else {
+                    index + 1
+                };
+                if index < s.editor.hops.len() && target < s.editor.hops.len() {
+                    s.editor.hops.swap(index, target);
+                    s.editor.hops_changed = true;
+                }
+            })
+            .build(kit)
+        };
+        body = body.child(
+            row()
+                .key(format!("hop-row-{index}"))
+                .w_full()
+                .items_center()
+                .gap(5.)
+                .child(
+                    text(format!("{:02}", index + 1))
+                        .font(kit.ty.ui_medium)
+                        .color(accent()),
+                )
+                .child(el().grow(1.).min_w(0.).child(selector))
+                .child(arrows(true))
+                .child(arrows(false))
+                .child(
+                    icon_button("移除跳板", &icons::TRASH)
+                        .on_press(move |s: &mut State| {
+                            if index < s.editor.hops.len() {
+                                s.editor.hops.remove(index);
+                                s.editor.hops_changed = true;
+                            }
+                        })
+                        .build(kit),
+                ),
+        );
+    }
+    if available.is_empty() {
+        body = body.child(hint(kit, "请先保存一台可用作跳板的 SSH 主机。"));
+    }
+    body.child(
+        row().w_full().child(
+            tool("添加跳板", &glyphs::PLUS)
+                .disabled(d.hops.len() >= available.len().min(16))
+                .on_press(|s: &mut State| {
+                    s.editor.hops.push(String::new());
+                    s.editor.hops_changed = true;
+                })
+                .build(kit),
+        ),
+    )
+}
+
+fn proxy(state: &State, kit: &Kit) -> El {
+    let d = &state.editor;
+    let stored = d.id.as_ref().is_some_and(|id| {
+        state
+            .store
+            .borrow()
+            .get(id)
+            .is_some_and(|s| !s.proxy.is_empty())
+    });
+    let mut modes = vec![
+        ("跟随环境", ProxyMode::Inherit),
+        ("自定义", ProxyMode::Replace),
+    ];
+    if stored {
+        modes.push(("保留原代理", ProxyMode::Keep));
+    }
+    let tabs = modes.into_iter().map(|(name, mode)| {
+        let active = d.proxy_mode == mode;
+        Button::new(name)
+            .variant(ButtonVariant::Ghost)
+            .skin_with(move |skin| {
+                if active {
+                    skin.fill(selected()).ink(accent())
+                } else {
+                    skin
+                }
+            })
+            .on_press(move |s: &mut State| s.editor.proxy_mode = mode)
+            .build(kit)
+            .h(30.)
+    });
+    let mut body = col()
+        .w_full()
+        .gap(16.)
+        .child(header(kit, "连接代理"))
+        .child(row().w_full().gap(6.).children(tabs));
+    if d.proxy_mode == ProxyMode::Replace {
+        body = body
+            .child(labelled(
+                "代理地址",
+                true,
+                76.,
+                input(
+                    kit,
+                    "connection-proxy",
+                    "代理地址",
+                    "socks5://127.0.0.1:1080",
+                    |e| &mut e.proxy,
+                    &d.proxy,
+                    true,
+                ),
+            ))
+            .child(hint(
+                kit,
+                "支持 SOCKS5、SOCKS5H 和 HTTP CONNECT。代理地址可能包含认证信息，输入时会隐藏。",
+            ));
+    } else if d.proxy_mode == ProxyMode::Keep {
+        body = body.child(hint(
+            kit,
+            "已配置代理。保留原设置不会在此显示已保存的认证信息。",
+        ));
+    } else {
+        body = body.child(hint(
+            kit,
+            "使用 ALL_PROXY 或 all_proxy 环境变量。未设置时直连。",
+        ));
+    }
+    body
+}
+
+fn init(state: &State, kit: &Kit) -> El {
+    let d = &state.editor;
+    let mut body = col()
+        .w_full()
+        .gap(14.)
+        .child(header(kit, "初始化规则"))
+        .child(hint(
+            kit,
+            "终端输出匹配指定内容时发送响应。只向可信的主机发送自动响应。",
+        ));
+    for (i, rule) in d.rules.iter().enumerate() {
+        let expect = input(
+            kit,
+            format!("expect-{i}"),
+            "匹配文本",
+            "等待出现的文本",
+            move |e| &mut e.rules[i].expect,
+            &rule.expect,
+            false,
+        );
+        let reply = input(
+            kit,
+            format!("reply-{i}"),
+            "响应内容",
+            if rule.original.is_some() {
+                "留空保留原响应"
+            } else {
+                "输入响应内容"
+            },
+            move |e| &mut e.rules[i].reply,
+            &rule.reply,
+            true,
+        );
+        body = body.child(
+            col()
+                .key(format!("init-{i}"))
+                .w_full()
+                .gap(10.)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .child(
+                            text(format!("规则 {}", i + 1))
+                                .font(kit.ty.ui_medium)
+                                .color(ink()),
+                        )
+                        .child(el().grow(1.))
+                        .child(
+                            icon_button("移除规则", &icons::TRASH)
+                                .on_press(move |s: &mut State| {
+                                    s.editor.rules.remove(i);
+                                })
+                                .build(kit),
+                        ),
+                )
+                .child(labelled("匹配文本", true, 74., expect))
+                .child(labelled("响应内容", true, 74., reply))
+                .child(control(
+                    kit,
+                    "响应末尾发送回车",
+                    rule.enter,
+                    move |e| e.rules[i].enter = !e.rules[i].enter,
+                ))
+                .child(control(kit, "重复匹配", rule.repeat, move |e| {
+                    e.rules[i].repeat = !e.rules[i].repeat
+                })),
+        );
+    }
+    body.child(
+        row().child(
+            tool("添加规则", &glyphs::PLUS)
+                .on_press(|s: &mut State| {
+                    s.editor.rules.push(LoginRule {
+                        enter: true,
+                        ..Default::default()
+                    });
+                })
+                .build(kit),
+        ),
+    )
+}
+
+pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
+    let d = &state.editor;
+    let mut body = col()
+        .key("forward-list")
+        .w_full()
+        .gap(14.)
+        .child(header(kit, "端口转发"))
+        .child(hint(
+            kit,
+            "规则随 SSH 连接启动。动态转发仅监听本机回环地址。",
+        ));
+    for (i, f) in d.forwards.iter().enumerate() {
+        let kind = choice(
+            state,
+            kit,
+            layer,
+            format!("tunnel-mode-{i}"),
+            "转发类型",
+            &[
+                SelectOption::new("local", "本地转发"),
+                SelectOption::new("remote", "远程转发"),
+                SelectOption::new("dynamic", "动态 SOCKS5"),
+            ],
+            Some(&f.kind),
+            move |e, id| {
+                e.forwards_changed = true;
+                e.forwards[i].kind = id.to_string();
+                if id == "dynamic" {
+                    e.forwards[i].bind.replace_text("127.0.0.1");
+                }
+            },
+        );
+        let field = |id: &str,
+                     name: &str,
+                     property: fn(&mut Forward) -> &mut TextEdit,
+                     current: &TextEdit| {
+            input(
+                kit,
+                format!("rule-{i}-{id}"),
+                name,
+                name,
+                move |e| {
+                    e.forwards_changed = true;
+                    property(&mut e.forwards[i])
+                },
+                current,
+                false,
+            )
+        };
+        let mut card = col()
+            .w_full()
+            .key(format!("tunnel-{i}"))
+            .gap(10.)
+            .pb(12.)
+            .child(rule())
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.)
+                    .items_center()
+                    .child(el().grow(1.).min_w(0.).child(kind))
+                    .child(el().grow(1.).min_w(0.).child(field(
+                        "name",
+                        "名称",
+                        |f| &mut f.name,
+                        &f.name,
+                    )))
+                    .child(
+                        icon_button("移除转发", &icons::TRASH)
+                            .on_press(move |s: &mut State| {
+                                s.editor.forwards.remove(i);
+                                s.editor.forwards_changed = true;
+                            })
+                            .build(kit),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.)
+                    .child(el().grow(1.).min_w(0.).child(if f.kind == "dynamic" {
+                        row()
+                            .w_full()
+                            .px(9.)
+                            .h(32.)
+                            .items_center()
+                            .child(text("127.0.0.1").font(kit.ty.ui).color(quiet()))
+                    } else {
+                        field("bind", "监听地址", |f| &mut f.bind, &f.bind)
+                    }))
+                    .child(
+                        el().w(102.)
+                            .child(field("port", "监听端口", |f| &mut f.port, &f.port)),
+                    ),
+            );
+        if f.kind != "dynamic" {
+            card = card.child(
+                row()
+                    .w_full()
+                    .gap(6.)
+                    .child(el().grow(1.).min_w(0.).child(field(
+                        "destination",
+                        "目标地址",
+                        |f| &mut f.destination,
+                        &f.destination,
+                    )))
+                    .child(el().w(102.).child(field(
+                        "target-port",
+                        "目标端口",
+                        |f| &mut f.destination_port,
+                        &f.destination_port,
+                    ))),
+            );
+        }
+        body = body.child(card);
+    }
+    body.child(
+        row().child(
+            tool("添加转发", &glyphs::PLUS)
+                .on_press(|s: &mut State| {
+                    s.editor.forwards.push(tunnel::blank_draft().into());
+                    s.editor.forwards_changed = true;
+                })
+                .build(kit),
+        ),
+    )
+}
+
+pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
+    match state.editor.page {
+        Section::Basic => unreachable!(),
+        Section::Transport => transport(state, kit, layer),
+        Section::Hops => hops(state, kit, layer),
+        Section::Proxy => proxy(state, kit),
+        Section::Init => init(state, kit),
+        Section::Advanced => forwards(state, kit, layer),
+        Section::Other => col()
+            .w_full()
+            .gap(14.)
+            .child(header(kit, "Shell 集成"))
+            .child(control(
+                kit,
+                "启用 Shell 集成",
+                state.editor.integration,
+                |e| e.integration = !e.integration,
+            ))
+            .child(hint(
+                kit,
+                "支持的 Shell 可提供工作目录等提示。若服务器限制初始化命令，可禁用此项。",
+            )),
+    }
+}

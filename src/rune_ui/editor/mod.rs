@@ -1,0 +1,432 @@
+//! The editor keeps a draft separate from the live session and never populates
+//! a text field with an existing password, proxy secret or inline private key.
+use super::theme::*;
+use super::*;
+use crate::config::{AuthMethod, PortForward};
+use crate::core::{tunnel, SessionDraft};
+use rune::{icon, ScrollSpec};
+use rune_kit::{glyphs, SegmentedControl, Select, SelectAppearance, SelectOption, Switch};
+
+mod form;
+mod sections;
+mod test_login;
+pub(super) use form::overlay;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    #[default]
+    Basic,
+    Transport,
+    Init,
+    Hops,
+    Proxy,
+    Advanced,
+    Other,
+}
+
+impl Section {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "基本信息",
+            Self::Transport => "连接设置",
+            Self::Init => "初始化",
+            Self::Hops => "跳板机",
+            Self::Proxy => "代理设置",
+            Self::Advanced => "高级设置",
+            Self::Other => "其他设置",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Authentication {
+    #[default]
+    Password,
+    Key,
+    Interactive,
+    Prompt,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum ProxyMode {
+    #[default]
+    Inherit,
+    Keep,
+    Replace,
+}
+
+#[derive(Default)]
+struct Forward {
+    kind: String,
+    name: TextEdit,
+    bind: TextEdit,
+    port: TextEdit,
+    destination: TextEdit,
+    destination_port: TextEdit,
+}
+impl From<tunnel::TunnelDraft> for Forward {
+    fn from(d: tunnel::TunnelDraft) -> Self {
+        Self {
+            kind: d.kind,
+            name: TextEdit::new(&d.name),
+            bind: TextEdit::new(&d.bind_addr),
+            port: TextEdit::new(&d.bind_port),
+            destination: TextEdit::new(&d.host),
+            destination_port: TextEdit::new(&d.host_port),
+        }
+    }
+}
+impl Forward {
+    fn draft(&self) -> tunnel::TunnelDraft {
+        tunnel::TunnelDraft {
+            kind: self.kind.clone(),
+            name: self.name.text.clone(),
+            bind_addr: self.bind.text.clone(),
+            bind_port: self.port.text.clone(),
+            host: self.destination.text.clone(),
+            host_port: self.destination_port.text.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct LoginRule {
+    expect: TextEdit,
+    reply: TextEdit,
+    enter: bool,
+    repeat: bool,
+    original: Option<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    pub(super) open: bool,
+    id: Option<String>,
+    kind: SessionKind,
+    page: Section,
+    choice: Option<String>,
+    group: String,
+    name: TextEdit,
+    host: TextEdit,
+    port: TextEdit,
+    username: TextEdit,
+    note: TextEdit,
+    auth: Authentication,
+    secret: TextEdit,
+    reveal: bool,
+    key_path: TextEdit,
+    saved_inline: bool,
+    replace_key: bool,
+    proxy_mode: ProxyMode,
+    proxy: TextEdit,
+    encoding: String,
+    vt100: bool,
+    integration: bool,
+    hops: Vec<String>,
+    hops_changed: bool,
+    legacy_hop: bool,
+    forwards: Vec<Forward>,
+    forwards_changed: bool,
+    rules: Vec<LoginRule>,
+    probe: Option<test_login::Attempt>,
+    message: Option<(bool, String)>,
+}
+
+impl Editor {
+    fn from_session(session: &Session, store: &ConfigStore, editing: bool) -> Self {
+        let legacy = session.jump_session_ids.is_empty() && !session.jump_session_id.is_empty();
+        let hops = if legacy {
+            store
+                .resolve_jump_chain(session)
+                .map(|hops| hops.into_iter().rev().map(|s| s.id).collect())
+                .unwrap_or_else(|_| vec![session.jump_session_id.clone()])
+        } else {
+            session.jump_session_ids.clone()
+        };
+        Self {
+            open: true,
+            id: editing.then(|| session.id.clone()),
+            kind: session.kind,
+            group: session.group.clone(),
+            name: TextEdit::new(&session.name),
+            host: TextEdit::new(&session.host),
+            port: TextEdit::new(&session.port.to_string()),
+            username: TextEdit::new(&session.user),
+            auth: match session.auth {
+                AuthMethod::Key => Authentication::Key,
+                AuthMethod::KeyboardInteractive => Authentication::Interactive,
+                AuthMethod::Password => Authentication::Password,
+            },
+            key_path: TextEdit::new(&session.private_key_path),
+            saved_inline: !session.private_key_inline.is_empty(),
+            note: TextEdit::new(&session.note),
+            encoding: session.encoding.clone(),
+            vt100: session.vt100_drawing,
+            integration: !session.disable_shell_integration,
+            proxy_mode: if session.proxy.is_empty() {
+                ProxyMode::Inherit
+            } else {
+                ProxyMode::Keep
+            },
+            hops,
+            legacy_hop: legacy,
+            forwards: tunnel::drafts(&session.forwards)
+                .into_iter()
+                .map(Forward::from)
+                .collect(),
+            rules: session
+                .triggers
+                .iter()
+                .enumerate()
+                .map(|(i, r)| LoginRule {
+                    expect: TextEdit::new(&r.expect),
+                    reply: TextEdit::default(),
+                    enter: r.append_enter,
+                    repeat: r.repeat,
+                    original: Some(i),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn pages(&self) -> &'static [Section] {
+        use Section::*;
+        match self.kind {
+            SessionKind::Ssh => &[Basic, Transport, Init, Hops, Proxy, Advanced, Other],
+            SessionKind::Telnet => &[Basic, Transport, Init, Proxy, Other],
+            SessionKind::Rdp | SessionKind::Vnc => &[Basic],
+            _ => &[Basic],
+        }
+    }
+
+    fn compose(&self, store: &ConfigStore) -> Result<Session, String> {
+        let mut result = match &self.id {
+            Some(id) => store
+                .get(id)
+                .cloned()
+                .ok_or("这项连接已被移除，请重新选择。")?,
+            None => Session::new_empty(),
+        };
+        if self.kind == SessionKind::Ssh && self.username.text.trim().is_empty() {
+            return Err("请输入登录用户。".into());
+        }
+        if self.name.text.trim().is_empty() {
+            return Err("请输入连接名称。".into());
+        }
+        if !crate::config::validation::is_valid_hostname(self.host.text.trim()) {
+            return Err("请输入有效的主机地址。".into());
+        }
+        let port = self
+            .port
+            .text
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("端口应在 1 到 65535 之间。")?;
+        result.kind = self.kind;
+        result.name = self.name.text.trim().to_owned();
+        result.group = self.group.clone();
+        result.host = self.host.text.trim().to_owned();
+        result.port = port;
+        result.user = self.username.text.trim().to_owned();
+        result.note = self.note.text.clone();
+        if self.kind == SessionKind::Ssh {
+            let next = match self.auth {
+                Authentication::Password | Authentication::Prompt => AuthMethod::Password,
+                Authentication::Key => AuthMethod::Key,
+                Authentication::Interactive => AuthMethod::KeyboardInteractive,
+            };
+            if result.auth != next || self.auth == Authentication::Prompt {
+                result.password = Secret::default();
+            }
+            result.auth = next;
+            if next == AuthMethod::Key && (!self.saved_inline || self.replace_key) {
+                if self.key_path.text.trim().is_empty() {
+                    return Err("请选择私钥文件。".into());
+                }
+                result.private_key_path = self.key_path.text.trim().to_string();
+                result.private_key_inline = Secret::default();
+            }
+            if self.hops_changed {
+                result.jump_session_id.clear();
+                result.jump_session_ids = self.hops.clone();
+            }
+            if self.forwards_changed {
+                result.forwards = self.validated_forwards()?;
+            }
+            store
+                .resolve_jump_chain(&result)
+                .map_err(|_| "跳板链有空项、重复项或无效连接，请检查顺序。")?;
+        } else if !result.jump_session_id.is_empty() || !result.jump_session_ids.is_empty() {
+            return Err("当前协议不支持 SSH 跳板链。".into());
+        }
+        if !self.secret.text.is_empty()
+            && !matches!(
+                self.auth,
+                Authentication::Prompt | Authentication::Interactive
+            )
+        {
+            result.password = Secret::new(self.secret.text.clone());
+        }
+        if matches!(self.kind, SessionKind::Ssh | SessionKind::Telnet) {
+            result.encoding = self.encoding.clone();
+            result.vt100_drawing = self.vt100;
+            result.disable_shell_integration = !self.integration;
+            match self.proxy_mode {
+                ProxyMode::Inherit => result.proxy.clear(),
+                ProxyMode::Keep => {}
+                ProxyMode::Replace => {
+                    let url = self.proxy.text.trim();
+                    if url.is_empty()
+                        || url.to_ascii_lowercase().starts_with("https://")
+                        || crate::ssh::proxy::resolve(url).is_err()
+                    {
+                        return Err("请填写有效的 SOCKS5 或 HTTP 代理地址。".into());
+                    }
+                    result.proxy = url.to_string();
+                }
+            }
+            let mut triggers = Vec::new();
+            for rule in &self.rules {
+                if rule.expect.text.trim().is_empty() {
+                    return Err("请填写初始化规则的匹配文本。".into());
+                }
+                let previous = rule.original.and_then(|index| result.triggers.get(index));
+                let response = if rule.reply.text.is_empty() {
+                    previous
+                        .map(|r| r.response.clone())
+                        .ok_or("请填写初始化规则的响应。")?
+                } else {
+                    Secret::new(rule.reply.text.clone())
+                };
+                triggers.push(crate::config::SessionTrigger {
+                    expect: rule.expect.text.clone(),
+                    response,
+                    append_enter: rule.enter,
+                    repeat: rule.repeat,
+                });
+            }
+            result.triggers = triggers;
+        } else if !result.proxy.trim().is_empty() {
+            return Err("当前远程桌面不支持该代理，请检查配置。".into());
+        }
+        SessionDraft::from_session(&result)
+            .validate()
+            .map_err(|_| "请检查主机地址与端口。")?;
+        Ok(result)
+    }
+
+    fn validated_forwards(&self) -> Result<Vec<PortForward>, String> {
+        let drafts = self.forwards.iter().map(Forward::draft).collect::<Vec<_>>();
+        if drafts.iter().any(|d| d.bind_port.trim().is_empty()) {
+            return Err("请填写监听端口或移除空的转发规则。".into());
+        }
+        if drafts.iter().any(|d| {
+            d.kind == "dynamic"
+                && !d.bind_addr.trim().is_empty()
+                && !d
+                    .bind_addr
+                    .trim()
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }) {
+            return Err("动态转发仅支持回环地址。".into());
+        }
+        tunnel::validate(&drafts)
+    }
+}
+
+impl State {
+    #[cfg(test)]
+    pub(super) fn editor_preview(&mut self, page: &str) {
+        self.open_connection_editor();
+        if page == "hops" {
+            self.editor.page = Section::Hops;
+            self.editor.hops = (1..13).map(|i| format!("demo-{i}")).collect();
+        } else {
+            self.editor.page = Section::Advanced;
+            self.editor.forwards = (0..5)
+                .map(|idx| {
+                    Forward::from(tunnel::TunnelDraft {
+                        kind: if idx == 0 {
+                            "dynamic".into()
+                        } else {
+                            "local".into()
+                        },
+                        name: format!("示例 {}", idx + 1),
+                        bind_port: (1080 + idx).to_string(),
+                        ..tunnel::blank_draft()
+                    })
+                })
+                .collect();
+        }
+    }
+
+    pub(super) fn open_connection_editor(&mut self) {
+        if self.protocol_page == ProtocolPage::Forward {
+            self.manager
+                .show_notice("请在 SSH 连接的高级设置中配置转发规则。");
+            return;
+        }
+        let mut item = Session::new_empty();
+        (item.kind, item.port) = match self.protocol_page {
+            ProtocolPage::Telnet => (SessionKind::Telnet, 23),
+            ProtocolPage::Rdp => (SessionKind::Rdp, 3389),
+            ProtocolPage::Vnc => (SessionKind::Vnc, 5900),
+            _ => (SessionKind::Ssh, 22),
+        };
+        if item.kind != SessionKind::Ssh {
+            item.user.clear();
+        }
+        if let BrowseScope::Group(name) = &self.browse_scope {
+            if !crate::config::is_reserved_session_group(name) {
+                item.group = name.clone();
+            }
+        }
+        self.editor = Editor::from_session(&item, &self.store.borrow(), false);
+    }
+
+    pub(super) fn edit_connection(&mut self, id: String) {
+        let Some(item) = self.store.borrow().get(&id).cloned() else {
+            return;
+        };
+        if matches!(item.kind, SessionKind::Serial | SessionKind::Local) {
+            self.manager
+                .show_notice("本地终端与串口使用独立的配置类型。");
+            return;
+        }
+        self.editor = Editor::from_session(&item, &self.store.borrow(), true);
+    }
+
+    fn close_editor(&mut self) {
+        self.editor = Editor::default();
+    }
+
+    fn save_connection(&mut self) {
+        if self.editor.probe.is_some() {
+            return;
+        }
+        let draft = self.editor.compose(&self.store.borrow());
+        let session = match draft {
+            Ok(session) => session,
+            Err(error) => {
+                self.editor.message = Some((false, error));
+                return;
+            }
+        };
+        let id = session.id.clone();
+        if self.store.borrow_mut().upsert_and_save(session).is_err() {
+            self.editor.message = Some((false, "无法保存更改，请检查配置目录是否可写。".into()));
+            return;
+        }
+        let new = self.editor.id.is_none();
+        self.close_editor();
+        self.refresh();
+        if new && !matches!(self.browse_scope, BrowseScope::Group(_)) {
+            self.set_scope(BrowseScope::All);
+        }
+        self.connection_table.select(id);
+    }
+}

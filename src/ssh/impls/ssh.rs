@@ -1432,7 +1432,7 @@ fn ssh_client_config() -> Arc<client::Config> {
     })
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "rune-ui"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LoginTestError {
     Connect,
@@ -1443,7 +1443,7 @@ pub(crate) enum LoginTestError {
 /// A draft test owns all transports, including any fresh handles used by
 /// keyboard-interactive fallback. Dropping the future closes stalled streams
 /// even if russh has already launched its handshake task.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "rune-ui"))]
 pub(crate) async fn test_ssh_login(
     session: &Session,
     jump: &[Session],
@@ -3407,7 +3407,7 @@ pub(crate) async fn verify_host_key(
                 return false; // no UI to ask
             }
             match rx.await {
-                #[cfg(feature = "desktop")]
+                #[cfg(any(feature = "desktop", feature = "rune-ui"))]
                 Ok(HostKeyDecision::TrustOnce) => !changed,
                 Ok(HostKeyDecision::Remember) => {
                     if let Err(e) = crate::ssh::known_hosts::remember(host, port, key) {

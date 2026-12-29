@@ -55,8 +55,14 @@ struct PageState {
     collapsed: HashSet<BrowseScope>,
 }
 
+impl Manager {
+    pub(super) fn show_notice(&mut self, s: impl Into<String>) {
+        self.notice = Some(s.into());
+    }
+}
+
 impl State {
-    fn set_scope(&mut self, scope: BrowseScope) {
+    pub(super) fn set_scope(&mut self, scope: BrowseScope) {
         self.manager.popup = None;
         if self.browse_scope != scope {
             self.browse_scope = scope;

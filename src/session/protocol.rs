@@ -256,7 +256,7 @@ impl SessionHandle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostKeyDecision {
     Reject,
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "rune-ui"))]
     TrustOnce,
     Remember,
 }
