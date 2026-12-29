@@ -9,6 +9,8 @@ pub(crate) struct TermBuffer {
     pub(crate) find_query: String,
     pub(crate) is_dark: bool,
     pub(crate) output_highlight: OutputHighlightPreset,
+    /// Opt-in shell prompt styling for terminal views, separate from log previews.
+    pub(crate) highlight_commands: bool,
     pub(crate) custom_highlight_rules: Vec<CompiledOutputRule>,
     pub(crate) json_format_output: bool,
     /// Honor VT100 line-drawing (DEC Special Graphics) via SCS designators and

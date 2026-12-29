@@ -11,6 +11,7 @@ mod editor;
 mod icons;
 mod manager;
 mod theme;
+mod terminal_grid;
 
 #[cfg(test)]
 mod visual;
@@ -607,6 +608,7 @@ impl State {
         };
         let tab_id = session_id.clone();
         let session_kind = session.kind;
+        let line_drawing = session.vt100_drawing;
         let sftp_session = (session.clone(), jump.clone());
         let (handle, mut events) = match session.kind {
             SessionKind::Ssh => crate::ssh::spawn_session(
@@ -643,7 +645,9 @@ impl State {
         }
         self.terminal_outputs.insert(tab_id.clone(), String::new());
         self.terminal_sizes.insert(tab_id.clone(), (120, 40));
-        self.term_buffers.insert(tab_id.clone(), Arc::new(Mutex::new(TermBuffer::new(40, 120))));
+        let mut buffer=terminal_grid::new_buffer(&self.store.borrow(),40,120);
+        buffer.vt100_drawing=line_drawing;
+        self.term_buffers.insert(tab_id.clone(),Arc::new(Mutex::new(buffer)));
         self.terminal_screens.remove(&tab_id);
         if session_kind == SessionKind::Ssh {
             self.sftp_pending.insert(tab_id.clone(), sftp_session);
@@ -1314,64 +1318,15 @@ fn strip_terminal_controls(input: &str) -> String {
     output
 }
 
-fn terminal_grid(screen: &BuiltScreen, kit: &Kit) -> El {
-    let mut lines: Vec<El> = Vec::new();
-    let mut current_row = -1;
-    let mut current_col = 0;
-    let mut line = row().key("terminal-row-0").w_full().h(18.0).font(kit.ty.mono);
-    for span in &screen.spans {
-        if span.row != current_row {
-            if current_row >= 0 {
-                lines.push(line);
-            }
-            current_row = span.row;
-            current_col = 0;
-            line = row()
-                .key(format!("terminal-row-{current_row}"))
-                .w_full()
-                .h(18.0)
-                .font(kit.ty.mono);
-        }
-        if span.col > current_col {
-            line = line.child(text(" ".repeat((span.col - current_col) as usize)).font(kit.ty.mono));
-        }
-        let color = Color {
-            r: f32::from(span.fg.r) / 255.0,
-            g: f32::from(span.fg.g) / 255.0,
-            b: f32::from(span.fg.b) / 255.0,
-            a: f32::from(span.fg.a) / 255.0,
-        };
-        let font = if span.bold { kit.ty.body_medium } else { kit.ty.mono };
-        line = line.child(text(span.text.clone()).font(font).color(color));
-        current_col = span.col + span.cells;
+fn render_grid(state:&State,screen:&BuiltScreen,kit:&Kit)->El {
+    let matches=state.selected.as_ref().and_then(|id|state.term_buffers.get(id))
+        .and_then(|buffer|buffer.lock().ok())
+        .filter(|buffer|buffer.has_find_query())
+        .map(|buffer|buffer.find_matches());
+    match matches {
+        Some(matches)=>terminal_grid::terminal_grid_with_matches(screen,kit,&matches),
+        None=>terminal_grid::terminal_grid(screen,kit)
     }
-    if current_row >= 0 {
-        lines.push(line);
-    }
-    if lines.is_empty() {
-        lines.push(text(" ").font(kit.ty.mono));
-    }
-    let selection = screen.selection.iter().map(|selection| {
-        el()
-            .absolute(selection.col as f32 * TERMINAL_CELL_WIDTH, selection.row as f32 * TERMINAL_CELL_HEIGHT)
-            .w(selection.len as f32 * TERMINAL_CELL_WIDTH)
-            .h(TERMINAL_CELL_HEIGHT)
-            .fill(Color { r: 0.18, g: 0.36, b: 0.62, a: 0.65 })
-    });
-    let cursor = (screen.cursor_row >= 0).then(|| {
-        el()
-            .absolute(screen.cursor_col as f32 * TERMINAL_CELL_WIDTH, screen.cursor_row as f32 * TERMINAL_CELL_HEIGHT)
-            .w(TERMINAL_CELL_WIDTH)
-            .h(TERMINAL_CELL_HEIGHT)
-            .border(1.0, Color { r: 0.76, g: 0.86, b: 1.0, a: 0.9 })
-    });
-    el()
-        .key("terminal-grid")
-        .w_full()
-        .h_full()
-        .children(selection)
-        .child(col().key("terminal-grid-lines").w_full().h_full().gap(0.0).children(lines))
-        .children(cursor)
 }
 
 #[cfg(feature = "remote-desktop")]
@@ -1984,13 +1939,13 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         el().key("remote-desktop-surface").w_full().h_full().pixels(&pixels)
     } else {
         match active_screen {
-            Some(screen) => terminal_grid(screen, kit),
+            Some(screen) => render_grid(state,screen,kit),
             None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
         }
     };
     #[cfg(not(feature = "remote-desktop"))]
     let terminal_content = match active_screen {
-        Some(screen) => terminal_grid(screen, kit),
+        Some(screen) => render_grid(state,screen,kit),
         None => text(active_output).font(kit.ty.mono).color(kit.c.text_faint),
     };
     let terminal_layout_id = state.selected.clone();

@@ -83,6 +83,139 @@ fn layout(state: State, size: (f32, f32), scale: f32) -> Runtime<State> {
     rt
 }
 
+fn demo_terminal(state: &mut State) {
+    use crate::session::protocol::SystemDetails;
+    let id = "demo-0".to_string();
+    state.workspace = Workspace::Terminal;
+    state.open_tabs = vec![id.clone(), "demo-1".into()];
+    state.selected = Some(id.clone());
+    let mut buffer = terminal_grid::new_buffer(&state.store.borrow(), 46, 100);
+    let content = concat!(
+        "Welcome to Ubuntu 24.04 LTS (GNU/Linux x86_64)\r\n\r\n",
+        "  * Documentation: \x1b[36mhttps://help.ubuntu.com\x1b[0m\r\n",
+        "  * Support:       \x1b[36mhttps://ubuntu.com/pro\x1b[0m\r\n\r\n",
+        "System information\r\n\r\n",
+        "  System load:    0.04          Processes:           98\r\n",
+        "  Usage of /:     24%           Users logged in:      1\r\n",
+        "  Memory usage:   32%           IPv4 for eth0: 192.0.2.1\r\n\r\n",
+        "\x1b[32mdemo@example\x1b[0m:\x1b[34m~\x1b[0m$ ls -la\r\n",
+        "drwxr-xr-x  5 demo demo 4096 Dec 01 10:30 \x1b[1;34mprojects\x1b[0m\r\n",
+        "drwxr-xr-x  2 demo demo 4096 Dec 01 11:02 \x1b[1;34m文档\x1b[0m\r\n",
+        "-rw-r--r--  1 demo demo 2048 Dec 01 10:40 README.md\r\n\r\n",
+        "demo@example:~$ pwd\r\n",
+        "/home/demo\r\n",
+        "demo@example:~$ cd projects\r\n",
+        "demo@example:~/projects$ git status\r\n",
+        "On branch main\r\n",
+        "nothing to commit, working tree clean\r\n\r\n",
+        "demo@example:~/projects$ ",
+    );
+    buffer.ingest(content.as_bytes());
+    state.terminal_screens.insert(id.clone(), buffer.render());
+    state
+        .term_buffers
+        .insert(id.clone(), Arc::new(Mutex::new(buffer)));
+    state.terminal_sizes.insert(id.clone(), (100, 46));
+    let names = [
+        ".cache",
+        ".config",
+        ".local",
+        ".ssh",
+        "bin",
+        "projects",
+        "public",
+        "文档",
+        "App.vue",
+        "README.md",
+        "config.toml",
+        "notes.txt",
+        "build.sh",
+        "archive.tar.gz",
+        "test-data.json",
+        "server.log",
+        ".bashrc",
+        ".profile",
+        "demo.sql",
+        "data.csv",
+        "package.json",
+        "integration-test.rs",
+        "compose.yaml",
+    ];
+    let entries = names
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| RemoteEntry {
+            name: n.into(),
+            full_path: format!("/home/demo/{n}"),
+            is_dir: i < 8,
+            size: if i < 8 { 0 } else { 1024 * i as u64 },
+            modified: 1732694800,
+            mode: if i < 8 { 0o755 } else { 0o644 },
+        })
+        .collect::<Vec<_>>();
+    let mut view = SftpTabState {
+        browser: SftpBrowserState::new("/home/demo"),
+        path: "/home/demo".into(),
+        entries: entries.clone(),
+        ..Default::default()
+    };
+    view.browser.set_entries("/home/demo", entries);
+    state.sftp_views.insert(id.clone(), view);
+    for i in 0..30 {
+        state.apply_session_event(
+            &id,
+            SessionEvent::ResourceStats {
+                cpu_sampled: true,
+                cpu_percent: (((i * 17 + 3) % 34) as f32 + 2.) / 100.,
+                mem_used_kib: 2_680_000,
+                mem_total_kib: 8_388_608,
+                swap_used_kib: 0,
+                swap_total_kib: 0,
+                net: vec![("eth0".into(), (i * 12159) % 165000, (i * 3250) % 38500)],
+                disks: vec![("/".into(), 72 << 30, 98 << 30)],
+                local_storage: Some((72 << 30, 98 << 30)),
+                current_user: "demo".into(),
+                procs: vec![],
+                sys: (i == 0).then(|| SystemDetails {
+                    overview: vec![
+                        ("Operating system".into(), "Ubuntu 24.04 LTS".into()),
+                        ("Hostname".into(), "example".into()),
+                    ],
+                    cpu_info: vec![("Cores".into(), "4".into())],
+                    ..Default::default()
+                }),
+            },
+        );
+    }
+}
+
+#[test]
+fn command_highlighting_preserves_output_and_explicit_ansi() {
+    let state = fixture();
+    let mut b = terminal_grid::new_buffer(&state.store.borrow(), 10, 90);
+    b.ingest(b"root@example:~# ls -la\r\nroot@example:~# pwd\r\nplain ls pwd\r\nroot@example:~# \x1b[31mls\x1b[0m\r\n");
+    let screen = b.render();
+    assert!(screen
+        .spans
+        .iter()
+        .any(|s| s.row == 0 && s.col == 16 && s.text == "ls" && s.bold));
+    assert!(screen
+        .spans
+        .iter()
+        .any(|s| s.row == 1 && s.col == 16 && s.text == "pwd" && s.bold));
+    assert!(!screen.spans.iter().any(|s| s.row == 2 && s.bold));
+    let red = screen
+        .spans
+        .iter()
+        .find(|s| s.row == 3 && s.text == "ls")
+        .unwrap();
+    assert!(!red.bold && red.fg.r > red.fg.g);
+    assert_eq!(b.displayed_text[0], "root@example:~# ls -la");
+    b.ingest(b"\x1b[?1049h\x1b[2J\x1b[Hroot@example:~# pwd");
+    let screen = b.render();
+    assert!(screen.is_alt && !screen.spans.iter().any(|s| s.bold));
+}
+
 fn bounds(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
         .iter()
@@ -232,6 +365,7 @@ fn render_connection_center() {
         (1500, 900, 1.25, "hops"),
         (1500, 900, 1.25, "forwards"),
         (1200, 850, 1.25, "menu"),
+        (1800, 1125, 1.25, "workspace"),
     ] {
         let mut state = fixture();
         match name {
@@ -243,6 +377,7 @@ fn render_connection_center() {
                 state.browse_scope = BrowseScope::All;
             }
             "editor" | "editor-thin" | "editor-short" => state.open_connection_editor(),
+            "workspace" => demo_terminal(&mut state),
             "hops" | "forwards" => state.editor_preview(name),
             "menu" => state.manager.popup = Some(manager::Popup::Session("demo-0".into())),
             _ => {}

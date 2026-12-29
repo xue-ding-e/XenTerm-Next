@@ -68,6 +68,44 @@ pub(crate) fn highlight_plain_output(
     out
 }
 
+/// A bare word in output is not a command. Recognise a short shell prompt at
+/// column zero and tint only the executable that follows. The displayed text,
+/// ANSI styling, screen coordinates and the PTY stream remain untouched.
+pub(crate) fn command_runs(plain: &str, mut runs: Vec<HistSpan>) -> Vec<HistSpan> {
+    use std::sync::LazyLock;
+    static COMMAND: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:",
+            r"[\w.-]+@[\w.-]+(?::[^\r\n#$]{0,192})?[#$%][ \t]+|",
+            r"\[[\w.-]+@[\w.-]+ [^\]\r\n]{0,192}\][#$][ \t]+|",
+            r"(?:PS )?[A-Za-z]:[\\/][^>\r\n]{0,192}>[ \t]*|",
+            r"[$%❯][ \t]+)([A-Za-z0-9_./~\\:+-]+)(?:[ \t;|&]|$)"
+        )).expect("static shell prompt pattern")
+    });
+    if runs.is_empty() || !plain.contains(['$', '#', '>', '%', '❯']) {
+        return runs;
+    }
+    let Some(word) = COMMAND.captures(plain).and_then(|c| c.get(1)) else {
+        return runs;
+    };
+    let start = text_cell_width(&plain[..word.start()]);
+    let end = start + word.len() as i32;
+    let Some(i) = runs.iter().position(|r| {
+        custom_rule_eligible(r) && r.col <= start && r.col + r.cells >= end
+    }) else {
+        return runs;
+    };
+    let run = &runs[i];
+    // Locate by cell as a wide prompt or the same word in a path can precede
+    // the executable. Never split a combining cluster by byte count.
+    let Some((offset, _)) = run.text.match_indices(word.as_str())
+        .find(|(byte, _)| run.col + text_cell_width(&run.text[..*byte]) == start)
+    else { return runs };
+    let run = runs.remove(i);
+    runs.splice(i..i, style_custom_matches(run, &[(offset, offset + word.len())], 11));
+    runs
+}
+
 fn highlight_custom_output(mut runs: Vec<HistSpan>, rules: &[CompiledOutputRule]) -> Vec<HistSpan> {
     for rule in rules {
         if rule.whole_line

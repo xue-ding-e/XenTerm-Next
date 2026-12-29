@@ -52,6 +52,7 @@ impl TermBuffer {
             find_query: String::new(),
             is_dark: false,
             output_highlight: crate::terminal::OutputHighlightPreset::Off,
+            highlight_commands: false,
             custom_highlight_rules: Vec::new(),
             json_format_output: false,
             vt100_drawing: false,
@@ -970,6 +971,11 @@ impl TermBuffer {
                         &self.custom_highlight_rules,
                     )
                 };
+                let runs = if self.highlight_commands && !is_alt {
+                    super::presentation::command_runs(&plain, runs)
+                } else {
+                    runs
+                };
                 if !runs.is_empty() {
                     last_content = r as i32;
                 }
@@ -1026,6 +1032,11 @@ impl TermBuffer {
                 self.output_highlight,
                 &self.custom_highlight_rules,
             );
+            let runs = if self.highlight_commands {
+                super::presentation::command_runs(&line.0, runs)
+            } else {
+                runs
+            };
             for hs in &runs {
                 spans.extend(render_term_span(hs, d as i32, self.is_dark));
             }
