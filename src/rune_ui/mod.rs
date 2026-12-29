@@ -2277,12 +2277,12 @@ fn filtered_groups(state: &State) -> Vec<GroupItem> {
     }).collect()
 }
 
-fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
-    let search = TextInput::new(&state.session_search)
+fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit, show_search: bool) -> El {
+    let search = show_search.then(|| TextInput::new(&state.session_search)
         .placeholder("搜索会话或地址")
         .on_edit(|state: &mut State| &mut state.session_search)
         .build(kit)
-        .key("session-search");
+        .key("session-search"));
     let header = col()
         .w_full()
         .gap(8.0)
@@ -2291,7 +2291,7 @@ fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit) -> El {
             .child(Button::new("刷新").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit).h(34.0))
             .child(Button::new("+ 分组").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| state.open_group_editor()).build(kit).h(34.0))
             .child(Button::new("+ SSH").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| state.open_connection_editor()).build(kit).h(34.0)))
-        .child(search);
+        .children(search);
     groups.iter().map(|group| group_section(state, group, kit))
         .fold(Sidebar::new().label("全部").header(header), |sidebar, section| sidebar.child(section))
         .build(kit)
@@ -2406,6 +2406,12 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
 fn manager_workspace(state: &State, kit: &Kit) -> El {
     let groups = filtered_groups(state);
     let new_label = state.protocol_page.new_label();
+    let manager_search = TextInput::new(&state.session_search)
+        .placeholder("ssh root@* / 搜索")
+        .on_edit(|state: &mut State| &mut state.session_search)
+        .build(kit)
+        .w(280.0)
+        .key("manager-search");
     let toolbar = row()
         .key("manager-toolbar")
         .w_full()
@@ -2413,7 +2419,8 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
         .gap(10.0)
         .center_y()
         .child(text("最近连接").font(kit.ty.body_medium).color(kit.c.text_base))
-        .child(el().w(16.0))
+        .child(manager_search)
+        .child(el().w(14.0))
         .child(Button::new("全部").variant(if state.browse_scope == BrowseScope::All { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::All).build(kit).h(36.0))
         .child(Button::new("收藏").variant(if state.browse_scope == BrowseScope::Favorites { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Favorites).build(kit).h(36.0))
         .child(Button::new("最近").variant(if state.browse_scope == BrowseScope::Recent { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Recent).build(kit).h(36.0))
@@ -2428,7 +2435,7 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
             .on_press(|state: &mut State| state.open_connection_editor())
             .build(kit).h(36.0).min_w(132.0));
     row().key("manager-body").w_full().h_full().gap(16.0)
-        .child(col().key("manager-sidebar").w(316.0).h_full().child(session_sidebar(state, &groups, kit)))
+        .child(col().key("manager-sidebar").w(316.0).h_full().child(session_sidebar(state, &groups, kit, false)))
         .child(col().key("manager-content").w_full().h_full().grow(1.0).gap(12.0)
             .child(toolbar)
             .child(connection_table(state, &groups, kit)))
@@ -2595,7 +2602,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         _ => None,
     };
     let workspace = row().key("terminal-workspace-row").w_full().h_full().children(left_side).child(main).children(right_side);
-    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit))).child(workspace)
+    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit, true))).child(workspace)
 }
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
