@@ -7,7 +7,9 @@
 //! handler when the server opens channels back (see `ssh.rs`).
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use russh::client::{Handle, Msg};
 use russh::Channel;
@@ -18,6 +20,19 @@ use tokio::task::JoinHandle;
 
 use crate::session::protocol::SessionEvent;
 use crate::ssh::ClientHandler;
+
+/// Bound the time spent waiting for the SSH server to open the destination
+/// channel. A server-side route or firewall failure must become a SOCKS reply
+/// instead of leaving the local client waiting indefinitely.
+const DYNAMIC_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn bounded_operation<T, F>(duration: Duration, operation: F)
+    -> Result<T, tokio::time::error::Elapsed>
+where
+    F: Future<Output = T>,
+{
+    tokio::time::timeout(duration, operation).await
+}
 
 /// Emit a one-line notice into the terminal output stream.
 fn notice(events: &UnboundedSender<SessionEvent>, msg: String) {
@@ -269,12 +284,17 @@ async fn socks5_serve(
     inbound.read_exact(&mut port).await?;
     let port = u16::from_be_bytes(port);
 
-    match handle.open(&host, port, peer).await {
-        Ok(mut stream) => {
+    match bounded_operation(DYNAMIC_OPEN_TIMEOUT, handle.open(&host, port, peer)).await {
+        Ok(Ok(mut stream)) => {
             inbound.write_all(&socks_reply(0x00)).await?; // succeeded
             let _ = copy_bidirectional(&mut inbound, &mut stream).await;
         }
+        Ok(Err(error)) => {
+            tracing::debug!(%host, port, error = ?error, "dynamic SOCKS direct-tcpip open failed");
+            let _ = inbound.write_all(&socks_reply(0x05)).await; // connection refused
+        }
         Err(_) => {
+            tracing::debug!(%host, port, timeout = ?DYNAMIC_OPEN_TIMEOUT, "dynamic SOCKS direct-tcpip open timed out");
             let _ = inbound.write_all(&socks_reply(0x05)).await; // connection refused
         }
     }
@@ -291,10 +311,19 @@ fn socks_reply(code: u8) -> [u8; 10] {
 mod tests {
     use super::*;
     use std::io::ErrorKind;
+    use std::time::Instant;
     use std::time::Duration;
 
     use tokio::io::duplex;
     use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn dynamic_open_timeout_bounds_a_pending_operation() {
+        let started = Instant::now();
+        let result = bounded_operation(Duration::from_millis(10), std::future::pending::<()>()).await;
+        assert!(result.is_err(), "a pending direct-tcpip operation must time out");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     // Only in-memory streams are used: no listener, SSH session or destination
     // connection is needed to check method selection and frame boundaries.
