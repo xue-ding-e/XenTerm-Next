@@ -10,6 +10,8 @@ mod groups;
 mod menus;
 mod platform;
 mod table;
+mod tunnels;
+pub(super) use tunnels::dock as tunnel_dock;
 mod tree;
 pub(super) use menus::{overlays, trigger, Popup};
 
@@ -37,6 +39,7 @@ impl BrowseScope {
 #[derive(Default)]
 pub(super) struct Manager {
     group_ui: groups::GroupUi,
+    tunnels: tunnels::TunnelUi,
     collapsed: bool,
     force_tree: bool,
     pages: HashMap<ProtocolPage, PageState>,
@@ -136,7 +139,14 @@ impl State {
             ProtocolPage::Rdp => item.kind == SessionKind::Rdp,
             ProtocolPage::Vnc => item.kind == SessionKind::Vnc,
             ProtocolPage::Telnet => item.kind == SessionKind::Telnet,
-            ProtocolPage::Forward => false,
+            ProtocolPage::Forward => {
+                item.kind == SessionKind::Ssh
+                    && self
+                        .store
+                        .borrow()
+                        .get(&item.id)
+                        .is_some_and(|s| !s.forwards.is_empty())
+            }
         };
         let builtin = item.kind == SessionKind::Local && item.id.starts_with("system:");
         kind && (!builtin || self.workspace == Workspace::Terminal)
@@ -420,7 +430,11 @@ pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
         .min_w(0.)
         .px(3.2)
         .child(toolbar(state, kit, width - left - 6.4, !show_tree, &rows))
-        .child(table::connections(state, kit, rows, width - left - 6.4));
+        .child(if state.protocol_page == ProtocolPage::Forward {
+            tunnels::table(state, kit)
+        } else {
+            table::connections(state, kit, rows, width - left - 6.4)
+        });
     col()
         .key("manager")
         .w_full()

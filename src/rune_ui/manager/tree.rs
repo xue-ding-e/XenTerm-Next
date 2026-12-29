@@ -140,8 +140,12 @@ fn leaf(
                     s.select(id.clone());
                 }
             } else {
-                s.connection_table.select(id.clone());
-                s.connection_table.reveal(id.clone(), tx);
+                let row_id = if s.protocol_page == ProtocolPage::Forward {
+                    format!("{id}:forward:0")
+                } else {
+                    id.clone()
+                };
+                s.connection_table.reveal(row_id, tx);
             }
         })
         .on_double_click(move |s: &mut State, _| s.open_saved(&open))

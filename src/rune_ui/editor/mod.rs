@@ -375,8 +375,7 @@ impl State {
 
     pub(super) fn open_connection_editor(&mut self) {
         if self.protocol_page == ProtocolPage::Forward {
-            self.manager
-                .show_notice("请在 SSH 连接的高级设置中配置转发规则。");
+            self.open_forward_editor();
             return;
         }
         let mut item = Session::new_empty();

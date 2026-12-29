@@ -153,6 +153,7 @@ struct SessionAuxState {
     monitor: monitor::MonitorData,
     round_trip_ms: Option<u64>,
     tunnels: Vec<RuntimeTunnelInfo>,
+    tunnels_ready: bool,
     system: Option<String>,
     cores: Option<u32>,
     storage: Option<u64>,
@@ -928,7 +929,9 @@ impl State {
                 });
             }
             SessionEvent::TunnelUpdate(tunnels) => {
-                self.session_aux.entry(tab_id.to_string()).or_default().tunnels = tunnels;
+                let aux = self.session_aux.entry(tab_id.to_string()).or_default();
+                aux.tunnels = tunnels;
+                aux.tunnels_ready = true;
             }
             SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, sys, local_storage, .. } => {
                 let aux = self.session_aux.entry(tab_id.to_string()).or_default();
@@ -1168,40 +1171,6 @@ fn render_grid(state:&State,screen:&BuiltScreen,kit:&Kit)->El {
     let visible_rows=state.selected.as_ref().and_then(|id|state.terminal_sizes.get(id))
         .map(|&(_,rows)|i32::from(rows)).unwrap_or(screen.rows_used);
     terminal_grid::terminal_grid(screen,kit,matches.as_deref().unwrap_or_default(),visible_rows)
-}
-
-fn tunnel_panel(state: &State, kit: &Kit) -> El {
-    let tunnels = state.active_aux().map(|aux| aux.tunnels.as_slice()).unwrap_or(&[]);
-    let mut body = col().key("tunnel-list").w_full().gap(2.0);
-    if tunnels.is_empty() {
-        body = body.child(text("当前没有运行中的转发或 SOCKS 隧道").font(kit.ty.text_xsmall).color(kit.c.text_faint));
-    } else {
-        for tunnel in tunnels {
-            let state_color = if tunnel.active { kit.c.success.fg } else { kit.c.text_faint };
-            body = body.child(
-                row()
-                    .key(format!("tunnel-{}", tunnel.id))
-                    .w_full()
-                    .h(20.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(text(if tunnel.active { "●" } else { "○" }).font(kit.ty.mono).color(state_color))
-                    .child(text(format!("{} {}:{}", tunnel.name, tunnel.bind_addr, tunnel.bind_port)).font(kit.ty.text_small).color(kit.c.text_muted))
-                    .child(el().grow(1.0))
-                    .child(text(tunnel.status.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint)),
-            );
-        }
-    }
-    col()
-        .key("tunnel-panel")
-        .w_full()
-        .max_h(180.0)
-        .gap(8.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .padding(12.0)
-        .child(text("动态隧道 / SOCKS").font(kit.ty.ui_medium).color(kit.c.text_base))
-        .child(body)
 }
 
 fn tab_strip(state: &State, kit: &Kit, width:f32) -> El {
@@ -1560,7 +1529,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.editor.open {
         editor::overlay(state,&kit, cx.window_size(), &mut layers);
     } else {
-        manager::overlays(state, &kit, &mut layers);
+        manager::overlays(state, &kit, &mut layers, cx.window_size());
         if layers.is_empty() && state.workspace==Workspace::Terminal && state.layout.files_active() {
             files::overlays(state,&kit,&mut layers);
         }

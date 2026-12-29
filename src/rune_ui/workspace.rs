@@ -646,7 +646,7 @@ pub(super) fn view(
     if r > 0. && !desktop {
         let panel = match state.layout.right {
             Right::Monitor => monitor::panel(state, kit),
-            Right::Tunnels => tunnel_panel(state, kit),
+            Right::Tunnels => manager::tunnel_dock(state, kit),
             Right::Shortcuts => shortcuts(state, kit),
             Right::None => el(),
         };

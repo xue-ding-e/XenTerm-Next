@@ -421,6 +421,33 @@ fn file_column_controls_and_editor_fit_their_windows() {
 }
 
 #[test]
+fn tunnel_fields_and_footer_fit_above_and_below_the_height_breakpoint() {
+    for (width, height) in [(1200., 740.), (648., 562.), (539.2, 489.6), (464., 352.)] {
+        let mut s = fixture();
+        s.set_protocol(ProtocolPage::Forward);
+        s.open_forward_editor();
+        let rt = layout(s, (width, height), 1.25);
+        let [x, y, w, h] = bounds(&rt, "tunnel-editor");
+        let [fx, fy, fw, fh] = bounds(&rt, "tunnel-actions");
+        let [sx, sy, sw, sh] = bounds(&rt, "save-tunnel");
+        assert!(y >= 43. && (x * 2. + w - width).abs() < 0.1 && y + h <= height);
+        assert!(fx >= x && fx + fw <= x + w && (fy + fh - y - h).abs() < 0.1);
+        assert!(sx + sw <= fx + fw + 0.1 && sy >= fy && sh == 32. && sw == 60.);
+        let [bx, by, bw, bh] = bounds(&rt, "tunnel-bind");
+        let [px, py, pw, ph] = bounds(&rt, "tunnel-port");
+        assert!(by == py && bh == ph && bh == 32. && bx + bw < px && px + pw <= x + w);
+        if height >= 489. {
+            let [_, last, _, button_h] = bounds(&rt, "tunnel-preset-9000");
+            assert!(
+                last + button_h <= fy,
+                "{height}: last button at {} vs {fy}",
+                last + button_h
+            );
+        }
+    }
+}
+
+#[test]
 fn group_dialog_and_tree_have_independent_geometry() {
     let mut state = fixture();
     state.open_group_editor();
@@ -460,6 +487,9 @@ fn render_connection_center() {
         (1500, 900, 1.25, "forwards"),
         (1200, 850, 1.25, "menu"),
         (1440, 900, 1.25, "group"),
+        (1500, 925, 1.25, "tunnel-editor"),
+        (674, 612, 1.25, "tunnel-narrow"),
+        (1650, 970, 1.25, "tunnels"),
         (1440, 900, 1.25, "subgroups"),
         (1500, 950, 1.25, "vnc-options"),
         (1500, 950, 1.25, "rdp-options"),
@@ -510,6 +540,28 @@ fn render_connection_center() {
             "vnc-fit" | "vnc-crop" => viewer::test_pattern(&mut state, name == "vnc-crop"),
             "group" => state.open_group_editor(),
             "subgroups" => state.preview_subgroups(),
+            "tunnel-editor" | "tunnel-narrow" | "tunnels" => {
+                state.set_protocol(ProtocolPage::Forward);
+                for (index, kind) in ["local", "remote", "dynamic"].into_iter().enumerate() {
+                    state.store.borrow_mut().cache.sessions[index]
+                        .forwards
+                        .push(crate::config::PortForward {
+                            name: ["文档预览", "开发 Web 服务", "本机 SOCKS5 代理"][index].into(),
+                            kind: kind.into(),
+                            bind_addr: "127.0.0.1".into(),
+                            bind_port: [8080, 9000, 1080][index],
+                            host: if index == 2 {
+                                "".into()
+                            } else {
+                                "127.0.0.1".into()
+                            },
+                            host_port: [80, 3000, 0][index],
+                        });
+                }
+                if name.starts_with("tunnel-") {
+                    state.open_forward_editor();
+                }
+            }
             "menu" => state.manager.popup = Some(manager::Popup::Session("demo-0".into())),
             _ => {}
         }

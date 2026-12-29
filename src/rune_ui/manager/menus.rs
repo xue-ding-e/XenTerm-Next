@@ -363,7 +363,15 @@ fn sheet(kit: &Kit, title: &str, message: String, extra: Option<El>, actions: Ve
         )
 }
 
-pub(in crate::rune_ui) fn overlays(state: &State, kit: &Kit, layers: &mut Vec<El>) {
+pub(in crate::rune_ui) fn overlays(
+    state: &State,
+    kit: &Kit,
+    layers: &mut Vec<El>,
+    size: (f32, f32),
+) {
+    if tunnels::overlays(state, kit, layers, size) {
+        return;
+    }
     if groups::overlays(state, kit, layers) {
         return;
     }
