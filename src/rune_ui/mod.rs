@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextInput};
+use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TextArea, TextInput};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
@@ -131,7 +131,7 @@ struct SftpTabState {
     entries: Vec<RemoteEntry>,
     path: String,
     status: String,
-    file_view: Option<(String, String)>,
+    file_view: Option<(String, String, String)>,
     transfers: HashMap<String, SftpTransferView>,
 }
 
@@ -211,6 +211,8 @@ struct State {
     pending_sftp_delete: Option<String>,
     pending_sftp_rename: Option<String>,
     sftp_rename_edit: TextEdit,
+    file_view_edit: TextEdit,
+    file_view_editing: bool,
 }
 
 thread_local! {
@@ -287,6 +289,8 @@ impl State {
             pending_sftp_delete: None,
             pending_sftp_rename: None,
             sftp_rename_edit: TextEdit::default(),
+            file_view_edit: TextEdit::default(),
+            file_view_editing: false,
         };
         state.refresh();
         state
@@ -484,6 +488,16 @@ impl State {
         if let Some(handle) = self.active_sftp_handle() {
             handle.rename(from.clone(), to.clone());
             self.status = format!("已提交重命名：{from} → {to}");
+        }
+    }
+
+    fn save_sftp_file(&mut self) {
+        let Some((path, _, _)) = self.active_sftp_view().and_then(|view| view.file_view.as_ref()) else { return };
+        let path = path.clone();
+        let content = self.file_view_edit.text.clone();
+        if let Some(handle) = self.active_sftp_handle() {
+            handle.write_text(path.clone(), content);
+            self.status = format!("已提交保存：{path}");
         }
     }
 
@@ -1029,7 +1043,11 @@ impl State {
             }
             SessionEvent::SftpFileText { path, name, content, error, .. } => {
                 let view = self.sftp_views.entry(tab_id.to_string()).or_default();
-                view.file_view = Some((name, if error.is_empty() { content } else { error }));
+                let content = if error.is_empty() { content } else { error };
+                if self.file_view_editing {
+                    self.file_view_edit.replace_text(content.clone());
+                }
+                view.file_view = Some((path.clone(), name, content));
                 view.status = format!("已读取 {path}");
             }
             SessionEvent::SftpTransfer { id, name, is_upload, transferred, total, state, msg } => {
@@ -1542,6 +1560,18 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
                     })
                     .build(kit);
                 item = item.child(download_button);
+                let edit_path = entry.full_path.clone();
+                let edit_button = Button::new("编辑")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(move |state: &mut State| {
+                        state.file_view_editing = true;
+                        state.file_view_edit.replace_text("");
+                        if let Some(handle) = state.active_sftp_handle() {
+                            handle.read_text(edit_path.clone(), true);
+                        }
+                    })
+                    .build(kit);
+                item = item.child(edit_button);
             }
             let delete_path = entry.full_path.clone();
             let rename_path = entry.full_path.clone();
@@ -1588,7 +1618,26 @@ fn sftp_panel(state: &State, kit: &Kit) -> El {
 }
 
 fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
-    let Some((name, content)) = state.active_sftp_view().and_then(|view| view.file_view.as_ref()) else { return None };
+    let Some((path, name, content)) = state.active_sftp_view().and_then(|view| view.file_view.as_ref()) else { return None };
+    let content_view = if state.file_view_editing {
+        TextArea::new(&state.file_view_edit)
+            .rows(18)
+            .on_edit(|state: &mut State| &mut state.file_view_edit)
+            .build(kit)
+            .key("file-view-editor")
+    } else {
+        col().key("file-view-content").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(content.clone()).font(kit.ty.mono).color(kit.c.text_muted))
+    };
+    let action = if state.file_view_editing {
+        Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.save_sftp_file()).build(kit)
+    } else {
+        Button::new("编辑").variant(ButtonVariant::Ghost).on_press(|state: &mut State| {
+            if let Some((_, _, content)) = state.active_sftp_view().and_then(|view| view.file_view.as_ref()) {
+                state.file_view_edit.replace_text(content.clone());
+                state.file_view_editing = true;
+            }
+        }).build(kit)
+    };
     Some(
         el()
             .key("file-view-overlay")
@@ -1600,8 +1649,8 @@ fn file_view_overlay(state: &State, kit: &Kit) -> Option<El> {
             .border(1.0, kit.c.border_base)
             .padding(20.0)
             .child(col().w_full().h_full().gap(12.0)
-                .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(el().grow(1.0)).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(view) = state.active_sftp_view_mut() { view.file_view = None; } }).build(kit)))
-                .child(col().key("file-view-content").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(content.clone()).font(kit.ty.mono).color(kit.c.text_muted))))
+                .child(row().w_full().center_y().child(text(name.clone()).font(kit.ty.body_medium).color(kit.c.text_base)).child(text(path.clone()).font(kit.ty.text_xsmall).color(kit.c.text_faint)).child(el().grow(1.0)).child(action).child(Button::new("关闭").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { if let Some(view) = state.active_sftp_view_mut() { view.file_view = None; } state.file_view_editing = false; }).build(kit)))
+                .child(content_view))
     )
 }
 
