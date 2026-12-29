@@ -366,11 +366,6 @@ impl State {
         self.selected.as_deref().and_then(|id| self.session_aux.get(id))
     }
 
-    fn active_aux_mut(&mut self) -> Option<&mut SessionAuxState> {
-        let id = self.selected.clone()?;
-        self.session_aux.get_mut(&id)
-    }
-
     fn apply_sftp_search(&mut self) {
         let query = self.sftp_search_edit.text.clone();
         if let Some(view) = self.active_sftp_view_mut() {

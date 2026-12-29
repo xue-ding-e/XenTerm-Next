@@ -148,7 +148,6 @@ pub(crate) struct BuiltScreen {
     pub(crate) rows_used: i32,
     pub(crate) is_alt: bool,
     pub(crate) mouse_tracked: bool,
-    pub(crate) mouse_mode: crate::terminal::MouseProtocolMode,
     pub(crate) mouse_encoding: crate::terminal::MouseProtocolEncoding,
     pub(crate) bracketed_paste: bool,
     pub(crate) scroll_max: i32,
