@@ -6,16 +6,27 @@
 
 #![cfg(feature = "rune-ui")]
 
-use std::borrow::Cow;
+mod chrome;
+mod icons;
+mod manager;
+mod theme;
+
+#[cfg(test)]
+mod visual;
+use manager::{BrowseScope, Manager};
+use theme::workbench_kit;
+
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use rune::{Align, App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonSkin, ButtonVariant, Cell, Kit, Progress, Sidebar, SidebarRow, SidebarSection, SortDir, TabStrip, Table, TableColumn, TableState, TableStyle, TextArea, TextInput};
+use rune::{App, AppHandle, AppSpec, Cx, Color, DragPayload, El, Ime, Key, KeyEvent, PayloadHoverPhase, Phase, TextEdit, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Progress, TabStrip, TableState, TextArea, TextInput};
+#[cfg(test)]
+use rune_kit::{SidebarRow, SidebarSection};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabOverflow};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
@@ -39,20 +50,13 @@ const TERMINAL_SURFACE_PADDING: f32 = 28.0;
 /// The protocol workbench shown by Xterminal. The manager changes protocol
 /// context before it changes the connection list, so each page keeps its own
 /// search, grouping and empty state in one predictable shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ProtocolPage {
     Ssh,
     Rdp,
     Telnet,
     Forward,
     Vnc,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BrowseScope {
-    All,
-    Favorites,
-    Recent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +86,7 @@ impl ProtocolPage {
 
     fn empty_title(self) -> &'static str {
         match self {
-            Self::Ssh => "暂无收藏连接",
+            Self::Ssh => "暂无 SSH 连接",
             Self::Rdp => "暂无RDP连接",
             Self::Telnet => "暂无Telnet连接",
             Self::Forward => "暂无运行中的隧道",
@@ -116,6 +120,9 @@ struct SessionItem {
     id: String,
     name: String,
     detail: String,
+    address: String,
+    login: String,
+    note: String,
     kind: SessionKind,
 }
 
@@ -148,6 +155,9 @@ struct SftpTransferView {
 #[derive(Default)]
 struct SessionAuxState {
     tunnels: Vec<RuntimeTunnelInfo>,
+    system: Option<String>,
+    cores: Option<u32>,
+    storage: Option<u64>,
     resource_cpu: Option<f32>,
     resource_memory: Option<(u64, u64)>,
     resource_user: String,
@@ -163,7 +173,7 @@ struct State {
     #[cfg(feature = "remote-desktop")]
     desktop_pixels: HashMap<String, rune::Pixels>,
     groups: Vec<GroupItem>,
-    collapsed_groups: HashSet<String>,
+    manager: Manager,
     protocol_page: ProtocolPage,
     workspace: Workspace,
     browse_scope: BrowseScope,
@@ -241,12 +251,12 @@ impl State {
             #[cfg(feature = "remote-desktop")]
             desktop_pixels: HashMap::new(),
             groups: Vec::new(),
-            collapsed_groups: HashSet::new(),
+            manager: Manager::default(),
             protocol_page: ProtocolPage::Ssh,
             workspace: Workspace::Manager,
             browse_scope: BrowseScope::All,
             aux_panel: AuxPanel::None,
-            connection_table: TableState::new().multi_select(true),
+            connection_table: TableState::new().key("connection-table").multi_select(true),
             selected: None,
             open_tabs: Vec::new(),
             drag_over_group: None,
@@ -293,6 +303,9 @@ impl State {
             file_view_editing: false,
         };
         state.refresh();
+        if !manager::recent_items(&state).is_empty() {
+            state.browse_scope = BrowseScope::Recent;
+        }
         state
     }
 
@@ -1063,8 +1076,20 @@ impl State {
             SessionEvent::TunnelUpdate(tunnels) => {
                 self.session_aux.entry(tab_id.to_string()).or_default().tunnels = tunnels;
             }
-            SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, .. } => {
+            SessionEvent::ResourceStats { cpu_sampled, cpu_percent, mem_used_kib, mem_total_kib, current_user, sys, local_storage, .. } => {
                 let aux = self.session_aux.entry(tab_id.to_string()).or_default();
+                if let Some(sys) = sys {
+                    aux.system = sys.overview.iter()
+                        .find(|(label, _)| matches!(label.as_str(), "操作系统" | "Operating system"))
+                        .map(|(_, name)| name.trim().to_owned())
+                        .filter(|name| !name.is_empty() && name != "-");
+                    aux.cores = sys.cpu_info.iter()
+                        .find(|(label, _)| matches!(label.as_str(), "核心数" | "Cores"))
+                        .and_then(|(_, n)| n.trim().parse().ok());
+                }
+                if let Some((_, total)) = local_storage {
+                    aux.storage = Some(total);
+                }
                 if cpu_sampled {
                     aux.resource_cpu = Some(cpu_percent);
                 }
@@ -1315,6 +1340,9 @@ impl State {
         if self.open_tabs.is_empty() {
             self.status = "请先连接一个会话".to_string();
             return;
+        }
+        if !self.open_tabs.iter().any(|id|Some(id)==self.selected.as_ref()) {
+            self.selected = self.open_tabs.last().cloned();
         }
         self.workspace = Workspace::Terminal;
     }
@@ -2112,362 +2140,31 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
 
     let builtins = builtin_local_sessions();
     for session in store.sessions().iter().chain(builtins.iter()) {
-        let group_name = display_group(session);
-        let Some(group) = groups.iter_mut().find(|group| group.name == group_name) else {
-            groups.push(GroupItem {
-                name: group_name.to_string(),
-                sessions: Vec::new(),
-            });
-            let group = groups.last_mut().expect("group was just pushed");
-            group.sessions.push(SessionItem {
-                id: session.id.clone(),
-                name: session.name.clone(),
-                detail: session_detail(session),
-                kind: session.kind,
-            });
-            continue;
-        };
-        group.sessions.push(SessionItem {
+        let name = if session.id.starts_with("system:") { "system" } else { display_group(session) };
+        let index = groups.iter().position(|g| g.name == name).unwrap_or_else(|| {
+            groups.push(GroupItem { name: name.into(), sessions: vec![] });
+            groups.len() - 1
+        });
+        groups[index].sessions.push(SessionItem {
             id: session.id.clone(),
-            name: if session.name.trim().is_empty() {
-                session.host.clone()
-            } else {
-                session.name.clone()
-            },
+            name: if session.name.trim().is_empty() { session.host.clone() } else { session.name.clone() },
             detail: session_detail(session),
+            login: session.user.clone(),
+            note: session.note.clone(),
+            address: match session.kind {
+                SessionKind::Telnet | SessionKind::Rdp | SessionKind::Vnc => {
+                    if session.host.contains(':') && !session.host.starts_with('[') {
+                        format!("[{}]:{}",session.host,session.port)
+                    } else { format!("{}:{}",session.host,session.port) }
+                }
+                SessionKind::Serial => session.serial_port.clone(),
+                SessionKind::Local => "本地终端".to_string(),
+                _ => session.host.clone(),
+            },
             kind: session.kind,
         });
     }
-
     groups
-}
-
-fn session_row(item: &SessionItem, selected: bool) -> El {
-    let id = item.id.clone();
-    let payload_id = item.id.clone();
-    SidebarRow::new(item.name.clone())
-        .subtitle(item.detail.clone())
-        .selected(selected)
-        .on_select(move |state: &mut State, _| state.select(id.clone()))
-        .build(&Kit::neutral(true))
-        .key(format!("session-{}", item.id))
-        .w_full()
-        .h(40.0)
-        .long_press_delay(Duration::from_millis(380))
-        .drag_threshold(5.0)
-        .on_drag_payload(move |_: &State| Some(DragPayload::new(SessionDrag {
-            id: payload_id.clone(),
-        })))
-        .on_payload_drag_start(|state: &mut State, _, _| {
-            state.status = "Dragging session".to_string();
-        })
-        .on_payload_drag_end(|state: &mut State, _, _| {
-            state.status = "Drag finished".to_string();
-        })
-}
-
-fn group_section(state: &State, group: &GroupItem, kit: &Kit) -> El {
-    let group_name = group.name.clone();
-    let group_name_for_drop = group_name.clone();
-    let group_name_for_hover = group_name.clone();
-    let group_name_for_toggle = group_name.clone();
-    let collapsed = state.collapsed_groups.contains(&group_name);
-    let rows = group
-        .sessions
-        .iter()
-        .map(|item| session_row(item, state.selected.as_deref() == Some(item.id.as_str())))
-        .collect::<Vec<_>>();
-    let mut section = SidebarSection::new(group_name.clone())
-        .key(format!("group-{}", group_name))
-        .count(group.sessions.len())
-        .collapsed(collapsed)
-        .on_toggle(move |state: &mut State, _| {
-            if !state.collapsed_groups.insert(group_name_for_toggle.clone()) {
-                state.collapsed_groups.remove(&group_name_for_toggle);
-            }
-        })
-        .rows(rows)
-        .build(kit)
-        .accepts_payload(|_: &State, payload| payload.is::<SessionDrag>())
-        .on_payload_hover(move |state: &mut State, hover, _| match hover.phase() {
-            PayloadHoverPhase::Enter | PayloadHoverPhase::Over => {
-                state.drag_over_group = Some(group_name_for_hover.clone());
-            }
-            PayloadHoverPhase::Leave => {
-                if state.drag_over_group.as_deref() == Some(group_name_for_hover.as_str()) {
-                    state.drag_over_group = None;
-                }
-            }
-        })
-        .on_payload_drop_as(move |state: &mut State, drag: &SessionDrag, _, _| {
-            state.move_session_to_group(drag.clone(), group_name_for_drop.clone());
-        });
-    if state.drag_over_group.as_deref() == Some(group_name.as_str()) {
-        section = section.fill(kit.c.pressed);
-    }
-    section
-}
-
-fn protocol_matches(page: ProtocolPage, kind: SessionKind) -> bool {
-    match page {
-        ProtocolPage::Ssh => matches!(kind, SessionKind::Ssh | SessionKind::Local | SessionKind::Serial),
-        ProtocolPage::Telnet => kind == SessionKind::Telnet,
-        ProtocolPage::Rdp => kind == SessionKind::Rdp,
-        ProtocolPage::Forward => false,
-        ProtocolPage::Vnc => kind == SessionKind::Vnc,
-    }
-}
-
-fn protocol_tabs(state: &State, kit: &Kit) -> El {
-    let pages = [ProtocolPage::Ssh, ProtocolPage::Rdp, ProtocolPage::Telnet, ProtocolPage::Forward, ProtocolPage::Vnc];
-    let tabs = TabStrip::<State>::new("protocol-tabs", TabOrientation::Horizontal)
-        .tabs(pages.into_iter().map(|page| {
-            TabItem::<State>::new(page.label(), page.label()).closable(false)
-        }))
-        .active(Some(state.protocol_page.label()))
-        .overflow(TabOverflow::ShrinkThenScroll {
-            min_width: 92.0,
-            max_width: 180.0,
-            pinned_width: 92.0,
-            fade_width: 16.0,
-        })
-        .scroll_x_wheel(true)
-        .on_select(|state: &mut State, id, _| {
-            state.protocol_page = match id {
-                "RDP" => ProtocolPage::Rdp,
-                "Telnet" => ProtocolPage::Telnet,
-                "隧道" => ProtocolPage::Forward,
-                "VNC" => ProtocolPage::Vnc,
-                _ => ProtocolPage::Ssh,
-            };
-            state.selected = None;
-            state.workspace = Workspace::Manager;
-            state.status = format!("{} 工作台", state.protocol_page.label());
-        })
-        .build(kit)
-        .key("protocol-tabs")
-        .h_full();
-    row()
-        .key("protocol-bar")
-        .w_full()
-        .h(52.0)
-        .padding(8.0)
-        .fill(kit.c.bg_deep)
-        .child(tabs)
-}
-
-fn filtered_groups(state: &State) -> Vec<GroupItem> {
-    let query = state.session_search.text.trim().to_lowercase();
-    state.groups.iter().filter_map(|group| {
-        let sessions = group.sessions.iter().filter(|session| {
-            let scope_matches = match state.browse_scope {
-                BrowseScope::All => true,
-                BrowseScope::Favorites => state.store.borrow().is_session_favorite(&session.id),
-                BrowseScope::Recent => state.store.borrow().session_recent().iter().any(|id| id == &session.id),
-            };
-            scope_matches && protocol_matches(state.protocol_page, session.kind)
-                && (query.is_empty()
-                    || session.name.to_lowercase().contains(&query)
-                    || session.detail.to_lowercase().contains(&query))
-        }).cloned().collect::<Vec<_>>();
-        (!sessions.is_empty() || query.is_empty()).then_some(GroupItem {
-            name: group.name.clone(),
-            sessions,
-        })
-    }).collect()
-}
-
-fn session_sidebar(state: &State, groups: &[GroupItem], kit: &Kit, show_search: bool) -> El {
-    let search = show_search.then(|| TextInput::new(&state.session_search)
-        .placeholder("搜索会话或地址")
-        .on_edit(|state: &mut State| &mut state.session_search)
-        .build(kit)
-        .key("session-search"));
-    let header = col()
-        .w_full()
-        .gap(8.0)
-        .child(row().w_full().gap(6.0)
-            .child(Button::new("☰ 收起").variant(ButtonVariant::GhostMuted).build(kit).h(34.0))
-            .child(Button::new("刷新").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit).h(34.0))
-            .child(Button::new("+ 分组").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| state.open_group_editor()).build(kit).h(34.0))
-            .child(Button::new("+ SSH").variant(ButtonVariant::GhostMuted).on_press(|state: &mut State| state.open_connection_editor()).build(kit).h(34.0)))
-        .children(search);
-    groups.iter().map(|group| group_section(state, group, kit))
-        .fold(Sidebar::new().label("全部").header(header), |sidebar, section| sidebar.child(section))
-        .build(kit)
-}
-
-fn manager_rows(state: &State) -> Vec<SessionItem> {
-    let mut rows: Vec<_> = filtered_groups(state).into_iter().flat_map(|group| group.sessions).collect();
-    if let Some((column, direction)) = state.connection_table.sort() {
-        rows.sort_by(|left, right| {
-            let ordering = match column {
-                "name" => left.name.cmp(&right.name),
-                "address" => left.detail.cmp(&right.detail),
-                "system" => format!("{:?}", left.kind).cmp(&format!("{:?}", right.kind)),
-                _ => std::cmp::Ordering::Equal,
-            };
-            direction.apply(ordering)
-        });
-    }
-    rows
-}
-
-fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
-    let rows = manager_rows(state);
-    if rows.is_empty() {
-        return col().key("connection-table-empty").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base)
-            .padding(70.0)
-            .child(text(state.protocol_page.empty_title()).font(kit.ty.body_medium).color(kit.c.text_base))
-            .child(text(format!("点击右上角“{}”按钮添加首个连接。", state.protocol_page.new_label())).font(kit.ty.text_small).color(kit.c.text_muted));
-    }
-    let cell_kit = kit.clone();
-    let table = Table::new(
-        |state: &State| &state.connection_table,
-        |state: &mut State| &mut state.connection_table,
-        |state: &State| manager_rows(state).len(),
-        |state: &State, index| Cow::Owned(manager_rows(state)[index].id.clone()),
-    )
-        .key("connection-table")
-        .name("连接列表")
-        .column(TableColumn::new("favorite", "收藏").width(62.0).resizable(false))
-        .column(TableColumn::new("system", "系统").width(76.0).resizable(false))
-        .column(TableColumn::new("latency", "延迟").width(84.0).resizable(false))
-        .column(TableColumn::new("name", "名称").flex(2.0).min(180.0).sortable())
-        .column(TableColumn::new("address", "地址").flex(2.0).min(160.0).sortable())
-        .column(TableColumn::new("info", "信息").flex(1.0).min(130.0))
-        .column(TableColumn::new("operation", "操作").width(220.0).resizable(false).align(Align::End))
-        .cell(move |state: &State, index, column| {
-            let item = manager_rows(state)[index].clone();
-            let system = match item.kind {
-                SessionKind::Local => "本地",
-                SessionKind::Telnet => "Telnet",
-                SessionKind::Serial => "串口",
-                SessionKind::Ssh => "SSH",
-                SessionKind::Rdp => "RDP",
-                SessionKind::Vnc => "VNC",
-            };
-            match column {
-                "favorite" => {
-                    let id = item.id.clone();
-                    Cell::el(Button::new(if state.store.borrow().is_session_favorite(&item.id) { "★" } else { "☆" })
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(move |state: &mut State| state.toggle_favorite(id.clone()))
-                        .build(&cell_kit))
-                }
-                "system" => Cell::text(system),
-                "latency" => Cell::text("—").muted(),
-                "name" => Cell::text(item.name),
-                "address" => Cell::text(item.detail).mono(),
-                "info" => Cell::text(if state.handles.contains_key(&item.id) { "已连接" } else { "" }).muted(),
-                "operation" => {
-                    let id = item.id.clone();
-                    let connect_id = id.clone();
-                    let edit_id = id.clone();
-                    let connected = state.handles.contains_key(&id);
-                    Cell::el(rune::row()
-                        .gap(4.0)
-                        .items_center()
-                        .child(Button::new(if connected { "打开" } else { "连接" })
-                            .variant(ButtonVariant::Contrast)
-                            .skin_with(|skin: ButtonSkin| skin
-                                .fill(Color { r: 0.15, g: 0.67, b: 0.40, a: 1.0 })
-                                .ink(Color::WHITE)
-                                .icon(Color::WHITE))
-                            .on_press(move |state: &mut State| {
-                                state.select(connect_id.clone());
-                                state.connect_selected();
-                            })
-                             .build(&cell_kit)
-                             .h(40.0)
-                             .w(72.0))
-                        .child(Button::new("编辑")
-                            .variant(ButtonVariant::GhostMuted)
-                            .on_press(move |state: &mut State| state.edit_connection(edit_id.clone()))
-                             .build(&cell_kit)
-                             .h(40.0)
-                             .w(52.0)))
-                }
-                _ => Cell::text(""),
-            }
-        })
-        .on_select(|state: &mut State, id, _| state.select(id.to_string()))
-        .on_open(|state: &mut State, id, _| { state.select(id.to_string()); state.connect_selected(); })
-        .on_sort(|_: &mut State, _: &str, _: SortDir, _| {})
-        .style(TableStyle { row_height: 54.0, header_height: 48.0, cell_pad: 14.0, ..TableStyle::from_kit(kit) })
-        .zebra(true)
-        .build(state, kit)
-        .w_full()
-        .h_full()
-        .min_h(0.0);
-    col().key("connection-table-frame").w_full().h_full().min_h(0.0).radius(kit.radius.md).fill(kit.c.bg_base).child(table)
-}
-
-fn manager_workspace(state: &State, kit: &Kit) -> El {
-    let groups = filtered_groups(state);
-    let new_label = state.protocol_page.new_label();
-    let manager_search = TextInput::new(&state.session_search)
-        .placeholder("ssh root@* / 搜索")
-        .on_edit(|state: &mut State| &mut state.session_search)
-        .build(kit)
-        .w(280.0)
-        .key("manager-search");
-    let toolbar = row()
-        .key("manager-toolbar")
-        .w_full()
-        .h(52.0)
-        .gap(10.0)
-        .center_y()
-        .child(text("最近连接").font(kit.ty.body_medium).color(kit.c.text_base))
-        .child(manager_search)
-        .child(el().w(14.0))
-        .child(Button::new("全部").variant(if state.browse_scope == BrowseScope::All { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::All).build(kit).h(36.0))
-        .child(Button::new("收藏").variant(if state.browse_scope == BrowseScope::Favorites { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Favorites).build(kit).h(36.0))
-        .child(Button::new("最近").variant(if state.browse_scope == BrowseScope::Recent { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted }).on_press(|state: &mut State| state.browse_scope = BrowseScope::Recent).build(kit).h(36.0))
-        .child(el().grow(1.0))
-        .child(Button::new("刷新").variant(ButtonVariant::Ghost).on_press(|state: &mut State| { state.refresh(); state.status = "列表已刷新".to_string(); }).build(kit).h(36.0))
-        .child(Button::new(new_label)
-            .variant(ButtonVariant::Contrast)
-            .skin_with(|skin: ButtonSkin| skin
-                .fill(Color { r: 0.15, g: 0.67, b: 0.40, a: 1.0 })
-                .ink(Color::WHITE)
-                .icon(Color::WHITE))
-            .on_press(|state: &mut State| state.open_connection_editor())
-            .build(kit).h(36.0).min_w(132.0));
-    row().key("manager-body").w_full().h_full().gap(16.0)
-        .child(col().key("manager-sidebar").w(316.0).h_full().child(session_sidebar(state, &groups, kit, false)))
-        .child(col().key("manager-content").w_full().h_full().grow(1.0).gap(12.0)
-            .child(toolbar)
-            .child(connection_table(state, &groups, kit)))
-}
-
-fn workspace_rail(state: &State, kit: &Kit) -> El {
-    col()
-        .key("workspace-rail")
-        .w(72.0)
-        .h_full()
-        .gap(10.0)
-        .padding(8.0)
-        .fill(kit.c.bg_deep)
-        .child(Button::new("连")
-            .variant(if state.workspace == Workspace::Manager { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
-            .on_press(|state: &mut State| state.show_manager())
-            .build(kit)
-            .h(40.0)
-            .key("rail-manager"))
-        .child(Button::new("终")
-            .variant(if state.workspace == Workspace::Terminal { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
-            .on_press(|state: &mut State| state.show_terminal())
-            .build(kit)
-            .h(40.0)
-            .key("rail-terminal"))
-        .child(el().grow(1.0))
-        .child(Button::new("设")
-            .variant(ButtonVariant::GhostMuted)
-            .on_press(|state: &mut State| state.status = "设置工作台正在接入".to_string())
-            .build(kit)
-            .h(40.0)
-            .key("rail-settings"))
 }
 
 fn terminal_workspace(state: &State, kit: &Kit) -> El {
@@ -2602,13 +2299,14 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
         _ => None,
     };
     let workspace = row().key("terminal-workspace-row").w_full().h_full().children(left_side).child(main).children(right_side);
-    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(session_sidebar(state, &filtered_groups(state), kit, true))).child(workspace)
+    row().key("terminal-shell").w_full().h_full().child(col().w(300.0).h_full().child(manager::terminal_sidebar(state, kit))).child(workspace)
 }
 
-fn view(state: &State, _: &mut Cx<State>) -> El {
-    let kit = Kit::neutral(true);
+fn view(state: &State, cx: &mut Cx<State>) -> El {
+    let kit = workbench_kit();
+    let bar = chrome::titlebar(state, &kit, cx);
     let body = match state.workspace {
-        Workspace::Manager => manager_workspace(state, &kit),
+        Workspace::Manager => manager::workspace(state, &kit, cx.window_width()),
         Workspace::Terminal => terminal_workspace(state, &kit),
     };
     let overlay = host_key_overlay(state, &kit)
@@ -2620,10 +2318,16 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .or_else(|| file_view_overlay(state, &kit))
         .or_else(|| connection_editor_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
-    let shell = col().key("rune-shell").w_full().h_full().fill(kit.c.page)
-        .child(protocol_tabs(state, &kit))
-        .child(row().key("rune-content-row").w_full().h_full().child(workspace_rail(state, &kit)).child(col().w_full().h_full().grow(1.0).child(body)));
-    match overlay { Some(overlay) => shell.child(overlay), None => shell }
+    let mut layers = vec![];
+    if let Some(dialog) = overlay {
+        layers.push(dialog);
+    } else {
+        manager::overlays(state, &kit, &mut layers);
+    }
+    col().key("rune-shell").w_full().h_full().fill(kit.c.page)
+        .child(bar)
+        .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+        .children(layers)
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -2646,7 +2350,9 @@ pub(crate) fn run() -> Result<()> {
             view,
         )
     };
-    let app = App::new(spec).on_ime(|state: &mut State, event, _| state.handle_ime(event));
+    let app = App::new(spec)
+        .titlebar(rune::Titlebar::new(theme::TITLEBAR))
+        .on_ime(|state: &mut State, event, _| state.handle_ime(event));
     let handle = app.handle();
     app.init(move || {
         let mut state = initial_state();

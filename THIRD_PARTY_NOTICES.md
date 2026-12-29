@@ -1,5 +1,15 @@
 # Third-Party Notices
 
+## Devicon
+
+The Rune connection manager uses [Devicon](https://github.com/devicons/devicon)
+to identify operating systems. The original SVGs in `assets/devicon` come from
+the [v2.16.0 icons](https://github.com/devicons/devicon/tree/v2.16.0/icons)
+and the circular [Ubuntu icon from v2.15.1](https://github.com/devicons/devicon/blob/v2.15.1/icons/ubuntu/ubuntu-plain.svg).
+Copyright (c) 2015 konpa. The MIT license is included in
+`licenses/Devicon-MIT`. Product names and marks belong to their respective
+owners and are used for identification.
+
 ## Twemoji
 
 Color emoji graphics are provided by Twemoji.

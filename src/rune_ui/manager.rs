@@ -1,0 +1,436 @@
+//! Connection center. Both columns use the same session snapshot, but the
+//! navigation tree is independent of the table's current folder and sort.
+use super::theme::*;
+use super::*;
+use rune::{icon, TextStyle};
+use rune_kit::{glyphs, IconButtonVariant, Sidebar, SidebarRow};
+use std::collections::HashSet;
+
+mod menus;
+mod platform;
+mod table;
+mod tree;
+pub(super) use menus::{overlays, trigger, Popup};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum BrowseScope {
+    All,
+    Favorites,
+    Recent,
+    Group(String),
+}
+
+impl BrowseScope {
+    fn label(&self) -> &str {
+        match self {
+            Self::All => "全部",
+            Self::Favorites => "收藏",
+            Self::Recent => "最近连接",
+            Self::Group(name) => name,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Manager {
+    collapsed: bool,
+    force_tree: bool,
+    pages: HashMap<ProtocolPage, PageState>,
+    collapsed_groups: HashSet<BrowseScope>,
+    hide_addresses: bool,
+    expanded_details: bool,
+    pub(super) popup: Option<Popup>,
+    pub(super) confirm_export: bool,
+    import_preview: Option<(std::path::PathBuf, usize, usize)>,
+    notice: Option<String>,
+    checked: HashSet<String>,
+    updates: bool,
+    remote_storage: bool,
+}
+
+struct PageState {
+    scope: BrowseScope,
+    search: TextEdit,
+    table: TableState,
+    collapsed: HashSet<BrowseScope>,
+}
+
+impl State {
+    fn set_scope(&mut self, scope: BrowseScope) {
+        self.manager.popup = None;
+        if self.browse_scope != scope {
+            self.browse_scope = scope;
+            self.connection_table.reset_selection();
+            self.manager.checked.clear();
+        }
+    }
+
+    pub(super) fn set_protocol(&mut self, page: ProtocolPage) {
+        if self.protocol_page != page {
+            let next = self
+                .manager
+                .pages
+                .remove(&page)
+                .unwrap_or_else(|| PageState {
+                    scope: BrowseScope::All,
+                    search: TextEdit::default(),
+                    table: TableState::new().key("connection-table").multi_select(true),
+                    collapsed: HashSet::new(),
+                });
+            self.session_search.focused = false;
+            self.manager.pages.insert(
+                self.protocol_page,
+                PageState {
+                    scope: std::mem::replace(&mut self.browse_scope, next.scope),
+                    table: std::mem::replace(&mut self.connection_table, next.table),
+                    search: std::mem::replace(&mut self.session_search, next.search),
+                    collapsed: std::mem::replace(
+                        &mut self.manager.collapsed_groups,
+                        next.collapsed,
+                    ),
+                },
+            );
+            self.protocol_page = page;
+            self.manager.checked.clear();
+        }
+        self.workspace = Workspace::Manager;
+        self.manager.popup = None;
+    }
+
+    fn session_open(&self, id: &str) -> bool {
+        #[cfg(feature = "remote-desktop")]
+        if self.vnc_handles.contains_key(id) {
+            return true;
+        }
+        self.handles.contains_key(id)
+    }
+
+    fn open_saved(&mut self, id: &str) {
+        self.select(id.to_string());
+        self.connect_selected();
+        if self.workspace == Workspace::Manager {
+            self.manager.notice = Some(self.status.clone());
+        }
+    }
+
+    fn matches_filter(&self, item: &SessionItem, query: &str) -> bool {
+        let kind = match self.protocol_page {
+            ProtocolPage::Ssh => matches!(
+                item.kind,
+                SessionKind::Ssh | SessionKind::Local | SessionKind::Serial
+            ),
+            ProtocolPage::Rdp => item.kind == SessionKind::Rdp,
+            ProtocolPage::Vnc => item.kind == SessionKind::Vnc,
+            ProtocolPage::Telnet => item.kind == SessionKind::Telnet,
+            ProtocolPage::Forward => false,
+        };
+        kind && (query.is_empty()
+            || item.name.to_lowercase().contains(query)
+            || item.detail.to_lowercase().contains(query)
+            || item.note.to_lowercase().contains(query))
+    }
+}
+
+fn saved_items(state: &State, ids: &[String]) -> Vec<SessionItem> {
+    let all = state
+        .groups
+        .iter()
+        .flat_map(|g| &g.sessions)
+        .map(|s| (s.id.as_str(), s))
+        .collect::<HashMap<_, _>>();
+    let mut seen = HashSet::new();
+    ids.iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .filter_map(|id| all.get(id.as_str()))
+        .filter(|s| state.matches_filter(s, ""))
+        .map(|s| (*s).clone())
+        .collect()
+}
+
+pub(super) fn recent_items(state: &State) -> Vec<SessionItem> {
+    saved_items(state, state.store.borrow().session_recent())
+}
+
+fn scope_items(state: &State) -> Vec<SessionItem> {
+    let query = state.session_search.text.trim().to_lowercase();
+    let mut rows = match &state.browse_scope {
+        BrowseScope::Favorites => saved_items(state, state.store.borrow().session_favorites()),
+        BrowseScope::Recent => recent_items(state),
+        scope => state
+            .groups
+            .iter()
+            .filter(|g| !matches!(scope,BrowseScope::Group(name) if &g.name!=name))
+            .flat_map(|g| &g.sessions)
+            .filter(|item| state.matches_filter(item, &query))
+            .cloned()
+            .collect(),
+    };
+    if matches!(
+        state.browse_scope,
+        BrowseScope::Favorites | BrowseScope::Recent
+    ) && !query.is_empty()
+    {
+        rows.retain(|s| state.matches_filter(s, &query));
+    }
+    if let Some((column, dir)) = state.connection_table.sort() {
+        rows.sort_by(|a, b| {
+            dir.apply(match column {
+                "name" => a.name.cmp(&b.name),
+                "address" => a.address.cmp(&b.address),
+                "note" => a.note.cmp(&b.note),
+                "login" => a.login.cmp(&b.login),
+                _ => std::cmp::Ordering::Equal,
+            })
+        });
+    }
+    rows
+}
+
+pub(super) fn focus_search(s: &mut State, tx: &mut Tx) {
+    s.show_manager();
+    s.manager.popup = None;
+    tx.focus_in("manager-search", "input", true);
+}
+
+fn search(state: &State, kit: &Kit, width: f32) -> El {
+    let mut field_kit = kit.clone();
+    let mut field = rune_kit::FieldMetrics::kit(&field_kit);
+    field.padding_x = 10.;
+    field_kit.metrics.field = Some(field);
+    field_kit.c.text_faint = Color::srgb(0x606060);
+    let placeholder = match state.protocol_page {
+        ProtocolPage::Ssh => "ssh root@** / 搜索",
+        ProtocolPage::Telnet => "telnet 192.168.** / 搜索",
+        ProtocolPage::Rdp => "rdp 192.168.** / 搜索",
+        ProtocolPage::Vnc => "vnc 192.168.** / 搜索",
+        ProtocolPage::Forward => "搜索隧道或转发地址",
+    };
+    let border = if state.session_search.focused {
+        accent()
+    } else {
+        line()
+    };
+    TextInput::new(&state.session_search)
+        .plain()
+        .placeholder(placeholder)
+        .label("搜索连接")
+        .leading_icon(&glyphs::SEARCH)
+        .leading_icon_size(15.)
+        .height(TOOL)
+        .width(Some(width))
+        .text_style(kit.ty.ui)
+        .clear_button()
+        .on_edit(|s: &mut State| &mut s.session_search)
+        .on_key_preview(|s: &mut State, event, _| {
+            if event.key == Key::Escape && !s.session_search.text.is_empty() {
+                s.session_search.replace_text("");
+                true
+            } else {
+                false
+            }
+        })
+        .build(&field_kit)
+        .radius(6.)
+        .border(1., border)
+        .key("manager-search")
+}
+
+fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[SessionItem]) -> El {
+    let mut bar = row()
+        .key("manager-toolbar")
+        .w_full()
+        .h(TOOLBAR)
+        .pl(11.2)
+        .pr(18.)
+        .pb(1.6)
+        .gap(8.)
+        .items_center();
+    if collapsed && available >= 610. {
+        bar = bar.child(
+            icon_button("展开连接树", &icons::EXPAND)
+                .on_press(|s: &mut State| {
+                    s.manager.collapsed = false;
+                    s.manager.force_tree = true;
+                })
+                .build(kit)
+                .key("show-sidebar"),
+        );
+    }
+    let full = available >= 680.;
+    let title = state.browse_scope.label();
+    let title_width = match state.browse_scope {
+        BrowseScope::Recent => 53.6,
+        BrowseScope::All | BrowseScope::Favorites => 29.6,
+        _ => 104.,
+    };
+    if available >= 485. {
+        bar = bar.child(
+            text(title)
+                .key("current-scope")
+                .w(title_width)
+                .truncate()
+                .font(kit.ty.ui_medium)
+                .color(ink())
+                .help(title),
+        );
+    }
+    let used = if full {
+        335.
+    } else if available >= 485. {
+        225.
+    } else {
+        174.
+    };
+    let search_width = (available - used - title_width).clamp(78., 248.);
+    bar = bar.child(search(state, kit, search_width));
+    let checked = rows
+        .iter()
+        .filter(|r| state.manager.checked.contains(&r.id))
+        .collect::<Vec<_>>();
+    if available >= 860. {
+        let shortcut = if checked.is_empty() {
+            Button::new("管理连接分组")
+                .variant(ButtonVariant::Ghost)
+                .skin_with(|s| s.ink(accent()))
+                .on_press(|s: &mut State| s.open_group_editor())
+                .build(kit)
+                .key("manage-groups")
+        } else {
+            let value = checked
+                .iter()
+                .map(|r| r.address.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            Button::new(format!("复制 {} 个地址", checked.len()))
+                .variant(ButtonVariant::Ghost)
+                .skin_with(|s| s.ink(accent()))
+                .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(value.clone()))
+                .build(kit)
+                .key("copy-checked")
+        };
+        bar = bar.child(el().w(9.)).child(shortcut).child(trigger(
+            state,
+            kit,
+            Popup::List,
+            icon_tool("连接视图", &icons::USER).build(kit),
+        ));
+    }
+    bar = bar.child(el().grow(1.));
+    if available >= 375. {
+        bar = bar
+            .child(
+                icon_tool("刷新列表", &icons::REFRESH)
+                    .on_press(State::refresh)
+                    .build(kit)
+                    .key("manager-refresh"),
+            )
+            .child(
+                icon_tool(
+                    if state.manager.hide_addresses {
+                        "显示地址"
+                    } else {
+                        "隐藏地址"
+                    },
+                    if state.manager.hide_addresses {
+                        &glyphs::EYE_OFF
+                    } else {
+                        &glyphs::EYE
+                    },
+                )
+                .on_press(|s: &mut State| s.manager.hide_addresses = !s.manager.hide_addresses)
+                .build(kit)
+                .key("toggle-addresses"),
+            );
+    }
+    bar = bar.child(
+        icon_button(state.protocol_page.new_label(), &glyphs::PLUS)
+            .variant(IconButtonVariant::Contrast)
+            .skin_with(primary)
+            .on_press(State::open_connection_editor)
+            .build(kit)
+            .radius(4.)
+            .key("new-connection"),
+    );
+    if full {
+        bar = bar
+            .child(
+                tool("本地仓库", &icons::LOCAL)
+                    .skin_with(|b| {
+                        b.fill(Color::srgb(0x2e2e2e))
+                            .ring(Some((HAIRLINE, green())))
+                            .ink(green())
+                            .icon(green())
+                    })
+                    .on_press(|s: &mut State| {
+                        s.set_scope(BrowseScope::All);
+                        s.session_search.replace_text("");
+                    })
+                    .build(kit)
+                    .w(92.)
+                    .key("local-repository"),
+            )
+            .child(
+                Button::new("云端仓库")
+                    .variant(ButtonVariant::Ghost)
+                    .icon(&icons::CLOUD)
+                    .on_press(|s: &mut State| s.manager.remote_storage = true)
+                    .build(kit)
+                    .w(81.)
+                    .key("cloud-repository"),
+            );
+    }
+    bar
+}
+
+pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
+    let auto_compact = width < 890.;
+    let show_tree =
+        !state.manager.collapsed && (!auto_compact || state.manager.force_tree && width >= 620.);
+    let left = if show_tree {
+        if width < 1180. {
+            (width * 0.28).clamp(250., SIDEBAR)
+        } else {
+            SIDEBAR
+        }
+    } else {
+        0.
+    };
+    let rows = Rc::new(scope_items(state));
+    let content = col()
+        .key("manager-content")
+        .h_full()
+        .grow(1.)
+        .min_w(0.)
+        .px(3.2)
+        .child(toolbar(state, kit, width - left - 6.4, !show_tree, &rows))
+        .child(table::connections(state, kit, rows, width - left - 6.4));
+    col()
+        .key("manager")
+        .w_full()
+        .h_full()
+        .min_h(0.)
+        .on_key_preview(|s: &mut State, e, tx| {
+            if (e.mods.ctrl || e.mods.cmd)
+                && matches!(&e.key,Key::Text(t) if t.eq_ignore_ascii_case("k"))
+            {
+                focus_search(s, tx);
+                true
+            } else {
+                false
+            }
+        })
+        .child(chrome::protocols(state, kit, width))
+        .child(
+            row()
+                .key("manager-body")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .children(show_tree.then(|| tree::sidebar(state, kit, left)))
+                .child(content),
+        )
+}
+
+pub(super) fn terminal_sidebar(state: &State, kit: &Kit) -> El {
+    tree::sidebar(state, kit, 300.)
+}
