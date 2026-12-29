@@ -2371,7 +2371,7 @@ fn connection_table(state: &State, _groups: &[GroupItem], kit: &Kit) -> El {
                         .child(Button::new(if connected { "打开" } else { "连接" })
                             .variant(ButtonVariant::Contrast)
                             .skin_with(|skin: ButtonSkin| skin
-                                .fill(Color { r: 0.12, g: 0.62, b: 0.34, a: 1.0 })
+                                .fill(Color { r: 0.15, g: 0.67, b: 0.40, a: 1.0 })
                                 .ink(Color::WHITE)
                                 .icon(Color::WHITE))
                             .on_press(move |state: &mut State| {
@@ -2429,7 +2429,7 @@ fn manager_workspace(state: &State, kit: &Kit) -> El {
         .child(Button::new(new_label)
             .variant(ButtonVariant::Contrast)
             .skin_with(|skin: ButtonSkin| skin
-                .fill(Color { r: 0.12, g: 0.62, b: 0.34, a: 1.0 })
+                .fill(Color { r: 0.15, g: 0.67, b: 0.40, a: 1.0 })
                 .ink(Color::WHITE)
                 .icon(Color::WHITE))
             .on_press(|state: &mut State| state.open_connection_editor())
