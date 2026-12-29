@@ -185,8 +185,6 @@ struct State {
     command_edit: TextEdit,
     terminal_find_edit: TextEdit,
     session_search: TextEdit,
-    group_editor_open: bool,
-    group_edit: TextEdit,
     editor: editor::Editor,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
     terminal_screens: HashMap<String, BuiltScreen>,
@@ -250,8 +248,6 @@ impl State {
             command_edit: TextEdit::default(),
             terminal_find_edit: TextEdit::default(),
             session_search: TextEdit::default(),
-            group_editor_open: false,
-            group_edit: TextEdit::default(),
             editor: editor::Editor::default(),
             term_buffers: HashMap::new(),
             terminal_screens: HashMap::new(),
@@ -1088,30 +1084,6 @@ impl State {
         };
     }
 
-    fn open_group_editor(&mut self) {
-        self.group_edit.replace_text("");
-        self.group_editor_open = true;
-    }
-
-    fn save_group(&mut self) {
-        let name = self.group_edit.text.trim().to_string();
-        if name.is_empty() {
-            self.status = "分组名称不能为空".to_string();
-            return;
-        }
-        {
-            let mut store = self.store.borrow_mut();
-            store.add_group(name);
-            if let Err(error) = store.save() {
-                self.status = format!("保存分组失败: {error}");
-                return;
-            }
-        }
-        self.group_editor_open = false;
-        self.refresh();
-        self.status = "分组已保存".to_string();
-    }
-
     fn restart_after_update(&mut self) {
         if !self.restart_ready {
             return;
@@ -1388,43 +1360,6 @@ fn host_key_overlay(state: &State, kit: &Kit) -> Option<El> {
                 .child(row().gap(8.0).child(el().grow(1.0))
                     .child(Button::new("拒绝").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.answer_host_key(false)).build(kit))
                     .child(Button::new("接受并记住").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.answer_host_key(true)).build(kit))))
-    )
-}
-
-fn group_editor_overlay(state: &State, kit: &Kit) -> Option<El> {
-    if !state.group_editor_open { return None }
-    let input = TextInput::new(&state.group_edit)
-        .label("分组名称")
-        .placeholder("输入分组名称")
-        .on_edit(|state: &mut State| &mut state.group_edit)
-        .on_key_preview(|state: &mut State, event, _| {
-            if event.key == Key::Enter {
-                state.save_group();
-                true
-            } else if event.key == Key::Escape {
-                state.group_editor_open = false;
-                true
-            } else {
-                false
-            }
-        })
-        .build(kit)
-        .key("group-editor-input");
-    Some(
-        el()
-            .key("group-editor-overlay")
-            .absolute(420.0, 250.0)
-            .w(440.0)
-            .radius(kit.radius.lg)
-            .fill(kit.c.layer_03)
-            .border(1.0, kit.c.border_base)
-            .padding(20.0)
-            .child(col().gap(12.0)
-                .child(text("新建分组").font(kit.ty.body_medium).color(kit.c.text_base))
-                .child(input)
-                .child(row().gap(8.0).child(el().grow(1.0))
-                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.group_editor_open = false).build(kit))
-                    .child(Button::new("保存").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.save_group()).build(kit))))
     )
 }
 
@@ -1706,8 +1641,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
-        .or_else(|| paste_overlay(state, &kit))
-        .or_else(|| group_editor_overlay(state, &kit));
+        .or_else(|| paste_overlay(state, &kit));
     let mut layers = vec![];
     if let Some(dialog) = overlay {
         layers.push(dialog);

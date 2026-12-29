@@ -1102,6 +1102,9 @@ impl ConfigStore {
 
     pub fn remove(&mut self, id: &str) {
         self.cache.sessions.retain(|s| s.id != id);
+        self.cache.session_recent.retain(|s| s != id);
+        self.cache.session_favorites.retain(|s| s != id);
+        self.cache.connection_counts.remove(id);
     }
 
     pub fn get(&self, id: &str) -> Option<&Session> {
@@ -1133,10 +1136,39 @@ impl ConfigStore {
         if self.get(id).is_none() {
             return Ok(());
         }
+        let previous = self.cache.session_recent.clone();
+        let counts = self.cache.connection_counts.clone();
+        let day = chrono::Utc::now().timestamp().div_euclid(86400);
+        self.cache.connection_counts.retain(|_, days| {
+            days.retain(|(d, _)| (day - 9..=day).contains(d));
+            !days.is_empty()
+        });
+        let days = self.cache.connection_counts.entry(id.to_owned()).or_default();
+        if let Some((_, count)) = days.iter_mut().find(|(d, _)| *d == day) {
+            *count = count.saturating_add(1);
+        } else {
+            days.push((day, 1));
+        }
         self.cache.session_recent.retain(|saved| saved != id);
         self.cache.session_recent.insert(0, id.to_string());
         self.cache.session_recent.truncate(50);
-        self.save()
+        if let Err(error) = self.save() {
+            self.cache.session_recent = previous;
+            self.cache.connection_counts = counts;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn frequent_sessions(&self) -> Vec<String> {
+        let now = chrono::Utc::now().timestamp().div_euclid(86400);
+        let mut counts = self.cache.connection_counts.iter().filter_map(|(id, days)| {
+            let n = days.iter().filter(|(d, _)| (now - 9..=now).contains(d))
+                .fold(0u32, |n, (_, used)| n.saturating_add(*used));
+            (n >= 2).then_some((id, n))
+        }).collect::<Vec<_>>();
+        counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        counts.into_iter().map(|(id, _)| id.clone()).collect()
     }
 
     pub fn download_dir(&self) -> &str {
@@ -2105,6 +2137,12 @@ impl ConfigStore {
         if is_reserved_session_group(name.trim()) {
             return;
         }
+        let previous = self.cache.group_display.remove(name).unwrap_or_default();
+        for child in self.cache.group_display.values_mut() {
+            if child.parent == name {
+                child.parent.clone_from(&previous.parent);
+            }
+        }
         self.cache.groups.retain(|g| g != name);
         if let Some(order) = &mut self.cache.session_group_order {
             order.retain(|group| group != name);
@@ -2140,6 +2178,14 @@ impl ConfigStore {
                 }
             }
             self.cache.session_group_order = Some(order);
+        }
+        if let Some(display) = self.cache.group_display.remove(old) {
+            self.cache.group_display.insert(n.clone(),display);
+        }
+        for child in self.cache.group_display.values_mut() {
+            if child.parent == old {
+                child.parent.clone_from(&n);
+            }
         }
         for g in &mut self.cache.groups {
             if g == old {

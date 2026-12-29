@@ -6,6 +6,7 @@ use rune::{icon, TextStyle};
 use rune_kit::{glyphs, IconButtonVariant, Sidebar, SidebarRow};
 use std::collections::HashSet;
 
+mod groups;
 mod menus;
 mod platform;
 mod table;
@@ -17,6 +18,7 @@ pub(super) enum BrowseScope {
     All,
     Favorites,
     Recent,
+    Frequent,
     Group(String),
 }
 
@@ -26,6 +28,7 @@ impl BrowseScope {
             Self::All => "全部",
             Self::Favorites => "收藏",
             Self::Recent => "最近连接",
+            Self::Frequent => "常用连接",
             Self::Group(name) => name,
         }
     }
@@ -33,6 +36,7 @@ impl BrowseScope {
 
 #[derive(Default)]
 pub(super) struct Manager {
+    group_ui: groups::GroupUi,
     collapsed: bool,
     force_tree: bool,
     pages: HashMap<ProtocolPage, PageState>,
@@ -130,10 +134,12 @@ impl State {
             ProtocolPage::Telnet => item.kind == SessionKind::Telnet,
             ProtocolPage::Forward => false,
         };
-        kind && (query.is_empty()
-            || item.name.to_lowercase().contains(query)
-            || item.detail.to_lowercase().contains(query)
-            || item.note.to_lowercase().contains(query))
+        let builtin = item.kind == SessionKind::Local && item.id.starts_with("system:");
+        kind && (!builtin || self.workspace == Workspace::Terminal)
+            && (query.is_empty()
+                || item.name.to_lowercase().contains(query)
+                || item.detail.to_lowercase().contains(query)
+                || item.note.to_lowercase().contains(query))
     }
 }
 
@@ -162,6 +168,7 @@ fn scope_items(state: &State) -> Vec<SessionItem> {
     let mut rows = match &state.browse_scope {
         BrowseScope::Favorites => saved_items(state, state.store.borrow().session_favorites()),
         BrowseScope::Recent => recent_items(state),
+        BrowseScope::Frequent => saved_items(state, &state.store.borrow().frequent_sessions()),
         scope => state
             .groups
             .iter()
@@ -173,7 +180,7 @@ fn scope_items(state: &State) -> Vec<SessionItem> {
     };
     if matches!(
         state.browse_scope,
-        BrowseScope::Favorites | BrowseScope::Recent
+        BrowseScope::Favorites | BrowseScope::Recent | BrowseScope::Frequent
     ) && !query.is_empty()
     {
         rows.retain(|s| state.matches_filter(s, &query));
@@ -265,7 +272,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     let full = available >= 680.;
     let title = state.browse_scope.label();
     let title_width = match state.browse_scope {
-        BrowseScope::Recent => 53.6,
+        BrowseScope::Recent | BrowseScope::Frequent => 53.6,
         BrowseScope::All | BrowseScope::Favorites => 29.6,
         _ => 104.,
     };

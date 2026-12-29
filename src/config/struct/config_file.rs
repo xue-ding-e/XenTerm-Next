@@ -92,6 +92,17 @@ pub(crate) fn default_quick_panel_height() -> f32 {
     220.0
 }
 
+/// Presentation metadata is independent of the group name held by sessions.
+/// Older clients can keep displaying the same folders as a flat list.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct GroupDisplay {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+    /// An optional opaque sRGB swatch. No swatch inherits the parent colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+}
+
 /// On-disk layout. Keep additive to ease forward-compat.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ConfigFile {
@@ -104,6 +115,12 @@ pub struct ConfigFile {
     /// Most recently opened connection IDs, newest first.
     #[serde(default)]
     pub session_recent: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub group_display: std::collections::BTreeMap<String, GroupDisplay>,
+    /// Local-only daily counts for the connection center's ten-day frequent view.
+    /// No commands, addresses or per-connection timestamps are recorded.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub connection_counts: std::collections::BTreeMap<String, Vec<(i64, u32)>>,
     /// User-managed WSL launch entries. An empty list keeps the implicit default
     /// WSL entry for backwards compatibility.
     #[serde(default)]

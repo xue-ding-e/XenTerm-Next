@@ -517,6 +517,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
             match state.browse_scope {
                 BrowseScope::Favorites => "暂无收藏连接",
                 BrowseScope::Recent => "暂无最近连接",
+                BrowseScope::Frequent => "近十天暂无重复使用的连接",
                 BrowseScope::Group(_) => "当前分组暂无连接",
                 _ => state.protocol_page.empty_title(),
             }

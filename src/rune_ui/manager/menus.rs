@@ -133,7 +133,10 @@ fn actions(state: &State, popup: &Popup) -> Menu {
         Popup::List => menu
             .item(entry("全部", |s| s.set_scope(BrowseScope::All)))
             .item(entry("收藏", |s| s.set_scope(BrowseScope::Favorites)))
-            .item(entry("最近连接", |s| s.set_scope(BrowseScope::Recent))),
+            .item(entry("最近连接", |s| s.set_scope(BrowseScope::Recent)))
+            .item(entry("常用连接", |s| {
+                s.set_scope(BrowseScope::Frequent)
+            })),
         Popup::Tree => menu
             .item(entry("新建分组", State::open_group_editor))
             .item(entry("展开全部", |s| {
@@ -144,7 +147,11 @@ fn actions(state: &State, popup: &Popup) -> Menu {
                     .groups
                     .iter()
                     .map(|g| BrowseScope::Group(g.name.clone()))
-                    .chain([BrowseScope::Recent, BrowseScope::Favorites])
+                    .chain([
+                        BrowseScope::Recent,
+                        BrowseScope::Favorites,
+                        BrowseScope::Frequent,
+                    ])
                     .collect();
             })),
         Popup::Tools | Popup::ToolsRail | Popup::Profile => menu
@@ -357,6 +364,9 @@ fn sheet(kit: &Kit, title: &str, message: String, extra: Option<El>, actions: Ve
 }
 
 pub(in crate::rune_ui) fn overlays(state: &State, kit: &Kit, layers: &mut Vec<El>) {
+    if groups::overlays(state, kit, layers) {
+        return;
+    }
     let m = &state.manager;
     if let Some(message) = m.notice.as_ref() {
         layers.push(sheet(kit, "连接中心", message.clone(), None, vec![]));

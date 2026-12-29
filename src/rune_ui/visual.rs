@@ -33,7 +33,7 @@ fn fixture() -> State {
         cache.session_recent.push(session.id.clone());
         cache.sessions.push(session);
     }
-    cache.groups.push("常用".into());
+    // No saved folders in the reference list. "常用" is a virtual group.
     let store = ConfigStore {
         path: std::path::PathBuf::new(),
         backup_dir: None,
@@ -420,6 +420,24 @@ fn file_column_controls_and_editor_fit_their_windows() {
 }
 
 #[test]
+fn group_dialog_and_tree_have_independent_geometry() {
+    let mut state = fixture();
+    state.open_group_editor();
+    let rt = layout(state, (1152., 720.), 1.25);
+    let [x, y, w, h] = bounds(&rt, "group-editor-overlay");
+    assert_eq!(w, 520.);
+    assert!((h - 234.).abs() <= 1., "group dialog height {h}");
+    assert!((x * 2. + w - 1152.).abs() < 0.5 && (y * 2. + h - 720.).abs() < 0.5);
+    let mut state = fixture();
+    state.preview_subgroups();
+    let rt = layout(state, (1152., 720.), 1.25);
+    let parent = bounds(&rt, "tree-folder-group-示例项目");
+    let child = bounds(&rt, "tree-folder-group-开发");
+    assert!((child[0] - parent[0] - 24.).abs() < 0.5);
+    assert_eq!(parent[3], child[3]);
+}
+
+#[test]
 #[ignore = "manual offscreen reference images, requires a GPU"]
 fn render_connection_center() {
     use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
@@ -440,6 +458,8 @@ fn render_connection_center() {
         (1500, 900, 1.25, "hops"),
         (1500, 900, 1.25, "forwards"),
         (1200, 850, 1.25, "menu"),
+        (1440, 900, 1.25, "group"),
+        (1440, 900, 1.25, "subgroups"),
         (1800, 1125, 1.25, "workspace"),
         (1200, 810, 1.25, "workspace-small"),
         (1800, 1125, 1.25, "files-list"),
@@ -465,6 +485,8 @@ fn render_connection_center() {
                 }
             }
             "hops" | "forwards" => state.editor_preview(name),
+            "group" => state.open_group_editor(),
+            "subgroups" => state.preview_subgroups(),
             "menu" => state.manager.popup = Some(manager::Popup::Session("demo-0".into())),
             _ => {}
         }
