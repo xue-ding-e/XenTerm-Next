@@ -195,6 +195,7 @@ struct State {
     credential_secret: TextEdit,
     pending_mfa: Option<(String, String, bool, MfaResponder)>,
     mfa_edit: TextEdit,
+    pending_paste: Option<String>,
 }
 
 thread_local! {
@@ -266,6 +267,7 @@ impl State {
             credential_secret: TextEdit::default(),
             pending_mfa: None,
             mfa_edit: TextEdit::default(),
+            pending_paste: None,
         };
         state.refresh();
         state
@@ -679,8 +681,24 @@ impl State {
     /// Send raw terminal input from the focused Rune surface. The command bar is
     /// still available as a convenience, but it is no longer the terminal's only
     /// input path.
-    fn send_terminal_key(&mut self, event: &KeyEvent) -> bool {
+    fn send_terminal_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(session_id) = self.selected.clone() else { return false };
+        if (event.mods.ctrl || event.mods.cmd)
+            && matches!(&event.key, Key::Text(value) if value.eq_ignore_ascii_case("v"))
+        {
+            tx.read_clipboard(|state: &mut State, content, _| {
+                let text = content.text().to_string();
+                if text.is_empty() {
+                    state.status = "剪贴板没有可粘贴的文本".to_string();
+                } else if crate::terminal::paste_needs_review(&text, true) {
+                    state.pending_paste = Some(text);
+                    state.status = "多行或大段粘贴需要确认".to_string();
+                } else {
+                    state.send_paste_text(text);
+                }
+            });
+            return true;
+        }
         #[cfg(feature = "remote-desktop")]
         if let Some(handle) = self.vnc_handles.get(&session_id) {
             let code = match &event.key {
@@ -738,6 +756,26 @@ impl State {
         }
         handle.send_raw(bytes);
         true
+    }
+
+    fn send_paste_text(&mut self, text: String) {
+        let Some(id) = self.selected.clone() else { return };
+        let Some(handle) = self.handles.get(&id) else {
+            self.status = "连接尚未就绪，无法粘贴".to_string();
+            return;
+        };
+        let bracketed = self.terminal_screens.get(&id).is_some_and(|screen| screen.bracketed_paste);
+        handle.send_raw(crate::terminal::encode_pasted_text(&text, bracketed));
+        self.status = format!("已粘贴 {} 字符", text.chars().count());
+    }
+
+    fn confirm_paste(&mut self, accept: bool) {
+        let Some(text) = self.pending_paste.take() else { return };
+        if accept {
+            self.send_paste_text(text);
+        } else {
+            self.status = "已取消粘贴".to_string();
+        }
     }
 
     fn check_updates(&mut self) {
@@ -1751,6 +1789,30 @@ fn mfa_overlay(state: &State, kit: &Kit) -> Option<El> {
     )
 }
 
+fn paste_overlay(state: &State, kit: &Kit) -> Option<El> {
+    let paste_text = state.pending_paste.as_ref()?;
+    let preview: String = paste_text.chars().take(4000).collect();
+    Some(
+        el()
+            .key("paste-overlay")
+            .absolute(280.0, 130.0)
+            .w(700.0)
+            .h(520.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_03)
+            .border(1.0, kit.c.warning.border)
+            .padding(20.0)
+            .child(col().w_full().h_full().gap(12.0)
+                .child(text("确认粘贴").font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(format!("这段内容包含多行或较大文本，共 {} 字符。发送后可能立即执行命令。", paste_text.chars().count())).font(kit.ty.text_small).color(kit.c.warning.fg))
+                .child(col().key("paste-preview").w_full().grow(1.0).min_h(0.0).fill(kit.c.bg_deep).padding(12.0).child(text(preview).font(kit.ty.mono).color(kit.c.text_muted)))
+                .child(row().w_full().gap(8.0)
+                    .child(el().grow(1.0))
+                    .child(Button::new("取消").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.confirm_paste(false)).build(kit))
+                    .child(Button::new("粘贴").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.confirm_paste(true)).build(kit))))
+    )
+}
+
 fn session_detail(session: &Session) -> String {
     match session.kind {
         SessionKind::Ssh => format!("{}@{}:{}", session.user, session.host, session.port),
@@ -2258,7 +2320,7 @@ fn terminal_workspace(state: &State, kit: &Kit) -> El {
                 drop(buffer);
                 state.terminal_screens.insert(id.to_string(), rendered);
             })
-            .on_key_preview(|state: &mut State, event, _| state.send_terminal_key(event))
+            .on_key_preview(|state: &mut State, event, tx| state.send_terminal_key(event, tx))
             .child(terminal_content))
         .child(row().w_full().gap(8.0).child(terminal_find).child(Button::new("查找").variant(ButtonVariant::Ghost).on_press(|state: &mut State| state.find_terminal()).build(kit)).child(command_input).child(Button::new("发送").variant(ButtonVariant::Contrast).on_press(|state: &mut State| state.submit_command()).build(kit)))
         .child(col().key("update-card").w_full().gap(6.0).radius(kit.radius.md).fill(kit.c.layer_01).padding(10.0)
@@ -2289,6 +2351,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let overlay = host_key_overlay(state, &kit)
         .or_else(|| credential_overlay(state, &kit))
         .or_else(|| mfa_overlay(state, &kit))
+        .or_else(|| paste_overlay(state, &kit))
         .or_else(|| file_view_overlay(state, &kit))
         .or_else(|| connection_editor_overlay(state, &kit))
         .or_else(|| group_editor_overlay(state, &kit));
