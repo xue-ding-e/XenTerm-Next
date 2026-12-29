@@ -32,7 +32,10 @@ fn settings(tab: &str) -> String {
 pub(super) fn columns(view: &SftpTabState, kit: &Kit, tab: &str, layers: &mut Vec<El>) {
     let mut menu = Menu::new(settings(tab))
         .open(true)
-        .min_width(192.)
+        .min_width(184.)
+        .max_width(192.)
+        .padding(4.)
+        .separator_spacing(4., 4.)
         .placement(rune_kit::Placement::BottomEnd)
         .check_placement(rune_kit::MenuCheckPlacement::Leading)
         .check_color(theme::accent())
@@ -56,11 +59,16 @@ pub(super) fn columns(view: &SftpTabState, kit: &Kit, tab: &str, layers: &mut Ve
                 }),
         );
     }
-    let mut bulk = row().key("columns-bulk").gap(8.).px(8.).py(5.);
+    let mut bulk = row().key("columns-bulk").w_full().gap(6.).px(6.).py(4.);
     for (label, hide) in [("全选", false), ("全不选", true)] {
         bulk = bulk.child(
             rune_kit::Button::new(label)
                 .variant(rune_kit::ButtonVariant::Outline)
+                .disabled(
+                    COLUMNS
+                        .iter()
+                        .all(|(key, _)| view.ui.table.is_column_hidden(key) == hide),
+                )
                 .on_press(move |s: &mut State| {
                     if let Some(v) = s.active_sftp_view_mut() {
                         for (id, _) in COLUMNS {
@@ -68,20 +76,27 @@ pub(super) fn columns(view: &SftpTabState, kit: &Kit, tab: &str, layers: &mut Ve
                         }
                     }
                 })
-                .build(kit),
+                .build(kit)
+                .w(76.)
+                .h(theme::TOOL),
         );
     }
     menu.separator().custom(bulk).build_overlay(kit, layers);
 }
 
 fn columns_button(view: &SftpTabState, kit: &Kit, tab: &str) -> El {
+    let mut button = theme::icon_tool("列显示设置", &icons::SETTINGS).side(theme::TOOL);
+    if view.ui.columns_open {
+        button = button.skin_with(|b| b.fill(theme::selected()).icon(theme::accent()));
+    }
     Menu::new(settings(tab))
         .open(view.ui.columns_open)
         .trigger(
-            theme::icon_tool("列显示设置", &icons::SETTINGS)
-                .side(22.)
+            button
                 .on_press(|s: &mut State| {
                     if let Some(v) = s.active_sftp_view_mut() {
+                        v.ui.menu = None;
+                        v.ui.overflow = None;
                         v.ui.columns_open = !v.ui.columns_open;
                     }
                 })
@@ -132,7 +147,7 @@ fn columns_heading(
     let mut header = row()
         .w_full()
         .items_center()
-        .gap(6.)
+        .gap(4.)
         .child(icon(&icons::GRIP, 12.).color(theme::quiet()))
         .child(
             text(label)
@@ -197,7 +212,14 @@ fn data_cell(view: &SftpTabState, kit: &Kit, tab: &str, entry: &RemoteEntry, id:
         } else {
             format_mtime(entry.modified)
         }),
-        "actions" => Cell::el(more(view, kit, tab, entry).group_opacity(0., 1.)),
+        "actions" => Cell::el(more(view, kit, tab, entry).group_opacity(
+            if view.ui.menu.as_ref() == Some(&entry.full_path) {
+                1.
+            } else {
+                0.
+            },
+            1.,
+        )),
         _ => Cell::text(""),
     }
 }
@@ -240,9 +262,10 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
     let head = rows.clone();
     let count = rows.len();
     let mut style = TableStyle::from_kit(&kit);
-    style.row_height = 40.;
-    style.header_height = 52.;
-    style.cell_pad = 9.;
+    const HEADER: f32 = 36.;
+    style.row_height = 32.;
+    style.header_height = HEADER;
+    style.cell_pad = 7.;
     style.font = kit.ty.ui;
     style.mono = theme::ui(11., 400.).mono();
     style.rule = Color::srgb(0x393939);
@@ -264,20 +287,20 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
     .name("远程文件列表")
     .column(
         TableColumn::new("check", "选择")
-            .width(44.)
-            .min(44.)
+            .width(34.)
+            .min(34.)
             .resizable(false),
     )
     .column(
         TableColumn::new("name", "文件名")
             .flex(1.)
-            .min(140.)
+            .min(126.)
             .sortable(),
     )
     .column(
         TableColumn::new("size", "大小")
-            .width(96.)
-            .min(78.)
+            .width(88.)
+            .min(80.)
             .sortable(),
     )
     .column(
@@ -294,8 +317,8 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
     )
     .column(
         TableColumn::new("actions", "操作")
-            .width(42.)
-            .min(42.)
+            .width(40.)
+            .min(40.)
             .resizable(false),
     )
     .style(style)
@@ -316,7 +339,7 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
     .row(move |_, i, row| {
         let path = rows[i].full_path.clone();
         row.hover_group()
-            .child(theme::rule().fill(Color::srgb(0x414141)))
+            .child(theme::rule().fill(Color::srgb(0x303030)))
             .on_secondary_press(move |s: &mut State, p, _| {
                 if let Some(v) = s.active_sftp_view_mut() {
                     v.ui.menu_position = Some((p.x, p.y));
@@ -346,11 +369,11 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .clip_rounded(6.)
+        .clip_rounded(4.)
         .border(1., Color::srgb(0x383838))
         .child(table)
         .children((count == 0).then(|| {
-            el().pin(Some(0.), Some(52.), Some(0.), Some(0.))
+            el().pin(Some(0.), Some(HEADER), Some(0.), Some(0.))
                 .center()
                 .child(
                     text(if query.is_empty() {

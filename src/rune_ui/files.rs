@@ -2,6 +2,8 @@
 //! the active branch is expanded, so navigating never shows stale siblings.
 mod dialog;
 mod list;
+mod toolbar;
+mod transfers;
 use super::theme::{self, TREE_ROW};
 use super::{
     icons, local_download_dir, parent_remote_path, DownloadConflict, RemoteEntry, SftpTabState,
@@ -11,7 +13,7 @@ use crate::sftp::browser_state::normalize_remote_path;
 use crate::ssh::{format_mtime, format_size};
 use dialog::FileAction;
 use rune::{col, el, icon, row, text, Color, El, Icon, Key, ScrollSpec, TextEdit};
-use rune_kit::{glyphs, Kit, Menu, MenuItem, Progress, TextInput};
+use rune_kit::{glyphs, Kit, Menu, MenuItem, Progress, ScrollBar, TextInput};
 
 const HOME: Icon = Icon {
     name: "sftp-home",
@@ -36,6 +38,10 @@ pub(super) struct FilesUi {
     list: bool,
     table: rune_kit::TableState,
     columns_open: bool,
+    overflow: Option<usize>,
+    transfers_expanded: bool,
+    #[cfg(test)]
+    preview_jobs: Option<std::collections::HashMap<String, super::SftpTransferView>>,
     collapsed: bool,
     selected: Option<String>,
     menu: Option<String>,
@@ -47,6 +53,11 @@ impl FilesUi {
     pub(super) fn preview(&mut self, scene: &str) {
         self.list = scene == "files-list" || scene == "files-columns";
         self.columns_open = scene == "files-columns";
+        self.searching = scene == "files-search";
+        self.overflow = (scene == "files-overflow").then_some(8);
+        self.transfers_expanded = scene == "files-transfers";
+        self.preview_jobs =
+            matches!(scene, "files-transfers" | "files-transfers-compact").then(transfers::preview);
         if scene == "files-editor" {
             self.dialog=Some(dialog::FileDialog::new(FileAction::Edit,"/home/demo/README.md".into(),"README.md".into(),"# 开发环境\n\n使用本地测试数据渲染文件编辑器。\n\n- Documentation\n- Release notes\n".into()));
         }
@@ -113,6 +124,7 @@ impl State {
             return;
         };
         let ui = &mut view.ui;
+        ui.overflow = None;
         ui.path = None;
         ui.menu = None;
         ui.selected = None;
@@ -238,6 +250,7 @@ fn location(view: &SftpTabState, kit: &Kit, tab: &str, width: f32) -> El {
 fn search_box(kit: &Kit, view: &SftpTabState, tab: &str, width: f32) -> El {
     let id = tab.to_owned();
     TextInput::new(&view.ui.search)
+        .height(28.)
         .placeholder("搜索文件名或路径")
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
@@ -255,135 +268,6 @@ fn search_box(kit: &Kit, view: &SftpTabState, tab: &str, width: f32) -> El {
         })
         .build(kit)
         .key(format!("sftp-search-{tab}"))
-}
-
-fn toolbar(view: &SftpTabState, kit: &Kit) -> El {
-    let ui = &view.ui;
-    let toggle = |label: &'static str, glyph: &'static Icon, active: bool| {
-        let button = theme::icon_tool(label, glyph);
-        if active {
-            button.skin_with(|b| b.fill(theme::selected()).icon(theme::accent()))
-        } else {
-            button
-        }
-    };
-    let tools = row()
-        .center_y()
-        .gap(6.)
-        .child(
-            theme::icon_tool("主目录", &HOME)
-                .on_press(|s: &mut State| s.files_navigate(Destination::Home))
-                .build(kit),
-        )
-        .child(
-            theme::icon_tool("后退", &glyphs::CHEVRON_LEFT)
-                .disabled(!view.browser.can_go_back())
-                .on_press(|s: &mut State| s.files_navigate(Destination::History(false)))
-                .build(kit),
-        )
-        .child(
-            theme::icon_tool("前进", &glyphs::CHEVRON_RIGHT)
-                .disabled(!view.browser.can_go_forward())
-                .on_press(|s: &mut State| s.files_navigate(Destination::History(true)))
-                .build(kit),
-        )
-        .child(
-            theme::icon_tool("上级目录", &icons::ARROW_UP)
-                .disabled(view.directory() == "/")
-                .on_press(|s: &mut State| s.files_navigate(Destination::Parent))
-                .build(kit),
-        )
-        .child(
-            theme::icon_tool("刷新", &icons::REFRESH)
-                .on_press(State::refresh_sftp)
-                .build(kit),
-        )
-        .child(
-            toggle(
-                if ui.hide_dotfiles {
-                    "显示隐藏文件"
-                } else {
-                    "隐藏点文件"
-                },
-                if ui.hide_dotfiles {
-                    &glyphs::EYE_OFF
-                } else {
-                    &glyphs::EYE
-                },
-                ui.hide_dotfiles,
-            )
-            .on_press(|s: &mut State| {
-                if let Some(v) = s.active_sftp_view_mut() {
-                    v.ui.hide_dotfiles = !v.ui.hide_dotfiles;
-                    v.ui.menu = None;
-                }
-            })
-            .build(kit),
-        )
-        .child(
-            toggle("搜索", &glyphs::SEARCH, ui.searching)
-                .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                    if let Some(v) = s.active_sftp_view_mut() {
-                        v.ui.searching = !v.ui.searching;
-                        v.ui.collapsed = false;
-                        v.ui.menu = None;
-                        if v.ui.searching {
-                            if let Some(tab) = &s.selected {
-                                tx.focus_in(format!("sftp-search-{tab}"), "input", true);
-                            }
-                        }
-                    }
-                })
-                .build(kit),
-        )
-        .child(
-            theme::icon_tool("上传文件", &icons::UPLOAD)
-                .disabled(view.path.is_empty())
-                .on_press(|s: &mut State| {
-                    if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                        s.upload_sftp_files(&paths);
-                    }
-                })
-                .build(kit),
-        )
-        .child(
-            toggle(
-                if ui.list {
-                    "树形视图"
-                } else {
-                    "列表视图"
-                },
-                &LIST,
-                ui.list,
-            )
-            .on_press(|s: &mut State| {
-                if let Some(v) = s.active_sftp_view_mut() {
-                    v.ui.list = !v.ui.list;
-                    v.ui.columns_open = false;
-                    v.ui.menu = None;
-                }
-            })
-            .build(kit),
-        );
-    let tools = tools
-        .child(
-            theme::icon_tool("新建文件夹", &glyphs::FOLDER)
-                .on_press(|s: &mut State| s.request_file_action(FileAction::NewFolder, None))
-                .build(kit),
-        )
-        .child(
-            theme::icon_tool("新建文件", &glyphs::PLUS)
-                .on_press(|s: &mut State| s.request_file_action(FileAction::NewFile, None))
-                .build(kit),
-        );
-    row()
-        .key("sftp-tools")
-        .w_full()
-        .h(44.)
-        .center_y()
-        .scroll_x()
-        .child(tools)
-        .child(theme::rule())
 }
 
 fn menu_key(tab: &str, path: &str) -> String {
@@ -417,6 +301,10 @@ pub(super) fn overlays(state: &State, kit: &Kit, layer: &mut Vec<El>) {
     let Some(view) = state.active_sftp_view() else {
         return;
     };
+    if let (Some(n), Some(tab)) = (view.ui.overflow, state.selected.as_deref()) {
+        toolbar::overlay(view, kit, tab, n, layer);
+        return;
+    }
     if view.ui.list && view.ui.columns_open {
         if let Some(tab) = state.selected.as_deref() {
             list::columns(view, kit, tab, layer);
@@ -561,7 +449,8 @@ fn branch(mut body: El, view: &SftpTabState, kit: &Kit, width: f32) -> (El, f32)
     let directory = view.directory();
     let mut path = String::new();
     let mut indent = 7f32;
-    let max_indent = (width - 110.).clamp(0., 96.);
+    let max_indent = (width - 166.).clamp(7., 96.);
+    let step = if width < 320. { 18. } else { 24. };
     for name in (directory == "/")
         .then_some("/")
         .into_iter()
@@ -590,7 +479,7 @@ fn branch(mut body: El, view: &SftpTabState, kit: &Kit, width: f32) -> (El, f32)
                     Color::TRANSPARENT
                 })
                 .pl(indent)
-                .gap(7.)
+                .gap(5.)
                 .center_y()
                 .hover_fill(kit.c.hover)
                 .child(arrow(expanded))
@@ -603,8 +492,10 @@ fn branch(mut body: El, view: &SftpTabState, kit: &Kit, width: f32) -> (El, f32)
                         } else {
                             theme::ink()
                         })
+                        .min_w(0.)
                         .truncate()
-                        .shrink(),
+                        .shrink()
+                        .help_when_truncated(target.clone()),
                 )
                 .on_press(move |s: &mut State| {
                     if current {
@@ -618,19 +509,21 @@ fn branch(mut body: El, view: &SftpTabState, kit: &Kit, width: f32) -> (El, f32)
                 }),
         );
         body = body.child(el().h(4.));
-        indent = (indent + 24.).min(max_indent);
+        indent = (indent + step).min(max_indent);
     }
     (body, indent)
 }
 
-const MORE: f32 = 24.;
+const MORE: f32 = theme::TOOL;
 
 fn cell(value: impl Into<String>, width: f32) -> El {
-    text(value.into())
+    let value = value.into();
+    text(value.clone())
         .font(theme::ui(11., 400.))
         .color(theme::quiet())
         .w(width)
         .truncate()
+        .help_when_truncated(value)
 }
 
 fn entry_row(
@@ -650,7 +543,7 @@ fn entry_row(
         .w(name_width.max(0.))
         .pl(indent)
         .center_y()
-        .gap(4.)
+        .gap(5.)
         .clip_soft(0.);
     name = name.child(if directory { arrow(false) } else { el().w(12.) });
     name = name
@@ -669,7 +562,8 @@ fn entry_row(
                 })
                 .min_w(0.)
                 .shrink()
-                .truncate(),
+                .truncate()
+                .help_when_truncated(entry.name.clone()),
         );
     let content = row()
         .center_y()
@@ -707,7 +601,7 @@ fn entry_row(
 
 fn listing(view: &SftpTabState, kit: &Kit, tab: &str, available: f32) -> El {
     let ui = &view.ui;
-    let width = available.max(100.);
+    let width = available.max(0.);
     let (mut body, indent) = branch(col().w(width), view, kit, width);
     if !ui.collapsed {
         let query = if ui.searching {
@@ -730,7 +624,14 @@ fn listing(view: &SftpTabState, kit: &Kit, tab: &str, available: f32) -> El {
             } else {
                 "暂无文件"
             };
-            body = body.child(cell(msg, width));
+            body = body.child(
+                row()
+                    .w_full()
+                    .h(TREE_ROW)
+                    .pl(indent)
+                    .center_y()
+                    .child(cell(msg, (width - indent).max(0.))),
+            );
         }
     }
     col()
@@ -738,39 +639,11 @@ fn listing(view: &SftpTabState, kit: &Kit, tab: &str, available: f32) -> El {
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .scroll_xy()
-        .child(body)
-}
-
-fn transfers(view: &SftpTabState, kit: &Kit, width: f32) -> El {
-    let mut jobs: Vec<_> = view.transfers.iter().collect();
-    jobs.sort_by_key(|(id, t)| (t.state != 0, *id));
-    let mut body = col().w_full().gap(4.);
-    for (id, t) in jobs {
-        let phase = match t.state {
-            0 if t.is_upload => "上传中",
-            0 => "下载中",
-            1 => "已完成",
-            2 => "失败",
-            _ => "等待",
-        };
-        let progress = (t.total > 0).then(|| (t.transferred as f32 / t.total as f32).clamp(0., 1.));
-        body = body.child(
-            col()
-                .key(format!("sftp-transfer-{id}"))
-                .w_full()
-                .child(cell(format!("{phase} · {}  {}", t.name, t.msg), width))
-                .children(progress.map(|value| Progress::new(Some(value)).build(kit))),
-        );
-    }
-    col()
-        .key("sftp-transfers")
-        .w_full()
-        .max_h(108.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
         .child(body)
+        .scroll_bar_styled(theme::scroll_style(kit))
 }
 
 pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
@@ -804,26 +677,40 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
         })
         .on_drop_files(|s: &mut State, files, _| s.upload_sftp_files(files))
         .child(location(view, kit, tab, inner))
-        .child(toolbar(view, kit));
+        .child(toolbar::bar(view, kit, tab, inner));
     if view.ui.searching {
-        panel = panel.child(search_box(kit, view, tab, inner));
+        panel = panel.child(
+            col()
+                .w_full()
+                .py(5.)
+                .child(search_box(kit, view, tab, inner)),
+        );
     }
     panel = panel.child(if view.ui.list {
         list::table(state, view, kit, tab)
     } else {
         listing(view, kit, tab, inner)
     });
-    if !view.transfers.is_empty() {
-        panel = panel.child(transfers(view, kit, inner));
+    let jobs = &view.transfers;
+    #[cfg(test)]
+    let jobs = view.ui.preview_jobs.as_ref().unwrap_or(jobs);
+    if !jobs.is_empty() {
+        panel = panel.child(transfers::queue(view, kit, tab, jobs));
     }
-    let count = view.browser.transfer_queue().jobs().len();
+    let count = if jobs.is_empty() {
+        view.browser.transfer_queue().jobs().len()
+    } else {
+        0
+    };
     if count > 0 || !view.status.is_empty() {
-        let status = if count > 0 {
+        let status = if count > 0 && view.status.is_empty() {
+            format!("{count} 个传输")
+        } else if count > 0 {
             format!("{count} 个传输 · {}", view.status)
         } else {
             view.status.clone()
         };
-        panel = panel.child(cell(status, inner));
+        panel = panel.child(row().w_full().h(22.).center_y().child(cell(status, inner)));
     }
     panel
 }

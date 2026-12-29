@@ -587,6 +587,54 @@ fn smaller_workspaces_keep_a_visible_terminal() {
 }
 
 #[test]
+fn sftp_tools_keep_their_hit_area_and_fit_in_the_dock() {
+    for (width, scale) in [
+        (1440., 1.25),
+        (1024., 1.25),
+        (1000., 1.25),
+        (1200., 1.),
+        (840., 1.5),
+    ] {
+        let mut state = fixture();
+        demo_terminal(&mut state);
+        let rt = layout(state, (width, 680.), scale);
+        let [x, y, w, h] = bounds(&rt, "sftp-tools");
+        let mut buttons = vec![];
+        for e in rt
+            .elements()
+            .iter()
+            .filter(|e| e.path.contains("/sftp-tools/"))
+        {
+            let [bx, by, bw, bh] = e.rect;
+            assert!(
+                bx >= x - 0.1 && bx + bw <= x + w + 0.1 && by >= y - 0.1 && by + bh <= y + h + 0.1,
+                "tool at {:?} vs ({x} {y} {w} {h})",
+                e.rect
+            );
+            if e.label.is_some() && bw == 24. && bh == 24. {
+                buttons.push((e.label.clone().unwrap(), bx));
+            }
+        }
+        assert!(
+            buttons.iter().any(|(name, _)| name == "新建文件"),
+            "file action missing: {buttons:?}"
+        );
+        for pair in buttons.windows(2) {
+            let gap = pair[1].1 - pair[0].1 - 24.;
+            assert!(
+                (2.9..=6.1).contains(&gap),
+                "unexpected gap {gap} at {width}"
+            );
+        }
+        if w >= 295. {
+            assert_eq!(buttons.len(), 11);
+        } else {
+            assert!(rt.find("sftp-overflow-demo-0-trigger").is_some());
+        }
+    }
+}
+
+#[test]
 fn file_column_controls_and_editor_fit_their_windows() {
     let mut state = fixture();
     demo_terminal(&mut state);
@@ -612,7 +660,7 @@ fn file_column_controls_and_editor_fit_their_windows() {
             .preview("files-editor");
         let rt = layout(state, (w, h), 1.25);
         let [x, y, width, height] = bounds(&rt, "remote-file-dialog");
-        assert!(x >= 0. && y >= 0. && x + width <= w + 0.5 && y + height <= h + 0.5);
+        assert!(x >= 0. && y >= 43. && x + width <= w + 0.5 && y + height <= h + 0.5);
         let [sx, sy, sw, sh] = bounds(&rt, "file-action-submit");
         assert!(sx >= x && sy >= y && sx + sw <= x + width && sy + sh <= y + height);
     }
@@ -718,6 +766,10 @@ fn render_connection_center() {
         (1800, 1125, 1.25, "files-columns"),
         (1800, 1125, 1.25, "files-menu"),
         (1280, 768, 1.25, "files-editor"),
+        (1250, 810, 1.25, "files-overflow"),
+        (1280, 810, 1.25, "files-search"),
+        (1280, 810, 1.25, "files-transfers"),
+        (1280, 810, 1.25, "files-transfers-compact"),
     ] {
         let mut state = fixture();
         match name {
@@ -733,8 +785,10 @@ fn render_connection_center() {
                 state.browse_scope = BrowseScope::All;
             }
             "editor" | "editor-thin" | "editor-short" => state.open_connection_editor(),
-            "workspace" | "workspace-small" | "files-list" | "files-menu" | "files-columns"
-            | "files-editor" => {
+            scene
+                if matches!(scene, "workspace" | "workspace-small")
+                    || scene.starts_with("files-") =>
+            {
                 demo_terminal(&mut state);
                 if name.starts_with("files-") {
                     state.active_sftp_view_mut().unwrap().ui.preview(name);

@@ -295,19 +295,32 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
     let busy = d.operation.is_some();
     let document = matches!(d.kind, FileAction::Edit | FileAction::Read) && !d.discard;
     let title = if document {
-        format!("{} · {}", d.kind.title(), d.name)
+        let dirty = d.kind == FileAction::Edit && d.value.text != d.original;
+        let marker = if dirty { "  • 未保存" } else { "" };
+        if d.name.chars().count() <= 24 && !d.name.chars().any(char::is_control) {
+            format!("{} · {}{marker}", d.kind.title(), d.name)
+        } else {
+            format!("{}{marker}", d.kind.title())
+        }
     } else if d.discard {
         "放弃未保存的更改？".to_string()
     } else {
         d.kind.title().to_string()
     };
-    let mut body = col().w_full().gap(12.).child(
-        text(d.path.clone())
-            .font(kit.ty.ui)
-            .color(kit.c.text_muted)
-            .w_full()
-            .truncate()
-            .help_when_truncated(d.path.clone()),
+    let mut path = row().w_full().center_y().gap(6.);
+    if document {
+        path = path.child(document_icon(&d.name));
+    }
+    let mut body = col().w_full().gap(10.).child(
+        path.child(
+            text(d.path.clone())
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help_when_truncated(d.path.clone()),
+        ),
     );
     let id = state.selected.clone().unwrap_or_default();
     if d.discard {
@@ -334,6 +347,8 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
             .plain()
             .label("文件内容")
             .rows(20)
+            .max_height(380.)
+            .scroll_bar(true)
             .width(None)
             .return_inserts_newline(true)
             .read_only(d.kind == FileAction::Read || busy)
@@ -343,7 +358,15 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
             .build(&code)
             .key("file-edit-text")
             .radius(4.)
-            .fill(Color::srgb(0x101218));
+            .fill(Color::srgb(0x101218))
+            .border(
+                theme::HAIRLINE,
+                if d.value.focused && d.kind == FileAction::Edit {
+                    theme::accent()
+                } else {
+                    Color::srgb(0x383838)
+                },
+            );
         body = body.child(editor);
     } else {
         let label = if d.kind == FileAction::Permissions {
@@ -377,7 +400,7 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
             .radius(4.)
             .fill(Color::srgb(0x262626))
             .border(
-                1.,
+                theme::HAIRLINE,
                 if d.value.focused {
                     theme::accent()
                 } else {
@@ -417,28 +440,31 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
     }
     let footer = row()
         .w_full()
-        .gap(8.)
+        .gap(6.)
         .items_center()
         .child(el().grow(1.))
         .child(
             Button::new(if d.discard { "继续编辑" } else { "取消" })
-                .variant(ButtonVariant::Ghost)
+                .variant(ButtonVariant::Outline)
                 .disabled(busy)
                 .on_press(State::close_file_dialog)
                 .build(kit)
+                .min_w(60.)
                 .h(32.),
         )
         .child(
             ok.disabled(busy)
                 .on_press(State::finish_file_action)
                 .build(kit)
+                .min_w(60.)
+                .h(32.)
                 .key("file-action-submit"),
         );
     Dialog::new("remote-file", title)
         .open(true)
         .width(if document { 840. } else { 442. })
         .fit()
-        .layer_margin(20.)
+        .layer_margin(if document { theme::TITLEBAR } else { 16. })
         .body_scrollable(true)
         .body_padded(true)
         .click_outside(false)
