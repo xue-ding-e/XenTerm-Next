@@ -13,7 +13,6 @@ pub(in crate::rune_ui) enum Popup {
     Automation,
     Profile,
     Settings,
-    Protocol,
     Tree,
     List,
     Columns,
@@ -34,6 +33,7 @@ pub(in crate::rune_ui) fn trigger(state: &State, kit: &Kit, popup: Popup, button
     Menu::new(popup.key())
         .open(open)
         .trigger(button.on_press(move |s: &mut State| {
+            s.manager.menu_position = None;
             s.manager.popup = (!open).then(|| popup.clone());
         }))
         .build_trigger(kit)
@@ -46,7 +46,7 @@ fn entry(label: impl Into<String>, f: impl Fn(&mut State) + 'static) -> MenuItem
     })
 }
 
-fn actions(state: &State, popup: &Popup) -> Menu {
+fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
     let mut menu = Menu::new(popup.key())
         .open(true)
         .min_width(154.)
@@ -55,6 +55,9 @@ fn actions(state: &State, popup: &Popup) -> Menu {
         .surface_fill(Color::srgb(0x1c1c1c))
         .border_color(Color::srgb(0x414141))
         .on_close(|s: &mut State| s.manager.popup = None);
+    if let Some((x, y)) = state.manager.menu_position {
+        menu = menu.at(x, y);
+    }
     match popup {
         Popup::Terminals | Popup::NewTab | Popup::Tabs => {
             for id in &state.open_tabs {
@@ -159,56 +162,33 @@ fn actions(state: &State, popup: &Popup) -> Menu {
             .item(entry("导入配置", State::import_connections).icon(&icons::IMPORT))
             .item(entry("导出连接配置", |s| s.manager.confirm_export = true).icon(&icons::EXPORT))
             .item(entry("云端仓库", |s| s.manager.remote_storage = true).icon(&icons::CLOUD)),
-        Popup::Protocol | Popup::Columns => {
-            for (id, title) in [
-                ("check", "多选"),
-                ("favorite", "收藏"),
-                ("system", "系统"),
-                ("latency", "延迟"),
-                ("info", "信息"),
-                ("note", "备注"),
-                ("login", "用户名"),
-            ] {
-                if (matches!(id, "system" | "info") && state.protocol_page != ProtocolPage::Ssh)
-                    || (id == "login"
-                        && !matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc))
-                {
-                    continue;
-                }
-                let visible = !state.connection_table.is_column_hidden(id);
-                menu = menu.item(
-                    entry(title, move |s| {
-                        s.connection_table.set_column_hidden(id, visible)
-                    })
-                    .checked(visible),
-                );
-            }
-            menu.separator().item(entry("恢复默认列", |s| {
-                s.connection_table = TableState::new().key("connection-table").multi_select(true);
-                s.manager.checked.clear();
-            }))
-        }
+        Popup::Columns => preferences::column_menu(state, kit, menu),
         Popup::Settings => menu
             .group_label(format!("XenTerm  {}", crate::version::VERSION))
+            .item(entry("隐藏地址", State::toggle_addresses).checked(state.manager.hide_addresses))
             .item(
-                entry("隐藏地址", |s| {
-                    s.manager.hide_addresses = !s.manager.hide_addresses
-                })
-                .checked(state.manager.hide_addresses),
-            )
-            .item(
-                entry("显示详细信息", |s| {
-                    s.manager.expanded_details = !s.manager.expanded_details
-                })
-                .checked(state.manager.expanded_details),
+                entry("显示详细信息", State::toggle_details)
+                    .checked(state.manager.expanded_details),
             )
             .separator()
             .item(entry("版本与更新", |s| s.manager.updates = true)),
         Popup::Session(id) => {
+            let open = id.clone();
             let key = id.clone();
             let edit = id.clone();
             let copy = id.clone();
             menu = menu
+                .item(
+                    entry(
+                        if state.session_open(id) {
+                            "打开会话"
+                        } else {
+                            "连接"
+                        },
+                        move |s| s.open_saved(&open),
+                    )
+                    .icon(&icons::LINK),
+                )
                 .item(
                     entry("编辑连接", move |s| s.edit_connection(edit.clone()))
                         .icon(&icons::EDIT)
@@ -369,7 +349,8 @@ pub(in crate::rune_ui) fn overlays(
     layers: &mut Vec<El>,
     size: (f32, f32),
 ) {
-    if tunnels::overlays(state, kit, layers, size) {
+    if preferences::overlay(state, kit, size, layers) || tunnels::overlays(state, kit, layers, size)
+    {
         return;
     }
     if groups::overlays(state, kit, layers) {
@@ -436,6 +417,6 @@ pub(in crate::rune_ui) fn overlays(
             actions,
         ));
     } else if let Some(popup) = m.popup.as_ref() {
-        actions(state, popup).build_overlay(kit, layers);
+        actions(state, popup, kit).build_overlay(kit, layers);
     }
 }

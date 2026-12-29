@@ -1,0 +1,606 @@
+//! Per-profile presentation settings. Unknown keys from a newer client are
+//! ignored on screen. Hiding a protocol never changes the underlying sessions.
+use super::*;
+use crate::config::{ConnectionCenterDisplay, ConnectionTableDisplay};
+use rune_kit::{Dialog, SortableItem, SortableList, SortableState, Switch};
+
+pub(super) const ALL: [ProtocolPage; 5] = [
+    ProtocolPage::Ssh,
+    ProtocolPage::Rdp,
+    ProtocolPage::Telnet,
+    ProtocolPage::Forward,
+    ProtocolPage::Vnc,
+];
+
+impl ProtocolPage {
+    pub(in crate::rune_ui) fn id(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Rdp => "rdp",
+            Self::Telnet => "telnet",
+            Self::Forward => "forward",
+            Self::Vnc => "vnc",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        ALL.into_iter().find(|p| p.id() == key)
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Ssh => "安全终端、本地终端和串口",
+            Self::Rdp => "Windows 远程桌面",
+            Self::Telnet => "网络终端",
+            Self::Forward => "SSH 端口转发和动态代理",
+            Self::Vnc => "远程桌面控制",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Protocols {
+    order: Vec<ProtocolPage>,
+    hidden: HashSet<ProtocolPage>,
+}
+
+impl Default for Protocols {
+    fn default() -> Self {
+        Self {
+            order: ALL.to_vec(),
+            hidden: HashSet::new(),
+        }
+    }
+}
+
+impl Protocols {
+    fn read(pref: &ConnectionCenterDisplay) -> Self {
+        let mut seen = HashSet::new();
+        let order = pref
+            .order
+            .iter()
+            .filter_map(|s| ProtocolPage::from_key(s))
+            .chain(ALL)
+            .filter(|p| seen.insert(*p))
+            .collect::<Vec<_>>();
+        let mut hidden = pref
+            .hidden
+            .iter()
+            .filter_map(|s| ProtocolPage::from_key(s))
+            .collect::<HashSet<_>>();
+        if hidden.len() == ALL.len() {
+            hidden.remove(&order[0]);
+        }
+        Self { order, hidden }
+    }
+
+    fn visible(&self) -> impl Iterator<Item = ProtocolPage> + '_ {
+        self.order
+            .iter()
+            .copied()
+            .filter(|p| !self.hidden.contains(p))
+    }
+
+    fn toggle(&mut self, page: ProtocolPage) {
+        if !self.hidden.remove(&page) && self.hidden.len() + 1 < self.order.len() {
+            self.hidden.insert(page);
+        }
+    }
+
+    fn reorder(&mut self, from: usize, to: usize) {
+        if from < self.order.len() && to < self.order.len() && from != to {
+            let moved = self.order.remove(from);
+            self.order.insert(to, moved);
+        }
+    }
+}
+
+impl State {
+    pub(in crate::rune_ui) fn visible_protocols(&self) -> impl Iterator<Item = ProtocolPage> + '_ {
+        self.manager.protocols.visible()
+    }
+
+    pub(in crate::rune_ui) fn load_manager_display(&mut self) {
+        let pref = self
+            .store
+            .borrow()
+            .cache
+            .connection_center
+            .clone()
+            .unwrap_or_default();
+        self.manager.protocols = Protocols::read(&pref);
+        self.manager.hide_addresses = pref.hide_addresses;
+        self.manager.expanded_details = pref.expanded_details;
+        self.manager.sidebar_width = pref
+            .sidebar_width
+            .filter(|n| n.is_finite())
+            .map(|n| n.clamp(248., 540.));
+        self.protocol_page = self
+            .manager
+            .protocols
+            .visible()
+            .next()
+            .unwrap_or(ProtocolPage::Ssh);
+        self.connection_table = self.restored_table(self.protocol_page);
+    }
+
+    pub(super) fn restored_table(&self, page: ProtocolPage) -> TableState {
+        let store = self.store.borrow();
+        let saved = store
+            .cache
+            .connection_center
+            .as_ref()
+            .and_then(|v| v.tables.get(page.id()));
+        table_state(page, saved)
+    }
+
+    fn save_display(&mut self, change: impl FnOnce(&mut ConnectionCenterDisplay)) -> bool {
+        let mut store = self.store.borrow_mut();
+        let before = store.cache.connection_center.clone();
+        change(
+            store
+                .cache
+                .connection_center
+                .get_or_insert_with(Default::default),
+        );
+        if before == store.cache.connection_center || store.save().is_ok() {
+            return true;
+        }
+        store.cache.connection_center = before;
+        false
+    }
+
+    pub(in crate::rune_ui) fn open_protocols(&mut self) {
+        self.manager.popup = None;
+        self.manager.protocol_draft = Some(self.manager.protocols.clone());
+        self.manager.protocol_sort = SortableState::new();
+        self.manager.protocol_error = false;
+    }
+
+    fn close_protocols(&mut self) {
+        self.manager.protocol_draft = None;
+        self.manager.protocol_sort = SortableState::new();
+    }
+
+    fn save_protocols(&mut self) {
+        let Some(draft) = self.manager.protocol_draft.clone() else {
+            return;
+        };
+        let Some(first) = draft.visible().next() else {
+            return;
+        };
+        let ok = self.save_display(|pref| {
+            pref.order = draft.order.iter().map(|p| p.id().to_owned()).collect();
+            pref.hidden = draft
+                .order
+                .iter()
+                .filter(|p| draft.hidden.contains(p))
+                .map(|p| p.id().to_owned())
+                .collect();
+        });
+        if !ok {
+            self.manager.protocol_error = true;
+            return;
+        }
+        self.close_protocols();
+        self.manager.protocols = draft;
+        if self.manager.protocols.hidden.contains(&self.protocol_page) {
+            self.set_protocol(first);
+        }
+    }
+
+    pub(super) fn persist_view(&mut self) {
+        let hide = self.manager.hide_addresses;
+        let details = self.manager.expanded_details;
+        let width = self.manager.sidebar_width;
+        if !self.save_display(|v| {
+            v.hide_addresses = hide;
+            v.expanded_details = details;
+            v.sidebar_width = width;
+        }) {
+            self.manager
+                .show_notice("连接列表显示设置只在本次运行中生效。配置文件未能写入。");
+        }
+    }
+
+    pub(super) fn toggle_addresses(&mut self) {
+        self.manager.hide_addresses = !self.manager.hide_addresses;
+        self.persist_view();
+    }
+    pub(super) fn toggle_details(&mut self) {
+        self.manager.expanded_details = !self.manager.expanded_details;
+        self.persist_view();
+    }
+
+    pub(super) fn persist_columns(&mut self) {
+        let page = self.protocol_page;
+        let schema = columns(page);
+        let mut display = ConnectionTableDisplay::default();
+        for &(key, _) in schema {
+            if !required(key) && self.connection_table.is_column_hidden(key) {
+                display.hidden.push(key.into());
+            }
+            if let Some(w) = self
+                .connection_table
+                .column_width(key)
+                .filter(|w| w.is_finite())
+            {
+                if flexible(key) {
+                    display.widths.insert(key.into(), w.clamp(40., 1500.));
+                }
+            }
+        }
+        let order = self.connection_table.column_order();
+        if !order.is_empty() {
+            display.order = canonical_order(schema, order);
+            self.connection_table
+                .set_column_order(display.order.clone());
+        }
+        if !self.save_display(|v| {
+            if display == ConnectionTableDisplay::default() {
+                v.tables.remove(page.id());
+            } else {
+                v.tables.insert(page.id().into(), display);
+            }
+        }) {
+            self.manager
+                .show_notice("未能保存列表列宽和显示设置。本次运行中仍可使用。");
+        }
+    }
+
+    pub(super) fn reset_columns(&mut self) {
+        self.connection_table = table_state(self.protocol_page, None);
+        self.manager.checked.clear();
+        self.persist_columns();
+    }
+}
+
+pub(super) fn columns(page: ProtocolPage) -> &'static [(&'static str, &'static str)] {
+    match page {
+        ProtocolPage::Ssh => &[
+            ("check", "多选"),
+            ("favorite", "收藏"),
+            ("system", "系统"),
+            ("latency", "延迟"),
+            ("name", "名称"),
+            ("address", "地址"),
+            ("info", "信息"),
+            ("note", "备注"),
+            ("operation", "操作"),
+        ],
+        ProtocolPage::Vnc => &[
+            ("check", "多选"),
+            ("favorite", "收藏"),
+            ("name", "名称"),
+            ("address", "地址"),
+            ("login", "用户名"),
+            ("display", "显示模式"),
+            ("note", "备注"),
+            ("operation", "操作"),
+        ],
+        ProtocolPage::Rdp => &[
+            ("check", "多选"),
+            ("favorite", "收藏"),
+            ("latency", "延迟"),
+            ("name", "名称"),
+            ("address", "地址"),
+            ("login", "用户名"),
+            ("note", "备注"),
+            ("operation", "操作"),
+        ],
+        ProtocolPage::Telnet => &[
+            ("check", "多选"),
+            ("favorite", "收藏"),
+            ("latency", "延迟"),
+            ("name", "名称"),
+            ("address", "地址"),
+            ("note", "备注"),
+            ("operation", "操作"),
+        ],
+        ProtocolPage::Forward => &[
+            ("type", "类型"),
+            ("name", "名称"),
+            ("server", "服务器"),
+            ("mapping", "转发映射"),
+            ("status", "状态"),
+            ("actions", "操作"),
+        ],
+    }
+}
+
+pub(super) fn column_menu(state: &State, kit: &Kit, mut menu: rune_kit::Menu) -> rune_kit::Menu {
+    use rune_kit::{MenuCheckPlacement, MenuItem, Placement};
+    let page = state.protocol_page;
+    menu = menu
+        .group_label("列显示设置")
+        .min_width(190.)
+        .max_width(202.)
+        .padding(4.)
+        .separator_spacing(4., 4.)
+        .placement(Placement::BottomEnd)
+        .check_placement(MenuCheckPlacement::Leading)
+        .check_color(accent())
+        .surface_fill(Color::srgb(0x303030))
+        .border_color(Color::srgb(0x444444));
+    for &(id, title) in columns(page) {
+        if required(id) {
+            continue;
+        }
+        let visible = !state.connection_table.is_column_hidden(id);
+        menu = menu.item(
+            MenuItem::new(title)
+                .checked(visible)
+                .on_select(move |s: &mut State| {
+                    if s.protocol_page == page {
+                        s.set_column_visible(id, !visible);
+                        s.persist_columns();
+                    }
+                }),
+        );
+    }
+    let mut bulk = row()
+        .key("connection-columns-bulk")
+        .w_full()
+        .px(6.)
+        .py(4.)
+        .items_center()
+        .gap(6.);
+    for (label, on) in [("全选", true), ("全不选", false)] {
+        let done = columns(page)
+            .iter()
+            .filter(|(id, _)| !required(id))
+            .all(|(id, _)| state.connection_table.is_column_hidden(id) != on);
+        bulk = bulk.child(
+            Button::new(label)
+                .variant(ButtonVariant::Outline)
+                .disabled(done)
+                .on_press(move |s: &mut State| {
+                    if s.protocol_page == page {
+                        for &(id, _) in columns(page) {
+                            if !required(id) {
+                                s.set_column_visible(id, on);
+                            }
+                        }
+                        s.persist_columns();
+                    }
+                })
+                .build(kit)
+                .size(78., 24.),
+        );
+    }
+    menu.separator()
+        .custom(bulk)
+        .item(
+            MenuItem::new("恢复默认列")
+                .icon(&icons::REFRESH)
+                .on_select(|s: &mut State| {
+                    s.manager.popup = None;
+                    s.reset_columns();
+                }),
+        )
+}
+
+impl State {
+    fn set_column_visible(&mut self, id: &str, on: bool) {
+        self.connection_table.set_column_hidden(id, !on);
+        if !on && id == "check" {
+            self.manager.checked.clear();
+        }
+        if !on
+            && self
+                .connection_table
+                .sort()
+                .is_some_and(|(key, _)| key == id)
+        {
+            self.connection_table.clear_sort();
+        }
+    }
+    pub(super) fn table_menu(&mut self, popup: Popup, x: f32, y: f32) {
+        self.manager.menu_position = Some((x, y));
+        self.manager.popup = Some(popup);
+    }
+}
+
+pub(super) fn required(id: &str) -> bool {
+    matches!(id, "name" | "operation" | "actions")
+}
+fn flexible(id: &str) -> bool {
+    !matches!(
+        id,
+        "check" | "favorite" | "system" | "latency" | "operation" | "actions"
+    )
+}
+
+fn canonical_order(schema: &[(&str, &str)], preferred: &[String]) -> Vec<String> {
+    let mut result = vec![];
+    for key in std::iter::once("check")
+        .chain(preferred.iter().map(String::as_str))
+        .chain(schema.iter().map(|c| c.0))
+    {
+        if schema.iter().any(|c| c.0 == key)
+            && !matches!(key, "operation" | "actions")
+            && !result.iter().any(|s| s == key)
+        {
+            result.push(key.to_owned());
+        }
+    }
+    result.push(schema.last().unwrap().0.to_owned());
+    result
+}
+
+fn table_state(page: ProtocolPage, saved: Option<&ConnectionTableDisplay>) -> TableState {
+    let mut table = TableState::new().key("connection-table").multi_select(true);
+    if let Some(saved) = saved {
+        let schema = columns(page);
+        if !saved.order.is_empty() {
+            table.set_column_order(canonical_order(schema, &saved.order));
+        }
+        for &(key, _) in schema {
+            if !required(key) && saved.hidden.iter().any(|k| k == key) {
+                table.set_column_hidden(key, true);
+            }
+            if let Some(w) = saved.widths.get(key).filter(|w| w.is_finite()) {
+                if flexible(key) {
+                    table.set_column_width(key, w.clamp(40., 1500.));
+                }
+            }
+        }
+    }
+    table
+}
+
+pub(super) fn overlay(
+    state: &State,
+    kit: &Kit,
+    (width, height): (f32, f32),
+    layers: &mut Vec<El>,
+) -> bool {
+    let Some(draft) = &state.manager.protocol_draft else {
+        return false;
+    };
+    let mut modal_kit = kit.clone();
+    let compact = height < 462.;
+    let pad = if height < 350. {
+        8.
+    } else if compact {
+        12.
+    } else {
+        16.
+    };
+    let mut metrics = kit
+        .metrics
+        .dialog
+        .unwrap_or_else(|| rune_kit::DialogMetrics::kit(kit));
+    metrics.padding = pad;
+    modal_kit.metrics.dialog = Some(metrics);
+    let row_height = if compact {
+        // Keep every switch reachable in small windows without stealing space
+        // from the caption or the action band.
+        ((height - TITLEBAR * 2. - 56. - 5. * pad) / 5.)
+            .floor()
+            .clamp(26., 42.)
+    } else {
+        42.
+    };
+    let items = draft.order.iter().copied().map(|page| {
+        let visible = !draft.hidden.contains(&page);
+        let locked = visible && draft.hidden.len() == ALL.len() - 1;
+        let switch = Switch::new(visible)
+            .label(format!("显示{}", page.label()))
+            .hide_label()
+            .flat()
+            .track_on_color(green())
+            .on_toggle(move |s: &mut State| {
+                if let Some(d) = s.manager.protocol_draft.as_mut() {
+                    d.toggle(page);
+                }
+            })
+            .build(kit)
+            .disabled(locked)
+            .key(format!("show-{}", page.id()));
+        let name = text(page.label())
+            .font(kit.ty.ui_medium)
+            .color(if visible { ink() } else { quiet() })
+            .w(48.);
+        let detail = text(page.description())
+            .font(kit.ty.ui)
+            .color(quiet())
+            .min_w(0.)
+            .shrink()
+            .truncate();
+        SortableItem::with_handle(page.id(), page.label(), move |handle| {
+            row()
+                .key(format!("protocol-item-{}", page.id()))
+                .w_full()
+                .h(row_height)
+                .items_center()
+                .gap(8.)
+                .hover_fill(Color::WHITE.alpha(0.045))
+                .radius(5.)
+                .pr(8.)
+                .child(rule().fill(Color::srgb(0x353535)))
+                .child(
+                    handle.bind(
+                        el().size(28., row_height.min(32.))
+                            .center()
+                            .help("拖动调整顺序")
+                            .child(icon(&icons::GRIP, 15.).color(quiet())),
+                    ),
+                )
+                .child(name)
+                .children((width > 420.).then_some(detail))
+                .child(el().grow(1.))
+                .child(switch)
+        })
+    });
+    let list = SortableList::new("protocol-order")
+        .label("协议顺序")
+        .gap(0.)
+        .items(items)
+        .state(&state.manager.protocol_sort, |s: &mut State| {
+            &mut s.manager.protocol_sort
+        })
+        .on_move(|s, mv| {
+            if let Some(d) = s.manager.protocol_draft.as_mut() {
+                d.reorder(mv.from_index, mv.to_index);
+            }
+        })
+        .build(kit);
+    let body = col()
+        .w_full()
+        .gap(8.)
+        .children((!compact && !state.manager.protocol_error).then(|| {
+            text("拖动左侧手柄调整顺序，至少保留一个协议。")
+                .w_full()
+                .font(kit.ty.ui)
+                .color(quiet())
+                .wrap()
+        }))
+        .child(list)
+        .children(state.manager.protocol_error.then(|| {
+            text("无法保存，请检查配置目录后重试。")
+                .font(kit.ty.ui)
+                .color(kit.c.danger.fg)
+                .wrap()
+        }));
+    let footer = row()
+        .key("protocol-actions")
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .child(
+            Button::new("恢复默认")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.manager.protocol_draft = Some(Protocols::default()))
+                .build(kit)
+                .h(32.),
+        )
+        .child(el().grow(1.))
+        .child(
+            Button::new("取消")
+                .variant(ButtonVariant::Outline)
+                .on_press(State::close_protocols)
+                .build(kit)
+                .size(60., 32.),
+        )
+        .child(
+            action("保存")
+                .on_press(State::save_protocols)
+                .build(kit)
+                .size(60., 32.)
+                .key("save-protocols"),
+        );
+    Dialog::new("manage-protocols", "管理协议")
+        .content_key("protocol-dialog")
+        .width(432.)
+        .open(true)
+        .fit()
+        .body_padded(true)
+        .body_scrollable(true)
+        .layer_margin(if height < 475. { TITLEBAR } else { 16. })
+        .child(body)
+        .footer(footer)
+        .on_close(State::close_protocols)
+        .build(&modal_kit, layers);
+    true
+}

@@ -9,6 +9,7 @@ use std::collections::HashSet;
 mod groups;
 mod menus;
 mod platform;
+mod preferences;
 mod table;
 mod tunnels;
 pub(super) use tunnels::dock as tunnel_dock;
@@ -39,6 +40,13 @@ impl BrowseScope {
 #[derive(Default)]
 pub(super) struct Manager {
     group_ui: groups::GroupUi,
+    protocols: preferences::Protocols,
+    protocol_draft: Option<preferences::Protocols>,
+    protocol_sort: rune_kit::SortableState,
+    protocol_error: bool,
+    sidebar_width: Option<f32>,
+    resize_origin: Option<(f32, Option<f32>)>,
+    pub(super) drawer: bool,
     tunnels: tunnels::TunnelUi,
     collapsed: bool,
     force_tree: bool,
@@ -47,6 +55,7 @@ pub(super) struct Manager {
     hide_addresses: bool,
     expanded_details: bool,
     pub(super) popup: Option<Popup>,
+    menu_position: Option<(f32, f32)>,
     pub(super) confirm_export: bool,
     import_preview: Option<(std::path::PathBuf, usize, usize)>,
     notice: Option<String>,
@@ -71,6 +80,7 @@ impl Manager {
 impl State {
     pub(super) fn set_scope(&mut self, scope: BrowseScope) {
         self.manager.popup = None;
+        self.manager.drawer = false;
         if self.browse_scope != scope {
             self.browse_scope = scope;
             self.connection_table.reset_selection();
@@ -87,7 +97,7 @@ impl State {
                 .unwrap_or_else(|| PageState {
                     scope: BrowseScope::All,
                     search: TextEdit::default(),
-                    table: TableState::new().key("connection-table").multi_select(true),
+                    table: self.restored_table(page),
                     collapsed: HashSet::new(),
                 });
             self.session_search.focused = false;
@@ -107,6 +117,7 @@ impl State {
             self.manager.checked.clear();
         }
         self.workspace = Workspace::Manager;
+        self.manager.drawer = false;
         self.manager.popup = None;
     }
 
@@ -119,6 +130,7 @@ impl State {
     }
 
     fn open_saved(&mut self, id: &str) {
+        self.manager.drawer = false;
         self.select(id.to_string());
         self.connect_selected();
         #[cfg(feature = "remote-desktop")]
@@ -206,6 +218,12 @@ fn scope_items(state: &State) -> Vec<SessionItem> {
                 "address" => a.address.cmp(&b.address),
                 "note" => a.note.cmp(&b.note),
                 "login" => a.login.cmp(&b.login),
+                "display" => a.display_mode.cmp(b.display_mode),
+                "latency" => state
+                    .session_aux
+                    .get(&a.id)
+                    .and_then(|v| v.round_trip_ms)
+                    .cmp(&state.session_aux.get(&b.id).and_then(|v| v.round_trip_ms)),
                 _ => std::cmp::Ordering::Equal,
             })
         });
@@ -272,12 +290,16 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
         .pb(1.6)
         .gap(8.)
         .items_center();
-    if collapsed && available >= 610. {
+    if collapsed {
         bar = bar.child(
             icon_button("展开连接树", &icons::EXPAND)
-                .on_press(|s: &mut State| {
-                    s.manager.collapsed = false;
-                    s.manager.force_tree = true;
+                .on_press(move |s: &mut State| {
+                    if available < 613.6 {
+                        s.manager.drawer = true;
+                    } else {
+                        s.manager.collapsed = false;
+                        s.manager.force_tree = true;
+                    }
                 })
                 .build(kit)
                 .key("show-sidebar"),
@@ -308,7 +330,8 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     } else {
         174.
     };
-    let search_width = (available - used - title_width).clamp(78., 248.);
+    let search_width =
+        (available - used - title_width - if collapsed { 32. } else { 0. }).clamp(78., 248.);
     bar = bar.child(search(state, kit, search_width));
     let checked = rows
         .iter()
@@ -329,6 +352,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                 .collect::<Vec<_>>()
                 .join("\n");
             Button::new(format!("复制 {} 个地址", checked.len()))
+                .disabled(state.manager.hide_addresses)
                 .variant(ButtonVariant::Ghost)
                 .skin_with(|s| s.ink(accent()))
                 .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(value.clone()))
@@ -364,7 +388,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                         &glyphs::EYE
                     },
                 )
-                .on_press(|s: &mut State| s.manager.hide_addresses = !s.manager.hide_addresses)
+                .on_press(State::toggle_addresses)
                 .build(kit)
                 .key("toggle-addresses"),
             );
@@ -394,7 +418,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                     })
                     .build(kit)
                     .w(92.)
-                    .offset(1.6,0.)
+                    .offset(1.6, 0.)
                     .key("local-repository"),
             )
             .child(
@@ -404,26 +428,79 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                     .on_press(|s: &mut State| s.manager.remote_storage = true)
                     .build(kit)
                     .w(81.)
-                    .offset(4.,0.)
+                    .offset(4., 0.)
                     .key("cloud-repository"),
             );
     }
     bar
 }
 
+fn sidebar_divider(left: f32, max: f32) -> El {
+    el().key("sidebar-width")
+        .pin(Some(left - 2.4), Some(0.), None, Some(0.))
+        .w(4.8)
+        .cursor(rune::Cursor::ResizeEw)
+        .hover(green().alpha(0.75))
+        .help("拖动调整宽度，双击恢复默认")
+        .on_double_press(|s: &mut State| {
+            s.manager.sidebar_width = None;
+            s.manager.resize_origin = None;
+            s.persist_view();
+        })
+        .on_drag(move |s: &mut State, d, tx| {
+            if d.phase == Phase::Down {
+                s.manager.resize_origin = Some((left, s.manager.sidebar_width));
+            }
+            let Some((start, previous)) = s.manager.resize_origin else {
+                return;
+            };
+            if d.cancelled() {
+                s.manager.sidebar_width = previous;
+                s.manager.resize_origin = None;
+            } else if d.phase != Phase::Down {
+                s.manager.sidebar_width = Some((start + d.dx).clamp(248., max));
+                if d.phase == Phase::Up {
+                    s.manager.resize_origin = None;
+                    if previous != s.manager.sidebar_width {
+                        s.persist_view();
+                    }
+                }
+            }
+            tx.instant();
+        })
+}
+
+fn close_drawer(s: &mut State) {
+    s.manager.drawer = false;
+}
+
 pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
     let auto_compact = width < 890.;
     let show_tree =
         !state.manager.collapsed && (!auto_compact || state.manager.force_tree && width >= 620.);
+    let max = (width - 368.).clamp(248., 540.);
+    let initial = if width < 1180. {
+        (width * 0.28).clamp(250., SIDEBAR)
+    } else {
+        SIDEBAR
+    };
     let left = if show_tree {
-        if width < 1180. {
-            (width * 0.28).clamp(250., SIDEBAR)
-        } else {
-            SIDEBAR
-        }
+        state.manager.sidebar_width.unwrap_or(initial).min(max)
     } else {
         0.
     };
+    let drawer = (!show_tree && state.manager.drawer).then(|| {
+        let w = (width - 32.).clamp(248., SIDEBAR);
+        row()
+            .key("drawer")
+            .role("dialog")
+            .label("连接分组")
+            .modal(true, close_drawer)
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .fill(Color::BLACK.alpha(0.52))
+            .child(tree::sidebar(state, kit, w).fill(Color::BLACK))
+            .child(el().h_full().grow(1.).on_press(close_drawer))
+    });
     let rows = Rc::new(scope_items(state));
     let content = col()
         .key("manager-content")
@@ -460,7 +537,9 @@ pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
                 .grow(1.)
                 .min_h(0.)
                 .children(show_tree.then(|| tree::sidebar(state, kit, left)))
-                .child(content),
+                .child(content)
+                .children(show_tree.then(|| sidebar_divider(left, max)))
+                .children(drawer),
         )
 }
 

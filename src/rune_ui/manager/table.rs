@@ -24,6 +24,26 @@ fn checkbox(
         .on_toggle(f)
         .build(kit)
 }
+pub(super) fn operation_heading(state: &State, kit: &Kit, inset: f32) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .px(inset)
+        .child(text("操作").font(kit.ty.ui_medium).color(kit.c.text_muted))
+        .child(el().grow(1.))
+        .child(trigger(
+            state,
+            kit,
+            Popup::Columns,
+            compact_icon("设置显示列", &icons::SETTINGS, 12.8)
+                .variant(IconButtonVariant::Outline)
+                .skin_with(|s| s.icon(quiet()).ring(Some((HAIRLINE, line()))))
+                .side(22.4)
+                .build(kit),
+        ))
+}
+
 fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> El {
     let mut cell = row()
         .w_full()
@@ -57,21 +77,10 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
         );
     }
     if id == "operation" {
-        return cell
-            .pl(12.8)
-            .pr(12.8)
-            .child(text("操作").font(kit.ty.ui_medium).color(kit.c.text_muted))
-            .child(el().grow(1.))
-            .child(trigger(
-                state,
-                kit,
-                Popup::Columns,
-                compact_icon("设置显示列", &icons::SETTINGS, 12.8)
-                    .variant(IconButtonVariant::Outline)
-                    .skin_with(|s| s.icon(quiet()).ring(Some((HAIRLINE, line()))))
-                    .side(22.4)
-                    .build(kit),
-            ));
+        return operation_heading(state, kit, 12.8);
+    }
+    if matches!(id, "display" | "login" | "note") {
+        cell = cell.gap(6.).px(9.);
     }
     cell = cell.child(
         el().size(14., 16.)
@@ -88,6 +97,7 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
         "address" => "地址",
         "info" => "信息",
         "login" => "用户名",
+        "display" => "显示模式",
         "note" => "备注",
         _ => "",
     };
@@ -108,11 +118,11 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
                 .flat()
                 .control_size(ControlSize::Small)
                 .track_on_color(green())
-                .on_toggle(|s: &mut State| s.manager.expanded_details = !s.manager.expanded_details)
+                .on_toggle(State::toggle_details)
                 .build(kit),
         );
     }
-    if matches!(id, "name" | "address" | "note")
+    if matches!(id, "name" | "address" | "note" | "display" | "login")
         && !state
             .connection_table
             .sort()
@@ -420,8 +430,10 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
             ),
         ),
         "address" => Cell::el(address(item, kit, state.manager.hide_addresses)),
-        "login" | "note" => {
-            let label = if state.manager.hide_addresses {
+        "login" | "note" | "display" => {
+            let label = if id == "display" {
+                item.display_mode
+            } else if state.manager.hide_addresses {
                 "••••"
             } else if id == "login" {
                 item.login.as_str()
@@ -452,6 +464,12 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     let count = rows.len();
     let keys = Rc::clone(&rows);
     let headings = Rc::clone(&rows);
+    let context = Rc::clone(&rows);
+    let descending = state
+        .connection_table
+        .sort()
+        .filter(|(_, dir)| !dir.is_ascending())
+        .map(|(key, _)| key.to_owned());
     let mut cell_kit = kit.clone();
     cell_kit.metrics.checkbox = Some(CheckboxColors {
         fill: green(),
@@ -502,8 +520,8 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     if ssh && width >= 710. {
         table = table.column(fixed("system", "系统", SYSTEM));
     }
-    if wide {
-        table = table.column(fixed("latency", "延迟", LATENCY));
+    if wide && state.protocol_page != ProtocolPage::Vnc {
+        table = table.column(fixed("latency", "延迟", LATENCY).sortable());
     }
     let name_column = TableColumn::new("name", "名称").min(100.).sortable();
     let address_column = TableColumn::new("address", "地址").min(120.).sortable();
@@ -529,8 +547,16 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         if !ssh && wide && matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc) {
             table = table.column(
                 TableColumn::new("login", "用户名")
-                    .min(96.)
+                    .min(105.)
                     .flex(0.8)
+                    .sortable(),
+            );
+        }
+        if state.protocol_page == ProtocolPage::Vnc && width >= 775. {
+            table = table.column(
+                TableColumn::new("display", "显示模式")
+                    .min(116.)
+                    .flex(0.88)
                     .sortable(),
             );
         }
@@ -563,13 +589,32 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         ))
         .header_cell(move |s, id, _| Some(heading(s, id, &head_kit, &headings)))
         .cell(move |s, i, id| cell(s, &cell_kit, &rows[i], id, compact))
-        .row(|_, _, row| row.child(rule()))
+        .row(move |_, i, row| {
+            let id = context[i].id.clone();
+            row.child(rule())
+                .on_secondary_press(move |s: &mut State, p, _| {
+                    if !s.connection_table.is_selected(&id) {
+                        s.connection_table.select(id.clone());
+                    }
+                    s.table_menu(Popup::Session(id.clone()), p.x, p.y);
+                })
+        })
+        .on_header_secondary_press(|s, _, p, _| s.table_menu(Popup::Columns, p.x, p.y))
+        .on_sort(move |s, column, dir, _| {
+            if dir.is_ascending() && descending.as_deref() == Some(column) {
+                s.connection_table.clear_sort();
+            }
+        })
         .on_open(|s: &mut State, id, _| s.open_saved(id))
-        .on_reorder(|_, _, _, _| {})
+        .on_reorder(|s, _, _, _| s.persist_columns())
+        .on_column_resize_end(|s, _, _| s.persist_columns())
+        .fit_on_double_click(true)
         .style(style)
         .zebra(false)
         .scroll_wide(true)
-        .frozen_columns(usize::from(!compact))
+        .frozen_columns(usize::from(
+            !compact && !state.connection_table.is_column_hidden("check"),
+        ))
         .frozen_trailing_columns(1)
         .build(state, &kit_for_table(kit))
         .w_full()

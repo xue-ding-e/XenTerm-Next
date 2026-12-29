@@ -120,6 +120,7 @@ struct SessionItem {
     address: String,
     login: String,
     note: String,
+    display_mode: &'static str,
     kind: SessionKind,
 }
 
@@ -266,6 +267,7 @@ impl State {
 
         };
         state.refresh();
+        state.load_manager_display();
         if !manager::recent_items(&state).is_empty() {
             state.browse_scope = BrowseScope::Recent;
         }
@@ -1251,6 +1253,11 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
             detail: session_detail(session),
             login: session.user.clone(),
             note: session.note.clone(),
+            display_mode: match session.remote_display.mode {
+                crate::config::DisplayMode::Fit => "适应窗口",
+                crate::config::DisplayMode::Original => "原始比例",
+                crate::config::DisplayMode::Crop => "裁剪",
+            },
             address: match session.kind {
                 SessionKind::Telnet | SessionKind::Rdp | SessionKind::Vnc => {
                     if session.host.contains(':') && !session.host.starts_with('[') {

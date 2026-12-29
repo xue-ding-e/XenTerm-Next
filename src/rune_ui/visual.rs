@@ -389,6 +389,112 @@ fn rdp_and_ssh_login_use_the_same_field_and_button_metrics() {
 }
 
 #[test]
+fn protocol_dialog_sort_handles_and_visibility_controls_fit_independently() {
+    for (w, h) in [(1440., 900.), (880., 540.), (476., 374.), (360., 315.)] {
+        let mut state = fixture();
+        state.open_protocols();
+        let rt = layout(state, (w, h), 1.25);
+        let [x, y, width, height] = bounds(&rt, "protocol-dialog");
+        let [sx, sy, sw, sh] = bounds(&rt, "save-protocols");
+        assert!(x >= 0. && y >= 43. && x + width <= w + 0.1 && y + height <= h + 0.1);
+        assert!(sx + sw <= x + width && sy + sh <= y + height && sw == 60. && sh == 32.);
+        for id in ["ssh", "rdp", "telnet", "forward", "vnc"] {
+            let [lx, ly, lw, lh] = bounds(&rt, &format!("protocol-item-{id}"));
+            let [bx, by, bw, bh] = bounds(&rt, &format!("show-{id}"));
+            assert!(bx > lx + 60. && bx + bw <= lx + lw && by >= ly && by + bh <= ly + lh);
+            assert!((26.0..=42.0).contains(&lh));
+            assert!(
+                ly + lh <= sy + 0.1,
+                "{size} {id}: {ly}+{lh} reaches save at {sy}",
+                size = h
+            );
+        }
+    }
+}
+
+fn saved_protocol_view(s: &mut State) {
+    use crate::config::{ConnectionCenterDisplay, ConnectionTableDisplay, DisplayMode};
+    let mut prefs = ConnectionCenterDisplay {
+        order: vec![
+            "vnc".into(),
+            "unrecognised".into(),
+            "rdp".into(),
+            "vnc".into(),
+        ],
+        hidden: vec!["forward".into(), "telnet".into()],
+        sidebar_width: Some(287.),
+        ..Default::default()
+    };
+    prefs.tables.insert(
+        "vnc".into(),
+        ConnectionTableDisplay {
+            order: vec![
+                "display".into(),
+                "name".into(),
+                "address".into(),
+                "operation".into(),
+            ],
+            hidden: vec!["check".into(), "note".into(), "operation".into()],
+            widths: [("name".into(), 174.)].into_iter().collect(),
+        },
+    );
+    {
+        let mut store = s.store.borrow_mut();
+        store.cache.connection_center = Some(prefs);
+        for (i, session) in store.cache.sessions.iter_mut().take(3).enumerate() {
+            session.kind = SessionKind::Vnc;
+            session.port = 5900;
+            session.remote_display.mode =
+                [DisplayMode::Fit, DisplayMode::Original, DisplayMode::Crop][i];
+        }
+    }
+    s.refresh();
+    s.load_manager_display();
+}
+
+#[test]
+fn saved_tabs_and_columns_are_local_to_the_protocol() {
+    let mut s = fixture();
+    saved_protocol_view(&mut s);
+    assert_eq!(
+        s.visible_protocols().collect::<Vec<_>>(),
+        [ProtocolPage::Vnc, ProtocolPage::Rdp, ProtocolPage::Ssh]
+    );
+    assert_eq!(s.protocol_page, ProtocolPage::Vnc);
+    assert!(s.connection_table.is_column_hidden("note"));
+    assert!(!s.connection_table.is_column_hidden("operation"));
+    assert_eq!(s.connection_table.column_width("name"), Some(174.));
+    s.set_protocol(ProtocolPage::Ssh);
+    assert!(!s.connection_table.is_column_hidden("note"));
+    assert_eq!(s.connection_table.column_width("name"), None);
+    s.set_protocol(ProtocolPage::Vnc);
+    let rt = layout(s, (1312., 752.), 1.25);
+    assert_eq!(bounds(&rt, "manager-sidebar")[2], 287.);
+    assert!(bounds(&rt, "protocol-VNC")[0] < bounds(&rt, "protocol-RDP")[0]);
+    assert!(rt.find("protocol-Telnet").is_none());
+    assert!(rt.find("connect-demo-0").is_some());
+    assert!(rt.find("table-check-all").is_none());
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("裁剪")));
+}
+
+#[test]
+fn collapsed_tree_can_be_opened_on_even_the_narrowest_layout() {
+    for width in [360., 480., 600.] {
+        let mut s = fixture();
+        s.manager.drawer = true;
+        let rt = layout(s, (width, 480.), 1.25);
+        let [x, _, w, _] = bounds(&rt, "manager-sidebar");
+        assert!(w >= 248. && x + w <= width - 30.);
+        let [sx, _, sw, _] = bounds(&rt, "tree-new");
+        assert!(sx + sw <= x + w);
+        assert!(rt.find("show-sidebar").is_some());
+    }
+}
+
+#[test]
 fn manager_spacing_at_reference_scale() {
     // These numbers are physical bounds measured in the 2115 × 1426 reference.
     // Do not derive them from the theme. This catches simultaneous token changes.
@@ -726,6 +832,11 @@ fn render_connection_center() {
         (1024, 700, 1.25, "narrow"),
         (1600, 920, 1.25, "all"),
         (1400, 850, 1.25, "empty"),
+        (1440, 960, 1.25, "protocols"),
+        (494, 458, 1.25, "protocols-small"),
+        (1640, 940, 1.25, "vnc-list"),
+        (1620, 984, 1.25, "connection-columns"),
+        (590, 756, 1.25, "drawer"),
         (1680, 1080, 1.25, "editor"),
         (810, 590, 1.25, "editor-short"),
         (590, 756, 1.25, "editor-thin"),
@@ -777,6 +888,10 @@ fn render_connection_center() {
                 demo_terminal(&mut state);
                 demo_prompt(&mut state, page);
             }
+            "protocols" | "protocols-small" => state.open_protocols(),
+            "vnc-list" => saved_protocol_view(&mut state),
+            "connection-columns" => state.manager.popup = Some(manager::Popup::Columns),
+            "drawer" => state.manager.drawer = true,
             "empty" => {
                 state.protocol_page = ProtocolPage::Vnc;
                 state.browse_scope = BrowseScope::All;

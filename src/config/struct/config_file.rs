@@ -103,6 +103,27 @@ pub struct GroupDisplay {
     pub color: Option<u32>,
 }
 
+/// Connection-center appearance only. Never use these lists to filter saved
+/// sessions returned by CLI, MCP, sync or exports.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub(crate) struct ConnectionCenterDisplay {
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+    pub tables: std::collections::BTreeMap<String, ConnectionTableDisplay>,
+    pub hide_addresses: bool,
+    pub expanded_details: bool,
+    pub sidebar_width: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub(crate) struct ConnectionTableDisplay {
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+    pub widths: std::collections::BTreeMap<String, f32>,
+}
+
 /// On-disk layout. Keep additive to ease forward-compat.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ConfigFile {
@@ -117,6 +138,8 @@ pub struct ConfigFile {
     pub session_recent: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub group_display: std::collections::BTreeMap<String, GroupDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) connection_center: Option<ConnectionCenterDisplay>,
     /// Local-only daily counts for the connection center's ten-day frequent view.
     /// No commands, addresses or per-connection timestamps are recorded.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

@@ -1,6 +1,7 @@
 use super::groups::{Target, TreeDrag};
 use super::*;
 use rune::ScrollSpec;
+use rune_kit::ScrollBar;
 
 const INDENT: f32 = 24.;
 const BRANCH: f32 = 15.2;
@@ -11,6 +12,7 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
         .icon(&icons::COLLAPSE)
         .variant(ButtonVariant::Ghost)
         .on_press(|s: &mut State| {
+            s.manager.drawer = false;
             s.manager.collapsed = true;
             s.manager.force_tree = false;
         })
@@ -469,7 +471,8 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(list);
+        .child(list)
+        .scroll_bar_styled(scroll_style(kit));
     let sidebar = Sidebar::new()
         .inset(0.)
         .header_padding(0., 0.)

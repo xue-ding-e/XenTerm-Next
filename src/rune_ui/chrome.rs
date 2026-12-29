@@ -240,14 +240,12 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
 }
 
 pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
-    let pages = [
-        (ProtocolPage::Ssh, 50.),
-        (ProtocolPage::Rdp, 50.),
-        (ProtocolPage::Telnet, 60.),
-        (ProtocolPage::Forward, 50.),
-        (ProtocolPage::Vnc, 50.),
-    ];
-    let tabs = pages.into_iter().map(|(page, tab_width)| {
+    let tabs = state.visible_protocols().map(|page| {
+        let tab_width = if page == ProtocolPage::Telnet {
+            60.
+        } else {
+            50.
+        };
         let active = state.protocol_page == page;
         let color = if active {
             accent()
@@ -297,16 +295,15 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
         .items_center()
         .child(rule())
         .children(tabs)
-        .child(trigger(
-            state,
-            kit,
-            Popup::Protocol,
-            compact_icon("列表设置", &icons::SETTINGS, 13.)
+        .child(
+            compact_icon("管理协议", &icons::SETTINGS, 13.)
                 .size_px(44., 40.)
                 .skin_with(|s| s.icon(quiet()))
+                .on_press(State::open_protocols)
                 .build(kit)
+                .key("manage-protocols")
                 .pt(4.),
-        ))
+        )
         .child(el().grow(1.));
     if width >= 570. {
         let import = tool("导入", &icons::IMPORT)

@@ -343,6 +343,12 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
     let mut surface_kit = kit.clone();
     surface_kit.c.bg_base = Color::srgb(0x080808);
     let k = kit.clone();
+    let head = kit.clone();
+    let descending = state
+        .connection_table
+        .sort()
+        .filter(|(_, dir)| !dir.is_ascending())
+        .map(|(key, _)| key.to_owned());
     let table = Table::new(
         |s: &State| &s.connection_table,
         |s: &mut State| &mut s.connection_table,
@@ -353,6 +359,18 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
     .name("隧道列表")
     .scroll_wide(true)
     .frozen_trailing_columns(1)
+    .on_reorder(|s, _, _, _| s.persist_columns())
+    .on_header_secondary_press(|s, _, p, _| s.table_menu(Popup::Columns, p.x, p.y))
+    .on_sort(move |s, column, dir, _| {
+        if dir.is_ascending() && descending.as_deref() == Some(column) {
+            s.connection_table.clear_sort();
+        }
+    })
+    .header_cell(move |s, id, _| {
+        (id == "actions").then(|| super::table::operation_heading(s, &head, 0.))
+    })
+    .on_column_resize_end(|s, _, _| s.persist_columns())
+    .fit_on_double_click(true)
     .column(TableColumn::new("type", "类型").width(103.).sortable())
     .column(
         TableColumn::new("name", "名称")
