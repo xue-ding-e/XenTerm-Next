@@ -1,140 +1,72 @@
-# Rune 重写验收记录
+# Rune 重写阶段验收记录
 
-本文记录 `rune-rewrite` 当前可复现的状态。视觉基准来自本机 Xterminal 连接中心、VNC 表单和 SSH 工作区截图。真实 Xterminal 配置只用于只读勘察，Rune 手动验收使用独立启动的 debug 窗口。
+本文记录 rune-rewrite 当前阶段的可复现状态。视觉基准来自本机 XTerminal 截图和公开界面说明。离屏画面只使用虚构内存数据，未读取真实凭据、主机或用户配置。
 
 ## 当前基线
+- 工作目录是 D:\\_code\\开源项目\\XenTerm\\source-next
+- 分支是 rune-rewrite
+- 当前远端提交是 c3a99d3ea18f9675587023e4912ccb20326e0368
+- 工作区已核对为干净
+- 本阶段没有发布正式 release
 
-工作目录是 `D:\_code\开源项目\XenTerm\source-next`。
+## 本地预览包
+最新配套预览包在 target\\rune-preview\\debug。xenterm.exe 和 xenterm-rdp.exe 已构建。版本回读为 xt-dev-c3a99d3-T1798583687。
 
-分支是 `rune-rewrite`。
+启动示例。
+    cd D:\\_code\\开源项目\\XenTerm\\source-next
+    $env:XT_BASH = 'D:\\Program Files\\Git\\bin\\bash.exe'
+    & .\\target\\rune-preview\\debug\\xenterm.exe --data-dir 'D:\\_code\\开源项目\\XenTerm\\data'
 
-远端是 `origin/rune-rewrite`。
+预览构建使用独立 E 盘缓存，没有替换正在运行的 target\\debug\\xenterm.exe。现有 runtime 和旧 debug 进程没有被关闭。
 
-当前远端提交是通过 Git 回读确认的最新 SHA。提交历史保持单父提交，主功能提交包括连接中心交互、远程桌面配置模型、VNC worker、SFTP 浏览器状态和 loopback 验收。
-
-## 本地启动
-
-先构建 debug 版本。
-
-```powershell
-$env:XT_BASH = 'D:\Program Files\Git\bin\bash.exe'
-$env:XT_VERSION = 'xt-dev-local'
-cargo +1.99.1-x86_64-pc-windows-msvc build --locked --features rune-ui,remote-mcp,remote-desktop
-```
-
-使用当前保存 profile 启动。
-
-```powershell
-cd D:\_code\开源项目\XenTerm\source-next
-& .\target\debug\xenterm.exe --data-dir 'D:\_code\开源项目\XenTerm\data'
-```
-
-`target\debug\xenterm.exe` 是源码 debug 构建。当前 profile 由现用 XenTerm 保存，启动前应确认没有其他进程正在写入同一个 profile。手动验收期间不要点击“连接”去访问真实服务器，除非另行安排真实连接测试。
-
-## 已完成并验证
+## 已完成的视觉和交互
 
 ### 连接中心
+- Rune Kit 协议页签支持 SSH、RDP、Telnet、隧道和 VNC。
+- 协议管理支持拖拽排序、显示开关和至少保留一个协议。
+- 协议顺序、隐藏协议、侧栏宽度和连接表格列设置按连接中心显示配置保存。
+- 连接表支持列显示、列顺序、列宽、排序和右键列菜单。
+- 左侧连接树支持长按拖拽到分组，目标会高亮并显示移动提示。深层分组不会因固定深度而消失。
+- 右键菜单支持连接、编辑、收藏、复制地址、复制副本、移动分组和删除。
+- 多选连接支持复制、移动、复制副本、删除和打开多个标签。窄窗口会收纳批量操作。
+- 复制连接信息只包含公开白名单字段，不包含凭据、私钥、代理地址、备注或触发响应。
+- 全局搜索支持连接、分组、快捷命令和设置。Ctrl+Shift+F 打开全局搜索。连接中心中 Ctrl+K 也可打开全局搜索。
+- 输入 ssh demo@example.org:2222 等完整地址后可以打开预填表单，仍需人工检查和保存。
 
-- 顶部协议组件已使用 Rune Kit `TabStrip`
-- SSH、RDP、Telnet、隧道和 VNC 页面可以切换
-- 左侧连接分组显示数量
-- 分组支持展开和收起
-- 连接长按拖拽到分组的 Rune payload 路径已保留
-- 全部、收藏、最近视图已经接入现有 ConfigStore
-- 连接表使用 Rune Kit `Table`
-- 表格支持虚拟化基础、滚动、选择、排序状态和操作列
-- 已打开 tab 支持关闭、切换、横向溢出和重排组件
-- 连接中心和终端工作区有独立导航入口
-- 连接按钮和新建按钮使用绿色主操作 skin，视觉接近 Xterminal
+### 终端、资源和快捷命令
+- 终端输入、查找、滚轮回看、IME、选择、光标和安全粘贴确认已接入 Rune 视口。
+- 资源卡片使用已有 ResourceStats 数据，支持 CPU、内存、交换分区、网卡和挂载点明细。
+- 资源状态按会话和 generation 隔离。隐藏地址时会遮蔽主机名、用户、网卡名和挂载路径。
+- 快捷命令支持搜索、分组树、折叠、新建、编辑、移动、重命名和删除。点击命令只填入终端输入框，不自动执行。
+- 并发会话要求目标标签已连接，在确认页重新核对目标后才发送。连接状态变化会阻止过期发送。
 
-### 连接配置
+### 连接编辑、SFTP、隧道和远程桌面
+- 代理、初始化、跳板机和转发编辑页面按窄窗口重排，长内容独立滚动，底部操作固定。
+- Host Key、登录凭据、MFA 和粘贴确认使用 Rune Kit Dialog，并按会话和 generation 隔离。
+- SFTP 工具栏按面板宽度适配，窄窗口将次要操作放入更多菜单。传输队列支持折叠、展开、进度和错误滚动。
+- 隧道管理支持保存规则、动态 SOCKS5、本地转发和远程转发入口。
+- VNC worker 代码包含 RFB 握手、ServerInit、Raw framebuffer、CopyRect、键鼠、滚轮、剪贴板和断线事件。
+- RDP 配置入口和独立 IronRDP helper 已接入构建路径。
 
-- `SessionKind::Rdp` 和 `SessionKind::Vnc` 已加入配置模型
-- RDP 默认端口是 3389
-- VNC 默认端口是 5900
-- 导入、serde round-trip 和 session draft 校验已覆盖 RDP/VNC
-- RDP/VNC 带 SSH jump 字段的导入会明确拒绝，避免在 jump worker 接入前静默直连
-- VNC/RDP 编辑器显示基础、显示和高级页签
-- SSH、Telnet、VNC、RDP 的基础连接字段可以保存
+## 离屏视觉验证
+- target\\visual\\index.html 是脱机对照页。
+- target\\visual\\scenes.json 当前包含 72 个场景。
+- 对照页支持适合窗口、原尺寸、200% 放大、同尺寸本地参考图分割和拖框像素测量。
+- 样例连接、资源、文件和命令都是 cfg(test) 虚构数据。
 
-### VNC
+本轮离屏检查结果是 26 passed, 0 failed。重点画面包括 manager.png、protocols-small.png、global-search.png、global-draft.png、files-overflow.png、files-transfers.png、workspace-monitor-details.png、concurrent.png 和 quick-panel.png。
 
-- 使用 `vnc-rs 0.6.1`
-- 统一转换为 `RemoteDesktopInput` 和 `RemoteDesktopOutput`
-- 支持连接、ServerInit 分辨率、Raw framebuffer、CopyRect、光标位置、剪贴板和断开事件
-- VNC worker 支持键盘、鼠标、滚轮、剪贴板、刷新和桌面尺寸请求
-- Rune tab 接收到 VNC frame 后使用 Rune `Pixels` surface 显示画面
-- VNC 断开后保留 tab，显示断线状态
-- 127.0.0.1 loopback RFB 3.8 测试已经验证握手、ServerInit、Raw framebuffer 和关闭
+## 尚未完成的真实验收
+- SSH、Telnet、多级跳板和 SOCKS 真实目标 E2E。
+- SFTP 真实上传、下载、重命名、删除、在线编辑和失败重试 E2E。
+- VNC 真实服务器连接、键鼠和剪贴板 E2E。
+- RDP 真实目标、NLA、证书和剪贴板 E2E。
+- CLI、MCP、动态连接和 Rune UI 组合验收。
+- 更新下载、进度和一键重启的真实发布链验收。
+- CI 运行状态和正式 release 发布。
 
-## 当前明确限制
+## 发布决定
+按当前先完成 UI、交互和视觉的阶段目标，本阶段暂不发布正式 release，也没有把 debug 预览包当作测试人员正式安装包。真实服务器测试需要在授权测试环境中单独安排。
 
-### RDP worker
-
-RDP 配置和页面入口已经存在，真实 RDP worker 尚未接入。当前点击 RDP 连接会显示明确状态，不会创建伪造的远程桌面 session。
-
-接入 IronRDP 前需要处理依赖冲突。XenTerm 的 SSH 路径锁定 `pkcs1 0.8.0-rc.4`，IronRDP 0.3.0 的依赖图需要稳定 `pkcs1 0.8.x`。这个问题需要单独评估 russh、key import 测试和安全审计，不能通过静默覆盖锁文件解决。
-
-### VNC 表单
-
-VNC 表单已经有基础、显示和高级入口。画质、压缩、缩放、裁剪、只读和共享连接参数还需要加入保存模型和 worker 选项，目前显示页会明确说明对应 worker 参数的接入状态。
-
-### 终端工作区
-
-当前终端输入已经复用共享 PTY encoder，支持普通字符、Ctrl/Alt、Shift+Tab、方向键、Home/End、PageUp/PageDown、Insert/Delete 和 F1-F12。Rune 视口已经接入按标签页的 resize、滚轮 scrollback、输出查找、拖拽文本选择、系统剪贴板复制、鼠标报告、安全粘贴确认和 IME 提交，终端光标和选择区域也有独立绘制层。alternate screen 的高级交互仍需继续补齐。
-
-### SFTP 和资源面板
-
-当前已有 SFTP、隧道和资源面板可以从 terminal workspace 打开。SFTP 目录、路径、状态、文件预览、worker 和连接准备状态已经按 session tab 隔离，纯逻辑浏览器状态覆盖路径前进后退、搜索、选择、上传下载队列和失败重试。Rune 面板已经接入后退、前进、上级、刷新、搜索、拖拽上传、下载、传输进度、确认删除、确认重命名和文本在线编辑保存。完整 Xterminal 左侧 dock 和右键菜单仍需继续接入。
-
-## 验证命令
-
-Rune UI 相关测试。
-
-```powershell
-$env:XT_BASH = 'D:\Program Files\Git\bin\bash.exe'
-cargo +1.99.1-x86_64-pc-windows-msvc test --locked `
-  --features rune-ui,remote-mcp,remote-desktop `
-  rune_ui::tests -- --test-threads=1
-```
-
-远程桌面契约和 loopback 测试。
-
-```powershell
-cargo +1.99.1-x86_64-pc-windows-msvc test --locked `
-  --features rune-ui,remote-mcp,remote-desktop `
-  remote_desktop -- --test-threads=1
-```
-
-SFTP 浏览器状态和传输队列测试。
-
-```powershell
-cargo +1.99.1-x86_64-pc-windows-msvc test --locked `
-  --features rune-ui,remote-mcp,remote-desktop `
-  --test sftp_browser_state -- --test-threads=1
-```
-
-编译检查。
-
-```powershell
-cargo +1.99.1-x86_64-pc-windows-msvc check --locked `
-  --features rune-ui,remote-mcp,remote-desktop
-```
-
-Windows 版本脚本依赖 WSL 时，必须显式设置 `XT_BASH`。本机 WSL 当前缺少 `/bin/bash`，没有设置 `XT_BASH` 会在 build.rs 阶段失败。
-
-## 本机数据保护
-
-最近一次手动 UI 验收前已经备份 profile 到 `D:\_code\开源项目\XenTerm\maintenance` 下的独立目录。没有保存、修改或连接真实 Xterminal 会话，也没有读取密码明文。
-
-调试窗口只用于 UI 验收，验收结束后已关闭。现用 XenTerm runtime 和 Xterminal 进程没有被关闭、移动或更新。
-
-## 下一阶段顺序
-
-1. 接入完整连接编辑器状态和 VNC 显示参数
-2. 完成 Rune terminal viewport 的 alternate screen 高级交互
-3. 完成 SFTP 左侧 dock 和右键菜单
-4. 将资源和隧道面板继续拆成每个 session tab 的独立状态
-5. 单独解决 IronRDP 与 SSH key parser 的依赖边界，再接入 RDP worker
-6. 使用本地 loopback fixture 扩展 VNC/RDP 事件和输入测试
-7. 再进行真实服务器和跳板链的授权 E2E 测试
+## 验证边界
+没有关闭用户现有 runtime 或旧 debug 窗口，没有连接真实服务器，没有保存真实连接配置，也没有把用户截图、凭据或 profile 提交到仓库。
