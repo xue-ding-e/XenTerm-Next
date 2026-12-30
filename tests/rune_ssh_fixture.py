@@ -5,8 +5,10 @@ interactive line editor has a fixed vocabulary and never starts a host shell.
 The only file is served from memory. No external forwarding is accepted.
 """
 import codecs
+import io
 import json
 import logging
+import os
 import socket
 import stat
 import sys
@@ -21,32 +23,85 @@ PROMPT = b"demo@rune-lab:~$ "
 BANNER = b"Welcome to the isolated Rune SSH fixture\r\n\r\n"
 
 
+ORIGINAL = "/fixture.txt"
+RENAMED = "/renamed.txt"
+
+
+class FixtureWriter(paramiko.SFTPHandle):
+    """Only accept sequential writes of the expected editor buffer, even in chunks."""
+
+    def __init__(self, flags, files):
+        super().__init__(flags)
+        self.files = files
+        self.expected = b"fixture\nsaved" + (b"!" if files.path == RENAMED else b"")
+        files.content = b""
+
+    def write(self, offset, data):
+        if offset != len(self.files.content) or not self.expected.startswith(data, offset):
+            return paramiko.SFTP_FAILURE
+        self.files.content += data
+        return paramiko.SFTP_OK
+
+
 class Files(paramiko.SFTPServerInterface):
+    def __init__(self, server):
+        super().__init__(server)
+        self.path = ORIGINAL
+        self.content = b"fixture\n"
+
     def canonicalize(self, path):
-        return "/" if path in ("", ".", "/") else "/fixture.txt"
+        if path in ("", ".", "/"):
+            return "/"
+        return path if path in (ORIGINAL, RENAMED) else "/invalid"
 
     def list_folder(self, path):
-        item = paramiko.SFTPAttributes()
-        item.filename = "fixture.txt"
-        item.st_mode = stat.S_IFREG | 0o600
-        item.st_size = 8
-        item.st_uid = item.st_gid = 0
-        item.st_atime = item.st_mtime = 1
-        return [item]
+        if path not in (".", "/"):
+            return paramiko.SFTP_NO_SUCH_FILE
+        return [self.stat(self.path)] if self.path else []
 
     def stat(self, path):
-        item = self.list_folder(path)[0]
+        item = paramiko.SFTPAttributes()
+        item.st_uid = item.st_gid = 0
+        item.st_atime = item.st_mtime = 1
         if path in (".", "/"):
             item.st_mode = stat.S_IFDIR | 0o700
+        elif self.path and path == self.path:
+            item.filename = path[1:]
+            item.st_mode = stat.S_IFREG | 0o600
+            item.st_size = len(self.content)
+        else:
+            return paramiko.SFTP_NO_SUCH_FILE
         return item
 
     lstat = stat
 
     def open(self, path, flags, attr):
-        import io
+        if not self.path or path != self.path:
+            return paramiko.SFTP_NO_SUCH_FILE
+        if flags & (os.O_WRONLY | os.O_RDWR):
+            if not flags & os.O_TRUNC or flags & os.O_APPEND:
+                return paramiko.SFTP_PERMISSION_DENIED
+            return FixtureWriter(flags, self)
         handle = paramiko.SFTPHandle(flags)
-        handle.readfile = io.BytesIO(b"fixture\n")
+        handle.readfile = io.BytesIO(self.content)
         return handle
+
+    def rename(self, oldpath, newpath):
+        if self.path != ORIGINAL or (oldpath, newpath) != (ORIGINAL, RENAMED):
+            return paramiko.SFTP_PERMISSION_DENIED
+        if self.content != b"fixture\nsaved":
+            return paramiko.SFTP_FAILURE
+        self.path = RENAMED
+        return paramiko.SFTP_OK
+
+    def remove(self, path):
+        if self.path != RENAMED or path != RENAMED:
+            return paramiko.SFTP_PERMISSION_DENIED
+        if self.content != b"fixture\nsaved!":
+            return paramiko.SFTP_FAILURE
+        self.path = None
+        self.content = b""
+        return paramiko.SFTP_OK
 
 
 def width(text):

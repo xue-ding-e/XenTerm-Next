@@ -69,10 +69,14 @@ fn start_peer(directory: &std::path::Path) -> (Peer, Session) {
 }
 
 fn until(rt: &mut Runtime<State>, step: &str, predicate: impl Fn(&State) -> bool) {
+    until_runtime(rt, step, |rt| predicate(&rt.state));
+}
+
+fn until_runtime(rt: &mut Runtime<State>, step: &str, predicate: impl Fn(&Runtime<State>) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
         rt.frame(1. / 60.);
-        if predicate(&rt.state) {
+        if predicate(rt) {
             rt.frame(1. / 60.);
             return;
         }
@@ -374,6 +378,9 @@ fn real_ssh_pty_cursor_and_resize() {
         enter(&mut rt);
         until(&mut rt, "new prompt", |s| line_is(s, ""));
     }
+    check_sftp_round_trip(&mut rt);
+    click(&mut rt, "terminal-surface");
+    assert!(rt.state.layout.terminal_focus);
     type_keys(&mut rt, "exit");
     enter(&mut rt);
     until(&mut rt, "disconnect", |s| {
@@ -405,6 +412,96 @@ fn real_ssh_pty_cursor_and_resize() {
     eprintln!("SSH reconnect and close: OK");
     #[cfg(windows)]
     check_local_console(&mut rt);
+}
+
+fn sftp_menu_action(rt: &mut Runtime<State>, path: &str, label: &str) {
+    let menu = format!("sftp-actions-{ID}:{path}");
+    click(rt, &format!("{menu}-trigger"));
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    let [x, y, w, h] = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.path.contains("sftp-actions-")
+                && (e.text.as_deref() == Some(label) || e.label.as_deref() == Some(label))
+        })
+        .unwrap_or_else(|| panic!("missing {label} in {menu}"))
+        .rect;
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(1. / 60.);
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    assert!(rt.find("file-action-submit").is_some());
+}
+
+fn append_remote_text(rt: &mut Runtime<State>, path: &str, original: &str, suffix: &str) {
+    click(rt, &format!("sftp-entry-{ID}:{path}"));
+    until_runtime(rt, "SFTP read-only preview", |rt| {
+        rt.find("file-edit-text").is_some()
+    });
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    click(rt, "file-action-submit"); // Preview -> Edit
+    click(rt, "file-edit-text");
+    // Preserve the whole read buffer, including the newline. Only type the
+    // suffix. The peer checks every byte, independently of the displayed size.
+    for _ in original.chars() {
+        rt.key(KeyEvent::from(Key::Right));
+    }
+    type_keys(rt, suffix);
+    rt.frame(1. / 60.);
+    click(rt, "file-action-submit");
+    until(rt, "SFTP save and refreshed byte count", |s| {
+        matches!(s.sftp_views[ID].entries.as_slice(), [e]
+            if e.full_path == path && e.size == (original.len() + suffix.len()) as u64)
+    });
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    assert!(rt.find("file-edit-text").is_none());
+}
+
+fn check_sftp_round_trip(rt: &mut Runtime<State>) {
+    const SOURCE: &str = "/fixture.txt";
+    const DEST: &str = "/renamed.txt";
+    append_remote_text(rt, SOURCE, "fixture\n", "saved");
+
+    sftp_menu_action(rt, SOURCE, t("重命名", "Rename"));
+    click(rt, "remote-file-value");
+    rt.key(KeyEvent::from(Key::End));
+    for _ in "fixture.txt".chars() {
+        rt.key(KeyEvent::from(Key::Backspace));
+    }
+    type_keys(rt, "renamed.txt");
+    rt.frame(1. / 60.);
+    click(rt, "file-action-submit");
+    until(
+        rt,
+        "SFTP rename and refresh",
+        |s| matches!(s.sftp_views[ID].entries.as_slice(), [e] if e.full_path == DEST),
+    );
+
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    // A fresh read at the new path must include the first save.
+    append_remote_text(rt, DEST, "fixture\nsaved", "!");
+    sftp_menu_action(rt, DEST, t("删除", "Delete"));
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some(DEST)));
+    assert_eq!(rt.state.sftp_views[ID].entries[0].full_path, DEST);
+    click(rt, "file-action-submit");
+    until_runtime(rt, "SFTP confirmed deletion and refresh", |rt| {
+        let view = &rt.state.sftp_views[ID];
+        view.path == "/"
+            && view.entries.is_empty()
+            && rt.find("file-action-submit").is_none()
+            && rt.state.sftp_handles.contains_key(ID)
+    });
+    eprintln!("SFTP preview, save, rename, reopen, save and confirmed delete: OK");
 }
 
 #[cfg(windows)]
