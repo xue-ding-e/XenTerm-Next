@@ -244,6 +244,10 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                     .key("settings-integration"),
             )
             .item(
+                entry(t("终端字体…", "Terminal font…"), State::open_font_settings)
+                    .key("settings-font"),
+            )
+            .item(
                 entry(t("隐藏地址", "Hide addresses"), State::toggle_addresses)
                     .checked(state.manager.hide_addresses),
             )

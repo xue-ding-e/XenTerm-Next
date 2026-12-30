@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rune::{el, grid, text, Color, El, GridRow, Pixels, TextStyle};
+use rune::{el, grid, text, Color, El, Family, GridRow, Pixels, TextStyle};
 use rune_kit::Kit;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -33,6 +33,19 @@ fn ink(c: Rgba) -> Color {
     Color::srgba_u8(c.r, c.g, c.b, c.a)
 }
 
+/// Built-in monospace stack used when the config names no font family.
+pub(super) const DEFAULT_FAMILY: &str = "Consolas, Menlo, DejaVu Sans Mono, monospace";
+
+/// Resolve the configured terminal font family (a single name or a CSS family
+/// list) to the rune font slot the grid shapes with.
+pub(super) fn family(configured: &str) -> Family {
+    let name = configured.trim();
+    if name.is_empty() {
+        return Family::Named(DEFAULT_FAMILY);
+    }
+    Family::try_intern(name).unwrap_or(Family::Named(DEFAULT_FAMILY))
+}
+
 /// All geometry is in logical points. Round once at the current monitor's
 /// scale, then share the pitch between the VT, the painter and pointer input.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,10 +53,11 @@ pub(super) struct Metrics {
     pub width: f32,
     pub height: f32,
     font_size: f32,
+    family: Family,
 }
 
 impl Metrics {
-    pub fn new(scale: f32, size: f32, line_spacing: f32) -> Self {
+    pub fn new(scale: f32, size: f32, line_spacing: f32, family: Family) -> Self {
         let scale = if scale.is_finite() && scale > 0. {
             scale
         } else {
@@ -55,6 +69,7 @@ impl Metrics {
             width: snap(font_size * 0.6),
             height: snap((font_size + 2.) * line_spacing.clamp(0.8, 1.5)).max(snap(font_size)),
             font_size,
+            family,
         }
     }
 
@@ -85,9 +100,7 @@ impl Metrics {
 
     fn style(self) -> TextStyle {
         TextStyle::new(self.font_size, 400.)
-            .family(rune::Family::Named(
-                "Consolas, Menlo, DejaVu Sans Mono, monospace",
-            ))
+            .family(self.family)
             .lh(self.height)
     }
 }
@@ -325,4 +338,28 @@ pub(super) fn terminal_grid(
         .children(stripes)
         .child(surface)
         .children(overlays)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_family_reads_the_configured_name_with_a_monospace_default() {
+        assert_eq!(family(""), Family::Named(DEFAULT_FAMILY));
+        assert_eq!(family("   "), Family::Named(DEFAULT_FAMILY));
+        assert_eq!(
+            family("JetBrainsMono Nerd Font Mono"),
+            Family::Named("JetBrainsMono Nerd Font Mono")
+        );
+    }
+
+    #[test]
+    fn metrics_cache_key_separates_font_families() {
+        let a = Metrics::new(2., 13., 1., family(""));
+        let b = Metrics::new(2., 13., 1., family("Menlo"));
+        let same = Metrics::new(2., 13., 1., family(""));
+        assert_eq!(a, same);
+        assert_ne!(a, b);
+    }
 }

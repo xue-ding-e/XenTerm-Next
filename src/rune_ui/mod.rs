@@ -9,6 +9,7 @@
 mod chrome;
 mod editor;
 mod files;
+mod fonts;
 mod icons;
 mod manager;
 mod monitor;
@@ -225,6 +226,7 @@ struct State {
     session_aux: HashMap<String, SessionAuxState>,
     update: update::Panel,
     prompts: std::collections::VecDeque<prompts::Prompt>,
+    fonts: fonts::FontSettings,
     ime_preedit: String,
 }
 
@@ -282,6 +284,7 @@ impl State {
             session_aux: HashMap::new(),
             update: update::Panel::new(crate::version::VERSION),
             prompts: std::collections::VecDeque::new(),
+            fonts: fonts::FontSettings::default(),
             ime_preedit: String::new(),
         };
         state.refresh();
@@ -1509,9 +1512,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else if state.editor.open {
         editor::overlay(state, &kit, cx.window_size(), &mut layers);
     } else {
-        manager::overlays(state, &kit, &mut layers, cx.window_size());
-        if layers.is_empty() {
-            quick::overlay(state, &kit, cx.window_size(), &mut layers);
+        if !fonts::overlay(state, &kit, &mut layers) {
+            manager::overlays(state, &kit, &mut layers, cx.window_size());
+            if layers.is_empty() {
+                quick::overlay(state, &kit, cx.window_size(), &mut layers);
+            }
         }
         if layers.is_empty()
             && state.workspace == Workspace::Terminal
