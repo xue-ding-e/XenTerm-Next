@@ -153,8 +153,11 @@ fn clicking_the_selected_folder_toggles_its_children_without_changing_the_list()
         assert!(rt.find(leaf).is_some());
         click(&mut rt, leaf);
         assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
-        for visible in [false, true, false, true] {
-            click(&mut rt, row);
+        let [x, y, width, height] = bounds(&rt, row);
+        for (offset, visible) in [(35., false), (13., true), (width - 6., false), (35., true)] {
+            // Exercise the text, folder icon and trailing blank space, not
+            // just the disclosure caret or the centre of the layout box.
+            click_at(&mut rt, x + offset, y + height / 2.);
             assert_eq!(rt.find(leaf).is_some(), visible, "folder at {size:?}");
             assert_eq!(rt.state.browse_scope, group);
             assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
@@ -211,6 +214,7 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
     s.preview_drop(false);
     s.drag_over_group = None;
     let mut rt = layout(s, (1350., 850.), 1.25);
+    click(&mut rt, "toggle-group-开发");
     let [x, y, w, h] = rt
         .elements()
         .into_iter()
@@ -238,6 +242,15 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
     assert_eq!(rt.state.browse_scope, BrowseScope::Group("开发".into()));
     assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
     assert!(rt.state.drag_over_group.is_none());
+    let moved_visible = |rt: &Runtime<State>| {
+        rt.elements().iter().any(|e| {
+            e.path.contains("branch-group-开发/") && e.key.as_deref() == Some("tree-item-demo-0")
+        })
+    };
+    assert!(moved_visible(&rt));
+    click(&mut rt, "tree-folder-group-开发");
+    assert!(!moved_visible(&rt));
+    assert!(rt.find("connect-demo-0").is_some());
 }
 
 #[test]
