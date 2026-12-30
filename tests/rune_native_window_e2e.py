@@ -3,10 +3,10 @@
 The Openbox rule requests an undersized client at map time. Query the live
 window's size hints and client geometry, then capture only that client.
 The default test injects no input. Optional actions run on a private Xvfb
-display. The SSH test only contacts a disposable peer on loopback.
+display. SSH and RDP use disposable peers on loopback.
 """
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import io
 import json
 import os
@@ -108,6 +108,36 @@ class Client:
         return poll(predicate, label, self.processes, timeout=timeout)
 
 
+@contextmanager
+def private_display(root, env, trace, geometry="2200x1500x24"):
+    # -displayfd allocates an unused display, avoiding the caller's
+    # screen. Restrict access with an ephemeral local cookie.
+    cookie = root / "auth"
+    cookie.touch(mode=0o600)
+    token = os.urandom(16).hex()
+    subprocess.run(["xauth", "-f", cookie, "source", "-"],
+                   input=f"add :0 MIT-MAGIC-COOKIE-1 {token}\n",
+                   text=True, env=env, check=True, stderr=trace)
+    env["XAUTHORITY"] = str(cookie)
+    server = subprocess.Popen(
+        ["Xvfb", "-displayfd", "1", "-screen", "0", geometry,
+         "-nolisten", "tcp", "-auth", str(cookie), "-noreset"],
+        env=env, stdout=subprocess.PIPE, stderr=trace, text=True)
+    try:
+        require(select.select([server.stdout], [], [], 10)[0], "No new Xvfb display")
+        number = server.stdout.readline().strip()
+        require(number.isdigit(), "Xvfb did not allocate a display")
+        env["DISPLAY"] = ":" + number
+        if number != "0":
+            subprocess.run(["xauth", "-f", cookie, "source", "-"],
+                input=f"add :{number} MIT-MAGIC-COOKIE-1 {token}\n",
+                text=True, env=env, check=True, stderr=trace)
+        del token
+        yield server
+    finally:
+        stop(server)
+
+
 def check(args, scale):
     require(sys.platform.startswith("linux"), "The native test requires Linux")
     target = args.output.resolve()
@@ -133,29 +163,11 @@ def check(args, scale):
             if args.ssh:
                 from rune_native_ssh import loopback
                 resources.enter_context(loopback(profile, env, trace))
+            if args.rdp:
+                from rune_native_rdp import desktop
+                proof = resources.enter_context(desktop(profile, env, trace, args.exe.resolve()))
             try:
-                # -displayfd allocates an unused display, avoiding the caller's
-                # screen. Restrict access with an ephemeral local cookie.
-                cookie = root / "auth"
-                cookie.touch(mode=0o600)
-                token = os.urandom(16).hex()
-                subprocess.run(["xauth", "-f", cookie, "source", "-"],
-                               input=f"add :0 MIT-MAGIC-COOKIE-1 {token}\n",
-                               text=True, env=env, check=True, stderr=trace)
-                env["XAUTHORITY"] = str(cookie)
-                server = subprocess.Popen(
-                    ["Xvfb", "-displayfd", "1", "-screen", "0", "2200x1500x24",
-                     "-nolisten", "tcp", "-auth", str(cookie), "-noreset"],
-                    env=env, stdout=subprocess.PIPE, stderr=trace, text=True)
-                require(select.select([server.stdout], [], [], 10)[0], "No new Xvfb display")
-                number = server.stdout.readline().strip()
-                require(number.isdigit(), "Xvfb did not allocate a display")
-                env["DISPLAY"] = ":" + number
-                if number != "0":
-                    subprocess.run(["xauth", "-f", cookie, "source", "-"],
-                        input=f"add :{number} MIT-MAGIC-COOKIE-1 {token}\n",
-                        text=True, env=env, check=True, stderr=trace)
-                del token
+                server = resources.enter_context(private_display(root, env, trace))
 
                 def query(*command):
                     return subprocess.check_output(command, env=env, text=True,
@@ -212,7 +224,7 @@ def check(args, scale):
                     require(not delta.crop(box).getbbox(), "First-frame glyphs changed")
                 result = dict(scale=scale, requested=[320, 240], hints=declared,
                               client=geometry(), screen=image_file.name)
-                if args.tree or args.ssh:
+                if args.tree or args.ssh or args.rdp:
                     client = Client(env, win, scale, trace, [server, wm, app])
                 if args.tree:
                     from rune_native_tree import exercise
@@ -220,9 +232,12 @@ def check(args, scale):
                 if args.ssh:
                     from rune_native_ssh import measure
                     result["ssh"] = measure(client, target)
+                if args.rdp:
+                    from rune_native_rdp import verify
+                    result["rdp"] = verify(client, target, proof)
                 return result
             finally:
-                for process in (app, wm, server):
+                for process in (app, wm):
                     stop(process)
 
 
@@ -232,9 +247,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tree", action="store_true",
-                        help="Also drive alias, fold and drag interactions with xdotool in Xvfb")
+                      help="Also drive alias, fold and drag interactions with xdotool in Xvfb")
     mode.add_argument("--ssh", action="store_true",
                       help="Drive the native SSH grid with xdotool and a private Paramiko peer")
+    mode.add_argument("--rdp", action="store_true",
+                      help="Check strict TLS, NLA and RDP input on a second private Xvfb")
     args = parser.parse_args()
     results = []
     for scale in (1., 1.25, 1.5, 2.):
