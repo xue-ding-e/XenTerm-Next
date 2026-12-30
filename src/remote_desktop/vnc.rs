@@ -204,9 +204,7 @@ async fn run_vnc(
                     .await
                     .map_err(anyhow::Error::from)
             } else {
-                let config = crate::ssh::proxy::resolve(proxy.trim())?
-                    .ok_or_else(|| anyhow::anyhow!("VNC proxy must be explicit"))?;
-                crate::ssh::proxy::connect(&config, &host, port).await
+                connect_vnc_via_proxy(proxy.trim(), &host, port).await
             }
         })
         .await
@@ -420,6 +418,26 @@ fn pointer_buttons(pointer: PointerEvent) -> u8 {
         buttons |= 1 << 4;
     }
     buttons
+}
+
+#[cfg(not(test))]
+async fn connect_vnc_via_proxy(
+    proxy: &str,
+    host: &str,
+    port: u16,
+) -> anyhow::Result<TcpStream> {
+    let config = crate::ssh::proxy::resolve(proxy)?
+        .ok_or_else(|| anyhow::anyhow!("VNC proxy must be explicit"))?;
+    crate::ssh::proxy::connect(&config, host, port).await
+}
+
+#[cfg(test)]
+async fn connect_vnc_via_proxy(
+    _proxy: &str,
+    _host: &str,
+    _port: u16,
+) -> anyhow::Result<TcpStream> {
+    Err(anyhow::anyhow!("VNC proxy unavailable in standalone protocol test"))
 }
 
 fn handle_event(
