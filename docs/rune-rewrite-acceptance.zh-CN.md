@@ -1,28 +1,69 @@
-# Rune 重写阶段验收记录
+# XenTerm Rune Windows 预览与验证
 
-本文记录 rune-rewrite 当前阶段的可复现状态。视觉基准来自本机 XTerminal 截图和公开界面说明。离屏画面只使用虚构内存数据，未读取真实凭据、主机或用户配置。
+`rune-rewrite` 分支使用 Rune 和 Rune Kit。测试人员请完整解压 Windows x64 预览包，双击 `Start-Rune-Preview.cmd`。首次启动使用 `%LOCALAPPDATA%\XenTerm\RunePreview`，配置独立于正式安装。已有窗口仍运行各自启动时加载的程序。
 
-## 当前基线
-- 工作目录是 D:\\_code\\开源项目\\XenTerm\\source-next
-- 分支是 rune-rewrite
-- 当前远端提交是 c3a99d3ea18f9675587023e4912ccb20326e0368
-- 工作区已核对为干净
-- 本阶段没有发布正式 release
+## 从源码预览
 
-## 本地预览包
-最新配套预览包在 target\\rune-preview\\debug。xenterm.exe 和 xenterm-rdp.exe 已构建。版本回读为 xt-dev-c3a99d3-T1798583687。
+在仓库根目录运行以下 PowerShell 命令。需要 Rust MSVC 工具链、Git Bash 及已准备的 Cargo 依赖。预览默认输出到 `target\rune-preview\debug`。`-SyncDebug` 会同步两个可执行文件到 `target\debug`，保留被替换的旧调试文件，并在同步失败时回退。同步过程不会终止运行中的程序或替换正式安装。
 
-启动示例。
-    cd D:\\_code\\开源项目\\XenTerm\\source-next
-    $env:XT_BASH = 'D:\\Program Files\\Git\\bin\\bash.exe'
-    & .\\target\\rune-preview\\debug\\xenterm.exe --data-dir 'D:\\_code\\开源项目\\XenTerm\\data'
+```powershell
+.\scripts\build-rune-preview.ps1 -Offline -SyncDebug
+.\Start-Rune-Preview.cmd --version
+.\Start-Rune-Preview.cmd
+```
 
-预览构建使用独立 E 盘缓存，没有替换正在运行的 target\\debug\\xenterm.exe。现有 runtime 和旧 debug 进程没有被关闭。
+若需指定测试目录，请从同一目录运行以下命令。CLI 和 MCP 同样需要明确的配置目录。设置中的「CLI 与 MCP」可复制当前程序和当前配置目录对应的 PowerShell 命令或 stdio 配置，只包含路径和启动参数。
 
-## 已完成的视觉和交互
+```powershell
+$profileDir = Join-Path $env:LOCALAPPDATA 'XenTerm\RunePreview'
+& .\target\rune-preview\debug\xenterm.exe --data-dir $profileDir --config-info
+& .\target\rune-preview\debug\xenterm.exe --data-dir $profileDir cli help
+& .\target\rune-preview\debug\xenterm.exe --data-dir $profileDir
+```
+
+## 本机复验和打包
+
+Windows 验证使用 Python 3.11 或更新版本、Paramiko、cryptography、MCP Python SDK 和支持离屏渲染的 GPU。主程序和 IronRDP 辅助程序各用独立的 Cargo 锁文件。主程序使用 `rune-ui,remote-mcp,remote-desktop`。如需切换缓存，构建脚本支持 `-MainBuildDir`、`-RdpCargoHome` 和 `-RdpBuildDir`，测试脚本使用 `CARGO_TARGET_DIR`、`CARGO_BUILD_BUILD_DIR`、`--rdp-cargo-home` 和 `--rdp-build-dir`。可用 `XT_BASH` 指定 Git Bash 的完整路径。
+
+```powershell
+python -B .\scripts\test-rune-windows.py --check-debug
+# 将下行路径替换为上一步本次运行打印出的 report.json。
+python -B .\scripts\package-rune-windows.py .\target\rune-checks\<run>\report.json
+```
+
+本地 Docker 正在使用 Linux 引擎时，还可增加真实 OpenSSH 服务端。首次准备镜像需要从 Alpine 仓库安装 OpenSSH、Bash 和系统工具。构建只发送 Dockerfile，测试进程不会自动拉取镜像。
+
+```powershell
+Get-Content -Raw .\tests\fixtures\rune-linux.Dockerfile | docker build --pull=false --tag xenterm-rune-lab:alpine-sshd -
+python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh
+```
+
+测试脚本只接受本机 Docker 管道或 Unix 套接字。每轮创建独立的 Linux 容器、配置目录和一次性公钥，SSH 仅发布到 127.0.0.1 随机端口。主机公钥从本轮容器中直接取得，写入临时 known_hosts。测试结束后移除本轮容器。镜像可供复测使用。
+
+每次运行会创建独立的 `target\rune-checks\<run>` 目录。先核对提交、程序版本、两份程序的 SHA-256 和临时配置，再运行常规测试。需要 GPU 或独立配置的测试单独启动。任意一步失败后保留已生成的日志，`report.json` 的状态为 `failed`。报告只适用于记录的提交和可执行文件。
+
+打包脚本从已验证文件中选取主程序、RDP 辅助程序、启动器与许可证，写入 `README.txt` 和 `BUILD.json`。压缩包完整解压后，重新核对文件摘要、主程序版本、空白配置路径和 RDP 子进程握手。输出在 `target\rune-preview\packages`，附 SHA-256 文件。此操作不创建 Git 标签或 GitHub Release。
+
+## 界面基准
+
+以用户提供的 XTerminal 连接中心和控制台悬停截图为基准，按物理像素核对。用户截图不进入版本库和预览包。
+
+| 125% 缩放下的部位 | 验证目标 |
+| --- | --- |
+| 连接中心原图尺寸 | 2115 × 1426 |
+| 顶栏、协议栏 | 高 54 和 60 像素 |
+| 连接树右边界、表格起点 | 横坐标 423，表格从 (428, 172) 开始 |
+| 控制台按钮 | (63, 11)，40 × 43 像素，图标有中英文可访问名称 |
+| 中文悬停提示 | (51, 68)，65 × 40 像素，箭头对齐控制台图标中心 |
+| 连接按钮 | 首行从 (1903, 242) 开始，62 × 40 像素，连续 13 行的行距为 65 像素 |
+| 面板和表格边界 | 主分隔线 `#45474b`，表格行间线 `#323438`，表头 `#15171a` |
+
+`visual\index.html` 在本地打开。可切换原尺寸和 200% 放大、拖框测量、加载同尺寸参考图对比。标记为「示例数据」的场景使用虚构连接、文件和监控数据。标记为「本机回环」的画面由隔离协议测试产生。检查离屏结果时请以本次运行目录为准。
+
+## 功能覆盖
 
 ### 连接中心
-- Rune Kit 协议页签支持 SSH、RDP、Telnet、隧道和 VNC。
+- 协议页签支持 SSH、RDP、Telnet、隧道和 VNC。
 - 协议管理支持拖拽排序、显示开关和至少保留一个协议。
 - 协议顺序、隐藏协议、侧栏宽度和连接表格列设置按连接中心显示配置保存。
 - 连接表支持列显示、列顺序、列宽、排序和右键列菜单。
@@ -46,27 +87,28 @@
 - SFTP 工具栏按面板宽度适配，窄窗口将次要操作放入更多菜单。传输队列支持折叠、展开、进度和错误滚动。
 - 隧道管理支持保存规则、动态 SOCKS5、本地转发和远程转发入口。
 - VNC worker 代码包含 RFB 握手、ServerInit、Raw framebuffer、CopyRect、键鼠、滚轮、剪贴板和断线事件。
-- RDP 配置入口和独立 IronRDP helper 已接入构建路径。
+- RDP 登录界面使用独立 IronRDP 辅助程序。
 
-## 离屏视觉验证
-- target\\visual\\index.html 是脱机对照页。
-- target\\visual\\scenes.json 当前包含 72 个场景。
-- 对照页支持适合窗口、原尺寸、200% 放大、同尺寸本地参考图分割和拖框像素测量。
-- 样例连接、资源、文件和命令都是 cfg(test) 虚构数据。
+## 关键交互和验收范围
 
-本轮离屏检查结果是 26 passed, 0 failed。重点画面包括 manager.png、protocols-small.png、global-search.png、global-draft.png、files-overflow.png、files-transfers.png、workspace-monitor-details.png、concurrent.png 和 quick-panel.png。
+| 场景 | 复验方法 |
+| --- | --- |
+| 多语言 | 设置菜单切换简体中文和 English。控制台图标、工具提示、弹窗与权限开关保留相同控件标识。自定义主机名、文件名和终端输出保留原文。 |
+| 终端快捷键 | Ctrl+F 打开当前终端查找，Ctrl+Shift+F 全局搜索，Ctrl+K 在连接中心打开快速连接。Ctrl+=、Ctrl+-、Ctrl+滚轮调整当前标签字号，Ctrl+0 还原。 |
+| 终端光标 | 使用同一物理像素网格定位文字、光标、选区、IME 和 PTY。六档缩放覆盖 100%、125%、约 133%、150%、175% 和 200%，包含粗体、ANSI、中文及组合字符。检查 `visual\caret-metrics.csv` 的 54 个字形位置和 `ssh-and-sftp.log` 的实际光标坐标。 |
+| SSH 与输入 | 两条真实回环 SSH 会话连接到一次性 Paramiko 测试端。受控行编辑器只识别测试命令。检查回显、颜色、光标、缩放、备用屏幕、窗口调整、焦点、断线重连及标签切换。Windows 本地控制台通过 ConPTY 运行 CMD。 |
+| OpenSSH 与 Bash | 用 `--linux-ssh` 从 Rune、CLI 和 stdio MCP 分别访问临时 Linux 容器。检查 Bash、SFTP 目录、中文输入、系统资源、`stty size` 和关闭会话。 |
+| Telnet | 本机 TCP 测试端验证选项协商、NAWS 尺寸、被协商报文分开的 GBK 中文、按键回传和正常关闭。 |
+| 剪贴板 | 在离屏宿主中注入测试文本，验证异步粘贴的顺序、多行确认与取消、括号粘贴编码以及切换标签后丢弃迟到回调。不会访问系统剪贴板。 |
+| SFTP | 使用内存远端文件和临时下载目录。验证打开、编辑、保存、改名、重读、确认删除、中文文件拖放、首次失败后重试、远端同名保护、下载保留两份、取消清理和 262,400 字节逐字节比对。队列截图中的失败来自故意重复上传。 |
+| VNC | 真实本机 RFB 3.8 无认证测试端发送 Raw 矩形。检查 GPU 像素、只读拦截、键鼠坐标与关闭标签。 |
+| RDP | 独立 IronRDP 工作区验证输入、颜色、帧合成、调整尺寸和启动错误。需要服务端 NLA 与可信证书。未用真实 Windows 账户登录。 |
+| CLI 与 MCP | 测试实际预览程序的命令、代理、两级跳板、阶段超时、动态 SOCKS、配置迁移、执行历史、权限撤销、stdio 和两个 HTTP MCP 协议版本。只用本机回环和临时身份。 |
 
-## 尚未完成的真实验收
-- SSH、Telnet、多级跳板和 SOCKS 真实目标 E2E。
-- SFTP 真实上传、下载、重命名、删除、在线编辑和失败重试 E2E。
-- VNC 真实服务器连接、键鼠和剪贴板 E2E。
-- RDP 真实目标、NLA、证书和剪贴板 E2E。
-- CLI、MCP、动态连接和 Rune UI 组合验收。
-- 更新下载、进度和一键重启的真实发布链验收。
-- CI 运行状态和正式 release 发布。
+## 尚需在专门环境验证的项目
 
-## 发布决定
-按当前先完成 UI、交互和视觉的阶段目标，本阶段暂不发布正式 release，也没有把 debug 预览包当作测试人员正式安装包。真实服务器测试需要在授权测试环境中单独安排。
-
-## 验证边界
-没有关闭用户现有 runtime 或旧 debug 窗口，没有连接真实服务器，没有保存真实连接配置，也没有把用户截图、凭据或 profile 提交到仓库。
+- Windows 真实桌面焦点、原生输入法候选窗、跨显示器拖动和系统剪贴板。离屏测试使用真实 Rune 渲染与合成事件。
+- 更多 Linux 发行版、用户自定义登录脚本和复杂的全屏应用。实体串口、交换机 Telnet、VNC 密码认证和完整 RDP 登录尚未完成外部设备验收。
+- RDP 和 VNC 暂不支持 SSH 跳板或代理。配置了这些路由时会阻止直连。SSH、多级跳板与 SOCKS 保留独立实现。
+- 开发包无正式更新渠道。进度、重启和失败恢复使用离线测试覆盖，真实下载安装和重启需在对应发布渠道单独验证。
+- 保留 XenTerm 的自动化入口和品牌。XTerminal 的商业账号、云服务、特定字体及所有平台交互未作等同声明。
