@@ -665,17 +665,6 @@ pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
         .w_full()
         .h_full()
         .min_h(0.)
-        .on_key_preview(|s: &mut State, e, tx| {
-            if (e.mods.ctrl || e.mods.cmd)
-                && !e.mods.shift
-                && matches!(&e.key,Key::Text(t) if t.eq_ignore_ascii_case("f"))
-            {
-                focus_search(s, tx);
-                true
-            } else {
-                false
-            }
-        })
         .child(chrome::protocols(state, kit, width))
         .child(
             row()

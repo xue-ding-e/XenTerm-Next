@@ -124,6 +124,66 @@ fn enter(rt: &mut Runtime<State>) {
     rt.key(KeyEvent::from(Key::Enter));
 }
 
+fn chord(rt: &mut Runtime<State>, ch: char, shift: bool) {
+    let mut key = KeyEvent::from(Key::Command(ch));
+    key.mods.ctrl = true;
+    key.mods.cmd = true;
+    key.mods.shift = shift;
+    rt.key(key);
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+}
+
+fn paste_request(rt: &mut Runtime<State>, shift: bool) -> u64 {
+    chord(rt, 'v', shift);
+    let requests = rt.take_clipboard_read_requests();
+    assert_eq!(requests.len(), 1, "expected one synthetic clipboard read");
+    requests[0].id
+}
+
+fn reply(rt: &mut Runtime<State>, request: u64, value: &str) {
+    assert!(rt.complete_clipboard_read(request, rune::ClipboardContent::new(value)));
+    rt.frame(1. / 60.);
+    rt.settle_all();
+    rt.frame(1. / 60.);
+}
+
+fn check_clipboard_order(rt: &mut Runtime<State>) {
+    let first = paste_request(rt, false);
+    type_keys(rt, "w");
+    let second = paste_request(rt, true);
+    reply(rt, second, "d");
+    assert!(line_is(&rt.state, ""));
+    reply(rt, first, "p");
+    until(rt, "paste order", |s| line_is(s, "pwd"));
+    enter(rt);
+    until(rt, "pasted pwd output", |s| line_is(s, ""));
+
+    let cancel = paste_request(rt, false);
+    enter(rt);
+    reply(rt, cancel, "not-sent\ncancelled");
+    assert!(rt.find("paste-preview").is_some());
+    click(rt, "prompt-dismiss");
+    assert!(rt.state.layout.terminal_focus, "dismiss must refocus PTY");
+    assert!(rt.state.prompts.is_empty());
+    type_keys(rt, "paste-mode");
+    enter(rt);
+    until(rt, "bracketed paste enabled", |s| {
+        s.terminal_screens[ID].bracketed_paste
+    });
+    let confirm = paste_request(rt, true);
+    reply(rt, confirm, "line1\r\nline2");
+    assert!(rt.find("paste-preview").is_some());
+    click(rt, "prompt-accept");
+    until(rt, "bracketed paste receipt", |s| {
+        s.terminal_outputs[ID].contains("bracketed-ok") && line_is(s, "")
+    });
+    assert!(!rt.state.terminal_outputs[ID].contains("not-sent"));
+    assert!(rt.state.layout.terminal_focus, "paste must refocus PTY");
+    eprintln!("Ordered synthetic clipboard, review cancellation and bracketed paste: OK");
+}
+
 fn line_is(s: &State, suffix: &str) -> bool {
     let Some(id) = s.selected.as_ref() else {
         return false;
@@ -167,7 +227,7 @@ fn screenshot(
     let [cx, cy, cw, ch] = element(rt, "terminal-caret");
     let screen = &rt.state.terminal_screens[rt.state.selected.as_ref().unwrap()];
     assert_eq!(screen.cursor_col, expected_column as i32);
-    let pitch = TerminalMetrics::for_store(&rt.state.store.borrow(), scale);
+    let pitch = rt.state.terminal_metrics(scale);
     let px = ((x + expected_column as f32 * pitch.width) * scale).round() as i32;
     let py = ((y + screen.cursor_row as f32 * pitch.height) * scale).round() as i32;
     assert!((cx * scale - px as f32).abs() < 1. && (cy * scale - py as f32).abs() < 1.);
@@ -303,6 +363,22 @@ fn real_ssh_pty_cursor_and_resize() {
         .spans
         .iter()
         .any(|r| r.bold && r.text == "pwd"));
+    let original = rt.state.terminal_sizes[ID];
+    for _ in 0..3 {
+        chord(&mut rt, '=', false);
+    }
+    assert!(rt.state.terminal_sizes[ID].0 < original.0);
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-zoom",
+        PROMPT.len() + 3,
+    );
+    chord(&mut rt, '0', false);
+    assert_eq!(rt.state.terminal_sizes[ID], original);
+    assert!(line_is(&rt.state, "pwd"));
     rt.key(KeyEvent::from(Key::Left));
     until(&mut rt, "cursor left", |s| {
         s.terminal_screens[ID].cursor_col as usize == PROMPT.len() + 2
@@ -315,6 +391,7 @@ fn real_ssh_pty_cursor_and_resize() {
     until(&mut rt, "pwd output", |s| {
         s.terminal_outputs[ID].contains("/home/demo") && line_is(s, "")
     });
+    check_clipboard_order(&mut rt);
     let before = element(&rt, "terminal-surface");
     rt.ime(Ime::Preedit("zhong".into(), None, vec![]));
     rt.frame(1. / 60.);
@@ -364,7 +441,7 @@ fn real_ssh_pty_cursor_and_resize() {
             rt.frame(1. / 60.);
         }
         let [_, _, width, height] = element(&rt, "terminal-surface");
-        let metrics = TerminalMetrics::for_store(&rt.state.store.borrow(), scale);
+        let metrics = rt.state.terminal_metrics(scale);
         let (cols, rows) = metrics.viewport(width, height);
         assert_eq!(rt.state.terminal_sizes[ID], (cols, rows));
         let expected = format!("PTY {cols}x{rows}");
@@ -455,7 +532,9 @@ fn check_two_terminals(
     screenshot(rt, gpu, renderer, out, "ssh-e2e-second", PROMPT.len() + 11);
     assert!(!rt.state.terminal_outputs[ID].contains("second-only"));
 
+    let stale = paste_request(rt, false);
     click(rt, &format!("t-{ID}"));
+    reply(rt, stale, "must-not-cross-tabs");
     assert_eq!(rt.state.selected.as_deref(), Some(ID));
     assert_eq!(rt.state.store.borrow().session_recent(), [SECOND, ID]);
     assert!(rt.state.store.borrow().frequent_sessions().is_empty());
@@ -479,6 +558,11 @@ fn check_two_terminals(
     assert!(line_is(&rt.state, ""));
     click(rt, &format!("t-{SECOND}"));
     assert!(line_is(&rt.state, "second-only"));
+    assert!(rt
+        .state
+        .terminal_outputs
+        .values()
+        .all(|s| !s.contains("must-not-cross-tabs")));
     click(rt, "close-current-terminal");
     assert_eq!(rt.state.selected.as_deref(), Some(ID));
     assert_eq!(rt.state.session_aux[ID].generation, generation);

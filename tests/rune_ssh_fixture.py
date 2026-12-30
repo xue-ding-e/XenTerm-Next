@@ -184,6 +184,17 @@ class Server(paramiko.ServerInterface):
                             ).encode())
                         elif text == "size":
                             channel.sendall(("PTY %dx%d\r\n" % self.size).encode())
+                        elif text == "paste-mode":
+                            channel.sendall(b"\x1b[?2004h")
+                            expected = b"\x1b[200~line1\rline2\x1b[201~"
+                            received = b""
+                            while len(received) < len(expected):
+                                more = channel.recv(len(expected) - len(received))
+                                if not more:
+                                    return
+                                received += more
+                            result = b"bracketed-ok" if received == expected else b"bracketed-wrong"
+                            channel.sendall(b"\x1b[?2004l" + result + b"\r\n")
                         elif text == "alt":
                             channel.sendall(b"\x1b[?1049h\x1b[?1h\x1b[?25l\x1b[2J\x1b[4;10Halt-screen")
                             # In application cursor mode the left arrow must use SS3.

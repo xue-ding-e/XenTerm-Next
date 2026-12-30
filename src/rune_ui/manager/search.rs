@@ -434,12 +434,13 @@ impl State {
     }
 
     pub(in crate::rune_ui) fn global_keys(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        if !(e.mods.ctrl || e.mods.cmd) || e.mods.alt {
-            return false;
+        let hotkey = terminal_shortcuts::chord(e);
+        if self.workspace == Workspace::Manager && !e.mods.shift && hotkey == Some('f') {
+            super::focus_search(self, tx);
+            return true;
         }
-        if matches!(&e.key,Key::Text(s) if s.eq_ignore_ascii_case("f") && e.mods.shift)
-            || (self.workspace == Workspace::Manager
-                && matches!(&e.key,Key::Text(s) if s.eq_ignore_ascii_case("k") && !e.mods.shift))
+        if e.mods.shift && hotkey == Some('f')
+            || (self.workspace == Workspace::Manager && !e.mods.shift && hotkey == Some('k'))
         {
             self.open_search(tx);
             return true;

@@ -3,6 +3,17 @@ use crate::i18n::{is_en, t};
 use rune::ScrollSpec;
 use rune_kit::glyphs;
 
+// Return to the terminal only after the last blocking question. Leaving a
+// fading scrim over the live PTY dims the caret as the next input arrives.
+fn resume_input(s: &State, tx: &mut Tx) {
+    if s.prompts.is_empty() {
+        tx.instant();
+        if s.workspace == Workspace::Terminal {
+            tx.focus("terminal-surface", false);
+        }
+    }
+}
+
 pub(in crate::rune_ui) fn target(title: &str, endpoint: &str, kit: &Kit) -> El {
     let mut summary = row().w_full().gap(8.).items_center();
     if !title.is_empty() && title != endpoint {
@@ -91,6 +102,7 @@ fn input(id: Uuid, kind: Field, value: &TextEdit, kit: &Kit) -> El {
                 tx.focus_in("credential-secret", "input", true);
             } else {
                 s.answer_prompt(id, false);
+                resume_input(s, tx);
             }
             true
         });
@@ -178,7 +190,10 @@ pub(super) fn show(
             t("取消", "Cancel")
         })
         .variant(ButtonVariant::Outline)
-        .on_press(move |s: &mut State| s.dismiss_prompt(id))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.dismiss_prompt(id);
+            resume_input(s, tx);
+        })
         .build(kit)
         .size(dismiss_width, 32.)
         .key("prompt-dismiss"),
@@ -279,7 +294,10 @@ pub(super) fn show(
                         t("仅此一次", "Trust once")
                     })
                     .variant(ButtonVariant::Outline)
-                    .on_press(move |s: &mut State| s.answer_prompt(id, true))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.answer_prompt(id, true);
+                        resume_input(s, tx);
+                    })
                     .build(kit)
                     .h(32.)
                     .key("trust-once"),
@@ -424,7 +442,10 @@ pub(super) fn show(
     }
     footer = footer.child(
         accept
-            .on_press(move |s: &mut State| s.answer_prompt(id, false))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.answer_prompt(id, false);
+                resume_input(s, tx);
+            })
             .build(kit)
             .key("prompt-accept")
             .min_w(if english && !is_key { 88. } else { 60. })
@@ -439,7 +460,10 @@ pub(super) fn show(
         .body_padded(true)
         .body_scrollable(true)
         .click_outside(false)
-        .on_close(move |s: &mut State| s.dismiss_prompt(id))
+        .on_close_tx(move |s: &mut State, tx: &mut Tx| {
+            s.dismiss_prompt(id);
+            resume_input(s, tx);
+        })
         .child(content)
         .footer(footer)
         .build(kit, layers);

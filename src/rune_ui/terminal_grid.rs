@@ -58,13 +58,12 @@ impl Metrics {
         }
     }
 
-    pub fn for_store(store: &ConfigStore, scale: f32) -> Self {
-        let size = if store.cache.font_size == 0 {
-            12.
+    pub fn configured_size(store: &ConfigStore) -> u8 {
+        if store.cache.font_size == 0 {
+            12
         } else {
-            store.font_size() as f32
-        };
-        Self::new(scale, size, store.terminal_line_spacing())
+            store.font_size().clamp(8, 32) as u8
+        }
     }
 
     pub fn viewport(self, width: f32, height: f32) -> (u16, u16) {

@@ -15,6 +15,7 @@ mod monitor;
 mod prompts;
 mod quick;
 mod terminal_grid;
+mod terminal_shortcuts;
 mod theme;
 mod update;
 #[cfg(feature = "remote-desktop")]
@@ -167,6 +168,7 @@ struct SessionAuxState {
     command_edit: TextEdit,
     show_command: bool,
     find_edit: Option<TextEdit>,
+    clipboard_reads: std::collections::VecDeque<terminal_shortcuts::PendingPaste>,
     monitor: monitor::MonitorData,
     round_trip_ms: Option<u64>,
     tunnels: Vec<RuntimeTunnelInfo>,
@@ -207,6 +209,7 @@ struct State {
     terminal_outputs: HashMap<String, String>,
     terminal_sizes: HashMap<String, (u16, u16)>,
     grid_cache: RefCell<terminal_grid::GridCache>,
+    zoom: crate::core::FontZoom,
     session_search: TextEdit,
     editor: editor::Editor,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
@@ -236,6 +239,7 @@ fn initial_state() -> State {
 
 impl State {
     fn new(store: Rc<RefCell<ConfigStore>>, runtime: Arc<tokio::runtime::Runtime>) -> Self {
+        let base = TerminalMetrics::configured_size(&store.borrow());
         let mut state = Self {
             store,
             runtime,
@@ -263,6 +267,7 @@ impl State {
             terminal_outputs: HashMap::new(),
             terminal_sizes: HashMap::new(),
             grid_cache: Default::default(),
+            zoom: crate::core::FontZoom::new(i32::from(base)),
             session_search: TextEdit::default(),
             editor: editor::Editor::default(),
             term_buffers: HashMap::new(),
@@ -299,6 +304,7 @@ impl State {
     fn select(&mut self, id: String) {
         if self.selected.as_ref() != Some(&id) {
             self.ime_preedit.clear();
+            self.cancel_clipboard_reads();
         }
         self.selected = Some(id);
         self.status = t("已选择会话", "Session selected").to_string();
@@ -685,42 +691,20 @@ impl State {
         let Some(session_id) = self.selected.clone() else {
             return false;
         };
-        if (event.mods.ctrl || event.mods.cmd)
-            && matches!(&event.key, Key::Text(value) if value.eq_ignore_ascii_case("v"))
-        {
-            let Some(generation) = self.session_aux.get(&session_id).map(|s| s.generation) else {
-                return true;
-            };
-            tx.read_clipboard(move |state: &mut State, content, _| {
-                if state.selected.as_deref() != Some(session_id.as_str())
-                    || !state.handles.contains_key(&session_id)
-                    || !state
-                        .session_aux
-                        .get(&session_id)
-                        .is_some_and(|s| s.generation == generation)
-                {
-                    return;
-                }
-                let text = content.text().to_string();
-                if text.is_empty() {
-                    state.status =
-                        t("剪贴板没有可粘贴的文本", "No text on the clipboard").to_string();
-                } else if crate::terminal::paste_needs_review(&text, true) {
-                    state.enqueue_paste(&session_id, text);
-                    state.status = t(
-                        "多行或大段粘贴需要确认",
-                        "Review multiline or long text before pasting",
-                    )
-                    .to_string();
-                } else {
-                    state.send_paste_text(&session_id, text);
-                }
-            });
+        if self.terminal_shortcut(event, tx) {
             return true;
         }
-        let Some(handle) = self.handles.get(&session_id) else {
+        if !self.handles.contains_key(&session_id) {
             return false;
-        };
+        }
+        // AltGr on Windows produces text with Ctrl and Alt both held. Rune
+        // distinguishes it from a shortcut by delivering Text, not Command.
+        if let Key::Text(text) = &event.key {
+            if cfg!(windows) && event.mods.ctrl && event.mods.alt && !text.is_empty() {
+                self.send_terminal_input(&session_id, text.as_bytes().to_vec());
+                return true;
+            }
+        }
         let key = match &event.key {
             Key::Text(value) => value.clone(),
             Key::Command(value) => value.to_string(),
@@ -758,7 +742,7 @@ impl State {
         if bytes.is_empty() {
             return false;
         }
-        handle.send_raw(bytes);
+        self.send_terminal_input(&session_id, bytes);
         true
     }
 
@@ -802,9 +786,9 @@ impl State {
             }
             return true;
         }
-        let Some(handle) = self.handles.get(&id) else {
+        if !self.handles.contains_key(&id) {
             return false;
-        };
+        }
         match event {
             Ime::Preedit(text, ..) => {
                 self.ime_preedit = text.clone();
@@ -817,7 +801,7 @@ impl State {
             Ime::Commit(text) => {
                 self.ime_preedit.clear();
                 if !text.is_empty() {
-                    handle.send_raw(text.as_bytes().to_vec());
+                    self.send_terminal_input(&id, text.as_bytes().to_vec());
                 }
             }
             Ime::Disabled => self.ime_preedit.clear(),
@@ -1095,6 +1079,7 @@ impl State {
         self.grid_cache = Default::default();
         self.terminal_outputs.remove(&id);
         self.terminal_sizes.remove(&id);
+        self.zoom.take_override(&id);
         #[cfg(feature = "remote-desktop")]
         self.desktops.remove(&id);
         if self.selected.as_deref() == Some(id.as_str()) {
@@ -1109,6 +1094,7 @@ impl State {
     }
 
     fn show_manager(&mut self) {
+        self.cancel_clipboard_reads();
         self.workspace = Workspace::Manager;
         self.status = t("连接中心", "Connections").to_string();
     }
@@ -1471,14 +1457,21 @@ fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
             s.layout.terminal_focus = focused;
             if !focused {
                 s.ime_preedit.clear();
+                s.cancel_clipboard_reads();
             }
         })
         .focusable(true)
         .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
-        .on_wheel(move |state: &mut State, event, _| {
+        .on_wheel(move |state: &mut State, event, tx| {
             let Some(id) = state.selected.clone() else {
                 return false;
             };
+            if (event.mods.ctrl || event.mods.cmd) && !event.mods.alt && event.dy != 0. {
+                if !event.momentum && !event.cancelled {
+                    state.zoom_terminal(if event.dy < 0. { 1 } else { -1 }, tx);
+                }
+                return true;
+            }
             let size = state.terminal_sizes.get(&id).copied().unwrap_or((120, 40));
             let (col, row) = metrics.point(event.x, event.y, size);
             let (col, row) = (i32::from(col), i32::from(row));
@@ -1614,6 +1607,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(kit.c.page)
+        // Element previews require a focus path. The layer also receives
+        // shortcuts immediately after launch, but never behind an overlay.
+        .key_layer(move |s: &mut State, event, tx| {
+            shortcuts_enabled && s.global_keys(event, tx)
+        })
         .on_key_preview(move |s: &mut State, event, tx| {
             shortcuts_enabled && s.global_keys(event, tx)
         })

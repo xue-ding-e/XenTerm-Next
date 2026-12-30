@@ -306,7 +306,7 @@ fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
 }
 
 impl State {
-    fn toggle_find(&mut self, tx: &mut Tx) {
+    pub(super) fn toggle_find(&mut self, tx: &mut Tx) {
         let Some(aux) = self.active_aux_mut() else { return };
         if aux.find_edit.take().is_none() {
             aux.find_edit = Some(TextEdit::default());
@@ -489,7 +489,7 @@ fn composer(aux: &SessionAuxState, kit: &Kit) -> El {
 }
 
 fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
-    let metrics = TerminalMetrics::for_store(&state.store.borrow(), scale);
+    let metrics = state.terminal_metrics(scale);
     let mut term_kit = kit.clone();
     term_kit.c.bg_deep = Color::srgb(TERMINAL);
     let lost = state
@@ -602,6 +602,21 @@ fn status_line(state: &State, kit: &Kit) -> El {
             );
     }
     bar = bar.child(el().grow(1.));
+    let size = state.terminal_font_size();
+    if size != state.zoom.base() {
+        bar = bar.child(
+            Button::new(format!("{size} pt"))
+                .help(t("还原字号  Ctrl+0", "Reset font size  Ctrl+0"))
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.zoom_terminal(0, tx);
+                    tx.focus("terminal-surface", false);
+                })
+                .build(kit)
+                .key("terminal-zoom-reset")
+                .h(24.),
+        );
+    }
     if let Some((columns, rows)) = state
         .selected
         .as_ref()

@@ -170,6 +170,50 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
 }
 
 #[test]
+fn native_command_shortcuts_target_the_active_panel_and_resize_one_tab() {
+    fn key(rt: &mut Runtime<State>, ch: char, shift: bool) {
+        let mut event = KeyEvent::from(Key::Command(ch));
+        event.mods.ctrl = true;
+        event.mods.cmd = true;
+        event.mods.shift = shift;
+        rt.key(event);
+        frames(rt);
+    }
+    let mut rt = layout(fixture(), (1480., 860.), 1.25);
+    key(&mut rt, 'k', false);
+    assert!(rt.find("global-query").is_some());
+    rt.key(KeyEvent::from(Key::Escape));
+    frames(&mut rt);
+    click(&mut rt, "new-connection");
+    key(&mut rt, 'k', false);
+    assert!(rt.state.editor.open && !rt.state.search_open());
+    let mut s = fixture();
+    demo_terminal(&mut s);
+    let mut rt = layout(s, (1480., 860.), 1.25);
+    click(&mut rt, "terminal-surface");
+    let initial = rt.state.terminal_sizes["demo-0"];
+    let base = rt.state.terminal_font_size();
+    key(&mut rt, '=', false);
+    assert_eq!(rt.state.terminal_font_size(), base + 1);
+    assert!(rt.state.terminal_sizes["demo-0"].0 < initial.0);
+    assert!(rt.find("terminal-zoom-reset").is_some());
+    click(&mut rt, "t-demo-1");
+    assert_eq!(rt.state.terminal_font_size(), base);
+    click(&mut rt, "t-demo-0");
+    assert_eq!(rt.state.terminal_font_size(), base + 1);
+    click(&mut rt, "terminal-zoom-reset");
+    assert_eq!(rt.state.terminal_sizes["demo-0"], initial);
+    assert!(rt.find("terminal-zoom-reset").is_none());
+    key(&mut rt, 'f', false);
+    assert!(rt.find("terminal-find").is_some());
+    rt.key(KeyEvent::from(Key::Escape));
+    frames(&mut rt);
+    assert!(rt.find("terminal-find").is_none());
+    key(&mut rt, 'f', true);
+    assert!(rt.find("global-query").is_some());
+}
+
+#[test]
 fn session_tabs_keep_command_and_find_drafts_with_their_terminal() {
     let mut s = fixture();
     demo_terminal(&mut s);
