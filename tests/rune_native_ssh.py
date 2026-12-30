@@ -65,6 +65,24 @@ def caret(image, scale, cell):
     return (x + left, y + top, x2 - x, y2 - y)
 
 
+def prompt_visible(image, box, cell):
+    """Require the fixture's prompt before measuring input displacement."""
+    cx, cy, _, height = box
+    prompt = "demo@rune-lab:~$ "
+    left = cx - len(prompt) * cell
+    if left < 0:
+        return False
+    # The shell tab can paint an empty grid (with a real cursor at 0,0)
+    # before the first SSH output. Check the beginning, middle and dollar
+    # sign, followed by the one blank cell immediately before the cursor.
+    def ink(index):
+        x = left + index * cell
+        sample = image.crop((x + 1, cy + 1, x + cell - 1, cy + height - 1))
+        return max(peak for _, peak in sample.getextrema()) >= 90
+
+    return all(ink(i) for i in (0, 4, 7, 10, len(prompt) - 2)) and not ink(len(prompt) - 1)
+
+
 def measure(client, target):
     frames = []
     scale, px = client.scale, client.px
@@ -88,6 +106,8 @@ def measure(client, target):
             if y is not None and abs(cy - y) > 1:
                 return None
             if below is not None and cy <= below:
+                return None
+            if not glyphs and not prompt_visible(image, box, cell):
                 return None
             # Check every echoed cell leading up to the cursor. A separate
             # proportional text run cannot satisfy this at the far end.
