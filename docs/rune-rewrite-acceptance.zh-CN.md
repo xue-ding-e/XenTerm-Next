@@ -110,6 +110,6 @@ python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh --linux-vnc
 
 - Windows 真实桌面焦点、原生输入法候选窗、跨显示器拖动和系统剪贴板。离屏测试使用真实 Rune 渲染与合成事件。
 - 更多 Linux 发行版、用户自定义登录脚本和复杂的全屏应用。实体串口、交换机 Telnet 和完整 RDP 登录尚未完成外部设备验收。
-- RDP 和 VNC 暂不支持 SSH 跳板或代理。配置了这些路由时会阻止直连。SSH、多级跳板与 SOCKS 保留独立实现。
+- VNC 已支持显式 SOCKS5、SOCKS5H 和 HTTP CONNECT 代理。VNC SSH 多级跳板的配置校验和编辑界面已接入，实际 VNC over SSH transport 仍阻止直连并待后续 worker 完成。RDP 仍不支持 SSH 跳板或代理，配置后会阻止直连。SSH、多级跳板与 SOCKS 保留独立实现。
 - 开发包无正式更新渠道。进度、重启和失败恢复使用离线测试覆盖，真实下载安装和重启需在对应发布渠道单独验证。
 - 保留 XenTerm 的自动化入口和品牌。XTerminal 的商业账号、云服务、特定字体及所有平台交互未作等同声明。
