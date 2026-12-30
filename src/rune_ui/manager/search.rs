@@ -48,7 +48,7 @@ struct ResultRow {
 }
 
 impl ProtocolPage {
-    fn for_item(item: &SessionItem) -> Self {
+    pub(super) fn for_item(item: &SessionItem) -> Self {
         match item.kind {
             SessionKind::Rdp => Self::Rdp,
             SessionKind::Vnc => Self::Vnc,

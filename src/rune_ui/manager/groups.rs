@@ -230,29 +230,34 @@ impl State {
         if let Some(old) = old {
             self.remap_group(&old, Some(&name));
         }
-        self.manager
-            .collapsed_groups
-            .remove(&BrowseScope::Group(name.clone()));
-        self.set_scope(BrowseScope::Group(name));
+        self.reveal_group(&name);
+        if self.workspace == Workspace::Manager {
+            self.set_scope(BrowseScope::Group(name));
+        }
     }
 
     fn remap_group(&mut self, old: &str, new: Option<&str>) {
-        let remap = |active: &mut BrowseScope, collapsed: &mut HashSet<BrowseScope>| {
-            let previous = BrowseScope::Group(old.into());
+        let previous = BrowseScope::Group(old.into());
+        let remap = |active: &mut BrowseScope| {
             if *active == previous {
                 *active = new
                     .map(|v| BrowseScope::Group(v.into()))
                     .unwrap_or(BrowseScope::All);
             }
+        };
+        let remap_fold = |collapsed: &mut HashSet<BrowseScope>| {
             if collapsed.remove(&previous) {
                 if let Some(value) = new {
                     collapsed.insert(BrowseScope::Group(value.into()));
                 }
             }
         };
-        remap(&mut self.browse_scope, &mut self.manager.collapsed_groups);
+        remap(&mut self.browse_scope);
+        remap_fold(&mut self.manager.collapsed_groups);
+        remap_fold(&mut self.manager.terminal_folds);
         for view in self.manager.pages.values_mut() {
-            remap(&mut view.scope, &mut view.collapsed);
+            remap(&mut view.scope);
+            remap_fold(&mut view.collapsed);
         }
     }
 
@@ -396,12 +401,16 @@ fn menu(s: &State, kit: &Kit, layers: &mut Vec<El>, target: &Target, x: f32, y: 
         s.manager.group_ui.remove = Some(t)
     })
     .danger(true);
-    let protocol = match s.protocol_page {
+    let protocol = match s.sidebar_protocol() {
         ProtocolPage::Forward => t("隧道", "tunnel"),
         page => page.label(),
     };
     let new = item(&format!("{}{protocol}", t("新建", "New ")), |s, t| {
         if let Target::Group(name) = t {
+            if s.workspace == Workspace::Terminal {
+                s.new_in_terminal_folder(name);
+                return;
+            }
             s.set_scope(BrowseScope::Group(name));
         }
         s.open_connection_editor();

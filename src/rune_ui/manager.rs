@@ -63,6 +63,7 @@ pub(super) struct Manager {
     force_tree: bool,
     pages: HashMap<ProtocolPage, PageState>,
     collapsed_groups: HashSet<BrowseScope>,
+    terminal_folds: HashSet<BrowseScope>,
     // A saved session can occur in several branches. Keep the clicked
     // occurrence separate from the list filter and batch checkboxes.
     tree_origin: Option<selection::Origin>,
@@ -96,12 +97,36 @@ impl Manager {
 }
 
 impl State {
+    // The manager can be left on a different protocol while an open tab
+    // regains focus. Its filters and table cursor belong to that page.
+    pub(super) fn sidebar_protocol(&self) -> ProtocolPage {
+        if self.workspace == Workspace::Terminal {
+            if let Some(item) = self.selected_session() {
+                return ProtocolPage::for_item(item);
+            }
+        }
+        self.protocol_page
+    }
+
+    fn tree_folds(&self) -> &HashSet<BrowseScope> {
+        match self.workspace {
+            Workspace::Manager => &self.manager.collapsed_groups,
+            Workspace::Terminal => &self.manager.terminal_folds,
+        }
+    }
+
+    fn tree_folds_mut(&mut self) -> &mut HashSet<BrowseScope> {
+        match self.workspace {
+            Workspace::Manager => &mut self.manager.collapsed_groups,
+            Workspace::Terminal => &mut self.manager.terminal_folds,
+        }
+    }
+
     fn reveal_group(&mut self, target: &str) {
         let mut current = target.to_owned();
         let mut visited = HashSet::new();
         while !current.is_empty() && visited.insert(current.clone()) {
-            self.manager
-                .collapsed_groups
+            self.tree_folds_mut()
                 .remove(&BrowseScope::Group(current.clone()));
             current = groups::display(self, &current).parent;
         }
@@ -249,7 +274,11 @@ impl State {
     }
 
     fn matches_filter(&self, item: &SessionItem, query: &str) -> bool {
-        let kind = match self.protocol_page {
+        self.matches_page(self.protocol_page, item, query)
+    }
+
+    fn matches_page(&self, page: ProtocolPage, item: &SessionItem, query: &str) -> bool {
+        let kind = match page {
             ProtocolPage::Ssh => matches!(
                 item.kind,
                 SessionKind::Ssh | SessionKind::Local | SessionKind::Serial
@@ -276,6 +305,10 @@ impl State {
 }
 
 fn saved_items(state: &State, ids: &[String]) -> Vec<SessionItem> {
+    saved_on_page(state, state.protocol_page, ids)
+}
+
+fn saved_on_page(state: &State, page: ProtocolPage, ids: &[String]) -> Vec<SessionItem> {
     let all = state
         .groups
         .iter()
@@ -286,7 +319,7 @@ fn saved_items(state: &State, ids: &[String]) -> Vec<SessionItem> {
     ids.iter()
         .filter(|id| seen.insert(id.as_str()))
         .filter_map(|id| all.get(id.as_str()))
-        .filter(|s| state.matches_filter(s, ""))
+        .filter(|s| state.matches_page(page, s, ""))
         .map(|s| (*s).clone())
         .collect()
 }

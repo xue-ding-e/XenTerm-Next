@@ -202,10 +202,10 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
         Popup::Tree => menu
             .item(entry(t("新建分组", "New group"), State::open_group_editor))
             .item(entry(t("展开全部", "Expand all"), |s| {
-                s.manager.collapsed_groups.clear()
+                s.tree_folds_mut().clear()
             }))
             .item(entry(t("折叠全部", "Collapse all"), |s| {
-                s.manager.collapsed_groups = s
+                *s.tree_folds_mut() = s
                     .groups
                     .iter()
                     .map(|g| BrowseScope::Group(g.name.clone()))

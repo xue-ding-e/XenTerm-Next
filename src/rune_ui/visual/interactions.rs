@@ -37,7 +37,7 @@ pub(super) fn click_at(rt: &mut Runtime<State>, x: f32, y: f32) {
     frames(rt);
 }
 
-fn click_label(rt: &mut Runtime<State>, scope: &str, label: &str) {
+pub(super) fn click_label(rt: &mut Runtime<State>, scope: &str, label: &str) {
     let e = rt
         .elements()
         .into_iter()

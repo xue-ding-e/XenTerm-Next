@@ -9,6 +9,7 @@ const BRANCH: f32 = 15.2;
 const INSET: f32 = 32.;
 
 fn header(state: &State, kit: &Kit, width: f32) -> El {
+    let page = state.sidebar_protocol();
     let small = width < 248.;
     let tight = width < 196.;
     let hide = |s: &mut State, tx: &mut Tx| {
@@ -35,12 +36,12 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
             .px(0.)
     };
     let collapse = collapse.key("collapse-tree");
-    let create = tool(state.protocol_page.label(), &glyphs::PLUS)
+    let create = tool(page.label(), &glyphs::PLUS)
         .on_press(State::open_connection_editor)
         .build(kit)
-        .w(if is_en() && state.protocol_page == ProtocolPage::Forward {
+        .w(if is_en() && page == ProtocolPage::Forward {
             76.
-        } else if state.protocol_page == ProtocolPage::Telnet {
+        } else if page == ProtocolPage::Telnet {
             68.
         } else {
             55.
@@ -281,10 +282,11 @@ fn leaf(
     r
 }
 
-impl Manager {
+impl State {
     fn toggle_group(&mut self, scope: &BrowseScope) {
-        if !self.collapsed_groups.remove(scope) {
-            self.collapsed_groups.insert(scope.clone());
+        let folds = self.tree_folds_mut();
+        if !folds.remove(scope) {
+            folds.insert(scope.clone());
         }
     }
 }
@@ -302,7 +304,7 @@ fn disclosure(
     let active = highlight.folder(&scope);
     let current_branch = highlight.branch == scope;
     let can_expand = !items.is_empty() || has_children;
-    let open = !state.manager.collapsed_groups.contains(&scope) && can_expand;
+    let open = !state.tree_folds().contains(&scope) && can_expand;
     let group = match &scope {
         BrowseScope::Group(name) if !crate::config::is_reserved_session_group(name) => {
             Some(name.clone())
@@ -339,11 +341,19 @@ fn disclosure(
         .focus_ring(1., -1., accent())
         .hover(Color::WHITE.alpha(0.13))
         .on_press(move |s: &mut State| {
+            // There is no filtered table in the terminal dock. Both the
+            // label and disclosure arrow fold the group in place.
+            if s.workspace == Workspace::Terminal {
+                if can_expand {
+                    s.toggle_group(&select);
+                }
+                return;
+            }
             // Repeated presses only fold the tree. Keep the current table,
             // search scope, selection and any nested folds intact.
             if can_expand && current_branch && s.browse_scope == select {
                 s.manager.tree_origin = None;
-                s.manager.toggle_group(&select);
+                s.toggle_group(&select);
                 return;
             }
             if !current_branch && s.browse_scope == select {
@@ -409,7 +419,7 @@ fn disclosure(
         )
         .side(20.)
         .skin_with(|s| s.fill(Color::BLACK))
-        .on_press(move |s: &mut State| s.manager.toggle_group(&toggle))
+        .on_press(move |s: &mut State| s.toggle_group(&toggle))
         .build(kit)
         .expanded(open)
         .key(format!("toggle-{kind}"));
@@ -457,6 +467,7 @@ fn named_branches(
         }
     }
     let max_depth = ((width - 164.).max(0.) / INDENT).floor() as usize;
+    let page = state.sidebar_protocol();
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     while let Some((group, depth, last)) = stack.pop() {
@@ -464,12 +475,12 @@ fn named_branches(
             continue;
         }
         let scope = BrowseScope::Group(group.name.clone());
-        let open = !state.manager.collapsed_groups.contains(&scope);
+        let open = !state.tree_folds().contains(&scope);
         let children = map.get(&group.name);
         let sessions = group
             .sessions
             .iter()
-            .filter(|s| state.matches_filter(s, ""))
+            .filter(|s| state.matches_page(page, s, ""))
             .cloned()
             .collect::<Vec<_>>();
         let name = if group.name == "system" {
@@ -517,29 +528,34 @@ fn named_branches(
 }
 
 pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
+    let page = state.sidebar_protocol();
     let mut tree_kit = kit.clone();
     tree_kit.c.text_muted = ink();
     let shortcuts = [
         (
             BrowseScope::Favorites,
             t("收藏", "Favorites"),
-            saved_items(state, state.store.borrow().session_favorites()),
+            saved_on_page(state, page, state.store.borrow().session_favorites()),
         ),
         (
             BrowseScope::Recent,
             t("最近", "Recent"),
-            recent_items(state),
+            saved_on_page(state, page, state.store.borrow().session_recent()),
         ),
         (
             BrowseScope::Frequent,
             t("常用", "Frequent"),
-            saved_items(state, &state.store.borrow().frequent_sessions()),
+            saved_on_page(state, page, &state.store.borrow().frequent_sessions()),
         ),
     ];
     let highlight = Highlight::resolve(state, &shortcuts);
     let root = Button::new(t("全部", "All"))
         .variant(ButtonVariant::Ghost)
         .on_press(|s: &mut State| {
+            if s.workspace == Workspace::Terminal {
+                s.manager.terminal_folds.clear();
+                return;
+            }
             s.set_scope(BrowseScope::All);
             s.clear_checks();
         })
@@ -554,10 +570,17 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     } else {
         root
     };
-    let root = root.help(t(
-        "显示全部连接，拖到这里可移出分组",
-        "Show all connections. Drop here to ungroup.",
-    ));
+    let root = root.help(if state.workspace == Workspace::Terminal {
+        t(
+            "展开所有分组，拖到这里可移出分组",
+            "Expand all groups. Drop here to ungroup.",
+        )
+    } else {
+        t(
+            "显示全部连接，拖到这里可移出分组",
+            "Show all connections. Drop here to ungroup.",
+        )
+    });
     let title = row()
         .w_full()
         .h(40.4)
@@ -590,7 +613,7 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
                 ungrouped = g
                     .sessions
                     .iter()
-                    .filter(|s| state.matches_filter(s, ""))
+                    .filter(|s| state.matches_page(page, s, ""))
                     .collect()
             }
             "system" if state.workspace == Workspace::Manager || g.sessions.is_empty() => {}

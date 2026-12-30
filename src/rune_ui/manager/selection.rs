@@ -47,9 +47,9 @@ impl<'a> Highlight<'a> {
                 .groups
                 .iter()
                 .find(|g| {
-                    g.sessions
-                        .iter()
-                        .any(|entry| entry.id == id && state.matches_filter(entry, ""))
+                    g.sessions.iter().any(|entry| {
+                        entry.id == id && state.matches_page(state.sidebar_protocol(), entry, "")
+                    })
                 })
                 .map(|g| {
                     if g.name == "default" {
@@ -79,7 +79,7 @@ impl<'a> Highlight<'a> {
         // selection. Expanding it restores the original item automatically.
         let mut ancestor = branch.clone();
         for _ in 0..=state.groups.len() {
-            if manager.collapsed_groups.contains(&ancestor) {
+            if state.tree_folds().contains(&ancestor) {
                 branch = ancestor.clone();
                 item = None;
             }

@@ -492,6 +492,58 @@ fn selection_can_move_from_a_grouped_record_to_an_ungrouped_alias() {
 }
 
 #[test]
+fn terminal_folders_toggle_without_stealing_the_manager_filter_or_row() {
+    let mut state = duplicates();
+    demo_terminal(&mut state);
+    state.connection_table.select("demo-1");
+    let mut rt = layout(state, (1440., 1040.), 1.25);
+    click(&mut rt, "dock-connections");
+    for open in [false, true, false] {
+        click(&mut rt, "tree-folder-group-Other");
+        assert_eq!(rt.find("tree-item-demo-2").is_some(), open);
+        assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+        assert_eq!(rt.state.selected.as_deref(), Some("demo-0"));
+        assert_eq!(rt.state.browse_scope, BrowseScope::Group("Lab".into()));
+        assert_eq!(rt.state.connection_table.cursor(), Some("demo-1"));
+    }
+    click(&mut rt, "tree-folder-group-Lab");
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
+    click(&mut rt, "tree-all");
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+    assert!(rt.find("tree-item-demo-2").is_some());
+    click(&mut rt, "menu-tree-trigger");
+    interactions::click_label(
+        &mut rt,
+        "menu-tree",
+        crate::i18n::t("折叠全部", "Collapse all"),
+    );
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
+    assert!(rt.find("tree-item-demo-2").is_none());
+    click(&mut rt, "show-manager");
+    assert!(rt.find("tree-item-demo-2").is_some());
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-1");
+}
+
+#[test]
+fn an_ssh_dock_keeps_its_connections_when_the_manager_browses_vnc() {
+    let mut state = duplicates();
+    demo_terminal(&mut state);
+    state.set_protocol(ProtocolPage::Vnc);
+    state.show_terminal();
+    let mut rt = layout(state, (1440., 1040.), 1.25);
+    click(&mut rt, "dock-connections");
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+    pick(&mut rt, "recent", "demo-1");
+    assert_only(&mut rt, "/branch-recent/", "tree-item-demo-1");
+    click(&mut rt, "tree-new");
+    assert!(rt.find("editor-连接设置").is_some(), "expected SSH form");
+    click(&mut rt, "editor-cancel");
+    click(&mut rt, "show-manager");
+    assert_eq!(rt.state.protocol_page, ProtocolPage::Vnc);
+    assert!(rt.find("connect-demo-0").is_none());
+}
+
+#[test]
 fn terminal_dock_does_not_highlight_recent_and_real_folder_at_once() {
     let mut state = duplicates();
     demo_terminal(&mut state);

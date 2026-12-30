@@ -475,12 +475,13 @@ impl State {
     }
 
     pub(super) fn open_connection_editor(&mut self) {
-        if self.protocol_page == ProtocolPage::Forward {
+        let page = self.sidebar_protocol();
+        if page == ProtocolPage::Forward {
             self.open_forward_editor();
             return;
         }
         let mut item = Session::new_empty();
-        (item.kind, item.port) = match self.protocol_page {
+        (item.kind, item.port) = match page {
             ProtocolPage::Telnet => (SessionKind::Telnet, 23),
             ProtocolPage::Rdp => (SessionKind::Rdp, 3389),
             ProtocolPage::Vnc => (SessionKind::Vnc, 5900),
@@ -489,12 +490,22 @@ impl State {
         if item.kind != SessionKind::Ssh {
             item.user.clear();
         }
-        if let BrowseScope::Group(name) = &self.browse_scope {
+        if self.workspace == Workspace::Terminal {
+            let store = self.store.borrow();
+            if let Some(session) = self.selected.as_deref().and_then(|id| store.get(id)) {
+                item.group.clone_from(&session.group);
+            }
+        } else if let BrowseScope::Group(name) = &self.browse_scope {
             if !crate::config::is_reserved_session_group(name) {
                 item.group = name.clone();
             }
         }
         self.editor = Editor::from_session(&item, &self.store.borrow(), false);
+    }
+
+    pub(super) fn new_in_terminal_folder(&mut self, name: String) {
+        self.open_connection_editor();
+        self.editor.group = name;
     }
 
     /// The user must still review the form before saving or testing it.
@@ -552,6 +563,9 @@ impl State {
         let new = self.editor.id.is_none();
         self.close_editor();
         self.refresh();
+        if self.workspace == Workspace::Terminal {
+            return;
+        }
         if new && !matches!(self.browse_scope, BrowseScope::Group(_)) {
             self.set_scope(BrowseScope::All);
         }
