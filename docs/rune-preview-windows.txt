@@ -1,0 +1,30 @@
+XenTerm Rune · Windows x64 内部测试版
+
+请先完整解压到可写目录，保留 xenterm.exe、xenterm-rdp.exe 和许可证。
+双击 Start-Rune-Preview.cmd。首次启动使用独立空白配置，存放在
+%LOCALAPPDATA%\XenTerm\RunePreview，重复启动会保留测试连接。
+无需管理员权限。此版本使用调试构建，未签名，不接入正式更新渠道。
+
+建议先点顶部的控制台图标，打开 CMD 或 PowerShell，确认键盘输入。
+选择设置中的简体中文或 English 可切换界面语言。
+使用测试 SSH 主机检查长行、中文输入、切换标签和缩放后的光标。
+测试文件操作时请使用专用目录。不同标签的命令草稿互相独立。
+RDP 要求系统信任服务器证书。VNC 和 RDP 暂不支持经 SSH 跳板或代理连接。
+请勿把正式配置目录复制进测试包。
+
+在解压目录打开 PowerShell 可核对版本或指定单独的测试配置目录。
+
+    .\Start-Rune-Preview.cmd --version
+    .\xenterm.exe --data-dir "$env:LOCALAPPDATA\XenTerm\RunePreview" --config-info
+    .\xenterm.exe --data-dir "$env:LOCALAPPDATA\XenTerm\RunePreview" cli help
+
+反馈时请附版本、显示缩放、重现步骤，以及脱敏后的局部画面。
+请勿发送密钥、密码、配置库、访问令牌或完整终端记录。
+
+XenTerm Rune · Windows x64 internal preview
+
+Extract the entire ZIP into a writable folder. Keep the two executables together.
+Run Start-Rune-Preview.cmd for a separate, initially empty test profile.
+Choose Settings → English. This unsigned debug build has no automatic updates.
+Use only test endpoints and files. Include the version and display scaling in
+feedback. Redact private data and never send credentials or profile files.
