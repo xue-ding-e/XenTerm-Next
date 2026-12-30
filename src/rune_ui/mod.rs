@@ -209,7 +209,6 @@ struct State {
     drag_over_group: Option<String>,
     nav_hint: Option<(&'static str, &'static str)>,
     status: String,
-    terminal_outputs: HashMap<String, String>,
     terminal_sizes: HashMap<String, (u16, u16)>,
     grid_cache: RefCell<terminal_grid::GridCache>,
     zoom: crate::core::FontZoom,
@@ -267,7 +266,6 @@ impl State {
             drag_over_group: None,
             nav_hint: None,
             status: "Rune shell ready".to_string(),
-            terminal_outputs: HashMap::new(),
             terminal_sizes: HashMap::new(),
             grid_cache: Default::default(),
             zoom: crate::core::FontZoom::new(i32::from(base)),
@@ -344,6 +342,16 @@ impl State {
         self.selected
             .as_deref()
             .and_then(|id| self.sftp_handles.get(id))
+    }
+
+    /// Inspect the text actually presented by the VT, including wrapping,
+    /// erasure and screen switches, rather than a copy of raw wire output.
+    #[cfg(test)]
+    fn visible_terminal_text(&self, id: &str) -> String {
+        self.term_buffers.get(id)
+            .and_then(|buf| buf.lock().ok())
+            .map(|buf| buf.displayed_text.join("\n"))
+            .unwrap_or_default()
     }
 
     fn active_aux(&self) -> Option<&SessionAuxState> {
@@ -570,7 +578,6 @@ impl State {
         if !self.open_tabs.iter().any(|id| id == &tab_id) {
             self.open_tabs.push(tab_id.clone());
         }
-        self.terminal_outputs.insert(tab_id.clone(), String::new());
         self.terminal_sizes.insert(tab_id.clone(), (120, 40));
         let mut buffer = terminal_grid::new_buffer(&self.store.borrow(), 40, 120);
         buffer.vt100_drawing = line_drawing;
@@ -834,18 +841,6 @@ impl State {
                         handle.send_raw(reply);
                     }
                 }
-                let output = self.terminal_outputs.entry(tab_id.to_string()).or_default();
-                output.push_str(&strip_terminal_controls(&chunk));
-                const MAX_RUNE_OUTPUT: usize = 256 * 1024;
-                if output.len() > MAX_RUNE_OUTPUT {
-                    let keep_from = output.len() - MAX_RUNE_OUTPUT;
-                    let boundary = output[keep_from..]
-                        .char_indices()
-                        .next()
-                        .map(|(offset, _)| keep_from + offset)
-                        .unwrap_or(keep_from);
-                    output.drain(..boundary);
-                }
             }
             SessionEvent::Closed(reason) => {
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
@@ -1051,7 +1046,6 @@ impl State {
         self.term_buffers.remove(&id);
         self.terminal_screens.remove(&id);
         self.grid_cache = Default::default();
-        self.terminal_outputs.remove(&id);
         self.terminal_sizes.remove(&id);
         self.zoom.take_override(&id);
         #[cfg(feature = "remote-desktop")]
@@ -1129,53 +1123,6 @@ fn local_download_dir(store: &ConfigStore) -> String {
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
         .to_string_lossy()
         .into_owned()
-}
-
-/// Keep the first Rune terminal surface readable while the full cell-grid
-/// renderer is being ported. The worker still receives and sends raw bytes.
-/// This only removes common CSI and OSC presentation sequences from the text
-/// preview, preserving line breaks, tabs and ordinary Unicode output.
-fn strip_terminal_controls(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut output = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b {
-            if bytes.get(i + 1) == Some(&b'[') {
-                i += 2;
-                while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
-                    i += 1;
-                }
-                i += usize::from(i < bytes.len());
-                continue;
-            }
-            if bytes.get(i + 1) == Some(&b']') {
-                i += 2;
-                while i < bytes.len() {
-                    if bytes[i] == 0x07 {
-                        i += 1;
-                        break;
-                    }
-                    if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        let Some(ch) = input[i..].chars().next() else {
-            break;
-        };
-        if ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control() {
-            output.push(ch);
-        }
-        i += ch.len_utf8();
-    }
-    output
 }
 
 fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit, metrics: TerminalMetrics) -> El {
@@ -1403,18 +1350,9 @@ fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
         .selected
         .as_deref()
         .and_then(|id| state.terminal_screens.get(id));
-    let active_output = state
-        .selected
-        .as_deref()
-        .and_then(|id| state.terminal_outputs.get(id))
-        .map(String::as_str)
-        .unwrap_or("");
-    let terminal_content = match active_screen {
-        Some(screen) => render_grid(state, screen, kit, metrics),
-        None => text(active_output)
-            .font(kit.ty.mono)
-            .color(kit.c.text_faint),
-    };
+    // TermBuffer is the only owner of terminal history. A second plain-text
+    // transcript cannot model cursor addressing or split VT sequences.
+    let terminal_content = active_screen.map(|screen| render_grid(state, screen, kit, metrics));
     let terminal_layout_id = state.selected.clone();
     let terminal_drag_id = state.selected.clone();
     col()
@@ -1532,7 +1470,7 @@ fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
             state.terminal_screens.insert(id.to_string(), rendered);
         })
         .on_key_preview(|state: &mut State, event, tx| state.send_terminal_key(event, tx))
-        .child(terminal_content)
+        .children(terminal_content)
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -1663,9 +1601,15 @@ mod tests {
     }
 
     #[test]
-    fn terminal_preview_removes_common_ansi_sequences_but_keeps_text() {
+    fn terminal_grid_handles_ansi_and_osc_without_printing_control_data() {
         let input = "\x1b[2J\x1b[HPS C:\\>\x1b]0;PowerShell\x07echo rune\r\n";
-        assert_eq!(strip_terminal_controls(input), "PS C:\\>echo rune\r\n");
+        let mut buffer = TermBuffer::new(5, 80);
+        for byte in input.as_bytes() {
+            buffer.ingest(std::slice::from_ref(byte));
+        }
+        let screen = buffer.render();
+        assert_eq!(buffer.displayed_text[0], "PS C:\\>echo rune");
+        assert_eq!((screen.cursor_col, screen.cursor_row), (0, 1));
     }
 
     #[test]

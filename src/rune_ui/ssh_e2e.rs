@@ -88,15 +88,17 @@ fn until_runtime(rt: &mut Runtime<State>, step: &str, predicate: impl Fn(&Runtim
         .terminal_screens
         .get(ID)
         .map(|s| (s.cursor_col, s.cursor_row));
-    let tail = rt.state.terminal_outputs.get(ID).map(|s| {
-        s.chars()
-            .rev()
-            .take(180)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect::<String>()
-    });
+    let tail = rt
+        .state
+        .visible_terminal_text(ID)
+        .trim_end()
+        .chars()
+        .rev()
+        .take(180)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
     panic!(
         "timeout {step}: status={:?}, focused={}, cursor={screen:?}, prompts={}, tail={tail:?}",
         rt.state.status,
@@ -177,9 +179,9 @@ fn check_clipboard_order(rt: &mut Runtime<State>) {
     assert!(rt.find("paste-preview").is_some());
     click(rt, "prompt-accept");
     until(rt, "bracketed paste receipt", |s| {
-        s.terminal_outputs[ID].contains("bracketed-ok") && line_is(s, "")
+        s.visible_terminal_text(ID).contains("bracketed-ok") && line_is(s, "")
     });
-    assert!(!rt.state.terminal_outputs[ID].contains("not-sent"));
+    assert!(!rt.state.visible_terminal_text(ID).contains("not-sent"));
     assert!(rt.state.layout.terminal_focus, "paste must refocus PTY");
     eprintln!("Ordered synthetic clipboard, review cancellation and bracketed paste: OK");
 }
@@ -351,7 +353,7 @@ fn real_ssh_pty_cursor_and_resize() {
     type_keys(&mut rt, "ls");
     enter(&mut rt);
     until(&mut rt, "ANSI directory output", |s| {
-        s.terminal_outputs[ID].contains("fixture.txt") && line_is(s, "")
+        s.visible_terminal_text(ID).contains("fixture.txt") && line_is(s, "")
     });
     type_keys(&mut rt, "pwd");
     until(&mut rt, "echo pwd", |s| line_is(s, "pwd"));
@@ -393,7 +395,7 @@ fn real_ssh_pty_cursor_and_resize() {
     });
     enter(&mut rt);
     until(&mut rt, "pwd output", |s| {
-        s.terminal_outputs[ID].contains("/home/demo") && line_is(s, "")
+        s.visible_terminal_text(ID).contains("/home/demo") && line_is(s, "")
     });
     check_clipboard_order(&mut rt);
     let before = element(&rt, "terminal-surface");
@@ -423,7 +425,7 @@ fn real_ssh_pty_cursor_and_resize() {
     assert!(rt.find("terminal-caret").is_none());
     rt.key(KeyEvent::from(Key::Left));
     until(&mut rt, "application cursor mode", |s| {
-        s.terminal_outputs[ID].contains("app-arrow-ok") && line_is(s, "")
+        s.visible_terminal_text(ID).contains("app-arrow-ok") && line_is(s, "")
     });
     until(&mut rt, "SFTP directory", |s| {
         s.sftp_views[ID]
@@ -452,7 +454,7 @@ fn real_ssh_pty_cursor_and_resize() {
         type_keys(&mut rt, "size");
         enter(&mut rt);
         until(&mut rt, "PTY resize acknowledged", |s| {
-            s.terminal_outputs[ID].contains(&expected) && line_is(s, "")
+            s.visible_terminal_text(ID).contains(&expected) && line_is(s, "")
         });
         let value = "x".repeat((cols as usize).saturating_sub(PROMPT.len() + 2));
         type_keys(&mut rt, &value);
@@ -547,7 +549,7 @@ fn check_two_terminals(
     type_keys(rt, "second-only");
     until(rt, "independent echo", |s| line_is(s, "second-only"));
     screenshot(rt, gpu, renderer, out, "ssh-e2e-second", PROMPT.len() + 11);
-    assert!(!rt.state.terminal_outputs[ID].contains("second-only"));
+    assert!(!rt.state.visible_terminal_text(ID).contains("second-only"));
 
     let stale = paste_request(rt, false);
     click(rt, &format!("t-{ID}"));
@@ -575,11 +577,10 @@ fn check_two_terminals(
     assert!(line_is(&rt.state, ""));
     click(rt, &format!("t-{SECOND}"));
     assert!(line_is(&rt.state, "second-only"));
-    assert!(rt
+    assert!(rt.state.term_buffers.keys().all(|id| !rt
         .state
-        .terminal_outputs
-        .values()
-        .all(|s| !s.contains("must-not-cross-tabs")));
+        .visible_terminal_text(id)
+        .contains("must-not-cross-tabs")));
     click(rt, "close-current-terminal");
     assert_eq!(rt.state.selected.as_deref(), Some(ID));
     assert_eq!(rt.state.session_aux[ID].generation, generation);
@@ -802,13 +803,13 @@ fn check_local_console(rt: &mut Runtime<State>) {
     until(rt, "Windows command prompt", |s| {
         s.selected.as_deref() == Some(id)
             && s.session_aux.get(id).is_some_and(|a| a.connected)
-            && s.terminal_outputs.get(id).is_some_and(|v| v.contains('>'))
+            && s.visible_terminal_text(id).contains('>')
     });
     assert!(rt.state.layout.terminal_focus);
     type_keys(rt, "echo RUNE^_LOCAL^_OK");
     enter(rt);
     until(rt, "ConPTY echo", |s| {
-        s.terminal_outputs[id].contains("RUNE_LOCAL_OK")
+        s.visible_terminal_text(id).contains("RUNE_LOCAL_OK")
     });
     type_keys(rt, "exit");
     enter(rt);
@@ -879,7 +880,7 @@ fn linux_openssh_bash_and_monitor() {
     type_keys(&mut rt, "ls --color=always");
     enter(&mut rt);
     until(&mut rt, "Bash ls output", |s| {
-        s.terminal_outputs[ID].contains("fixture.txt") && line_is(s, "")
+        s.visible_terminal_text(ID).contains("fixture.txt") && line_is(s, "")
     });
     type_keys(&mut rt, "pwd");
     until(&mut rt, "Bash command line", |s| line_is(s, "pwd"));
@@ -916,7 +917,7 @@ fn linux_openssh_bash_and_monitor() {
     );
     enter(&mut rt);
     until(&mut rt, "Bash pwd result", |s| {
-        line_is(s, "") && s.terminal_outputs[ID].contains("/home/demo")
+        line_is(s, "") && s.visible_terminal_text(ID).contains("/home/demo")
     });
     rt.ime(Ime::Commit("中文".into()));
     until(&mut rt, "Bash CJK input", |s| line_is(s, "中文"));
@@ -973,7 +974,7 @@ fn linux_openssh_bash_and_monitor() {
     type_keys(&mut rt, "stty size");
     enter(&mut rt);
     until(&mut rt, "Bash stty size matches the actual viewport", |s| {
-        line_is(s, "") && s.terminal_outputs[ID].contains(&expected)
+        line_is(s, "") && s.visible_terminal_text(ID).contains(&expected)
     });
     let long = format!("echo {}", "a".repeat(cols as usize - PROMPT.len() - 8));
     type_keys(&mut rt, &long);
@@ -988,6 +989,34 @@ fn linux_openssh_bash_and_monitor() {
     );
     chord(&mut rt, 'u', false);
     until(&mut rt, "Bash final prompt", |s| line_is(s, ""));
+    // 6,000 multibyte lines exceed the old transcript's 256 KiB cutoff.
+    // Require the actual VT's final row and rendered caret to survive.
+    rt.ime(Ime::Commit(
+        "printf '%05d 自动化终端输出与光标回归验证\\n' {1..6000}".into(),
+    ));
+    enter(&mut rt);
+    until(&mut rt, "large Bash UTF-8 stream", |s| {
+        line_is(s, "")
+            && s.visible_terminal_text(ID)
+                .contains("06000 自动化终端输出与光标回归验证")
+    });
+    type_keys(&mut rt, "pwd");
+    until(&mut rt, "input after UTF-8 scrollback", |s| {
+        line_is(s, "pwd")
+    });
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-linux-log",
+        PROMPT.len() + 3,
+    );
+    enter(&mut rt);
+    until(&mut rt, "Bash still responsive", |s| {
+        line_is(s, "") && s.visible_terminal_text(ID).contains("/home/demo")
+    });
+    eprintln!("Bash produced 6,000 lines of Chinese output and accepted pwd: OK");
     type_keys(&mut rt, "exit");
     enter(&mut rt);
     until(&mut rt, "OpenSSH shell exit", |s| {

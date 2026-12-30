@@ -72,6 +72,28 @@ fn mouse_pty_and_cell_coordinates_round_trip_at_each_scale() {
 }
 
 #[test]
+fn long_unicode_output_keeps_a_valid_final_prompt() {
+    let mut state = fixture();
+    let id = "demo-0";
+    let generation = state.session_aux[id].generation;
+    let buffer = terminal_grid::new_buffer(&state.store.borrow(), 24, 80);
+    state
+        .term_buffers
+        .insert(id.into(), Arc::new(Mutex::new(buffer)));
+    // A 256 KiB window starts in the middle of a three-byte character.
+    for _ in 0..17 {
+        state.apply_session_event(id, generation, SessionEvent::Output("文".repeat(5500)));
+    }
+    state.apply_session_event(id, generation, SessionEvent::Output("\r\n终端$ pwd".into()));
+    let rendered = &state.terminal_screens[id];
+    assert_eq!(rendered.cursor_col, 9);
+    assert_eq!(
+        state.term_buffers[id].lock().unwrap().displayed_text[rendered.cursor_row as usize],
+        "终端$ pwd"
+    );
+}
+
+#[test]
 fn hidden_cursor_and_blank_rows_obey_vt_position() {
     let state = fixture();
     let mut b = terminal_grid::new_buffer(&state.store.borrow(), 20, 100);

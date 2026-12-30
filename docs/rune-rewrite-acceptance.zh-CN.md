@@ -75,7 +75,7 @@ python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh
 - 输入 ssh demo@example.org:2222 等完整地址后可以打开预填表单，仍需人工检查和保存。
 
 ### 终端、资源和快捷命令
-- 终端输入、查找、滚轮回看、IME、选择、光标和安全粘贴确认已接入 Rune 视口。
+- 终端输入、查找、滚轮回看、IME、选择、光标和粘贴确认已接入 Rune 视口。每个标签保有自己的命令草稿、查找框和缩放。粘贴等待剪贴板返回期间，后续按键保持原输入顺序。
 - 资源卡片使用已有 ResourceStats 数据，支持 CPU、内存、交换分区、网卡和挂载点明细。
 - 资源状态按会话和 generation 隔离。隐藏地址时会遮蔽主机名、用户、网卡名和挂载路径。
 - 快捷命令支持搜索、分组树、折叠、新建、编辑、移动、重命名和删除。点击命令只填入终端输入框，不自动执行。
@@ -84,7 +84,7 @@ python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh
 ### 连接编辑、SFTP、隧道和远程桌面
 - 代理、初始化、跳板机和转发编辑页面按窄窗口重排，长内容独立滚动，底部操作固定。
 - Host Key、登录凭据、MFA 和粘贴确认使用 Rune Kit Dialog，并按会话和 generation 隔离。
-- SFTP 工具栏按面板宽度适配，窄窗口将次要操作放入更多菜单。传输队列支持折叠、展开、进度和错误滚动。
+- SFTP 路径栏的链条图标控制是否跟随终端目录。关闭后仍记录本标签最新的工作目录，开启时立即定位。拖放和上传使用排他创建，传输队列支持进度、失败重试和取消。
 - 隧道管理支持保存规则、动态 SOCKS5、本地转发和远程转发入口。
 - VNC worker 代码包含 RFB 握手、ServerInit、Raw framebuffer、CopyRect、键鼠、滚轮、剪贴板和断线事件。
 - RDP 登录界面使用独立 IronRDP 辅助程序。
@@ -97,7 +97,7 @@ python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh
 | 终端快捷键 | Ctrl+F 打开当前终端查找，Ctrl+Shift+F 全局搜索，Ctrl+K 在连接中心打开快速连接。Ctrl+=、Ctrl+-、Ctrl+滚轮调整当前标签字号，Ctrl+0 还原。 |
 | 终端光标 | 使用同一物理像素网格定位文字、光标、选区、IME 和 PTY。六档缩放覆盖 100%、125%、约 133%、150%、175% 和 200%，包含粗体、ANSI、中文及组合字符。检查 `visual\caret-metrics.csv` 的 54 个字形位置和 `ssh-and-sftp.log` 的实际光标坐标。 |
 | SSH 与输入 | 两条真实回环 SSH 会话连接到一次性 Paramiko 测试端。受控行编辑器只识别测试命令。检查回显、颜色、光标、缩放、备用屏幕、窗口调整、焦点、断线重连及标签切换。Windows 本地控制台通过 ConPTY 运行 CMD。 |
-| OpenSSH 与 Bash | 用 `--linux-ssh` 从 Rune、CLI 和 stdio MCP 分别访问临时 Linux 容器。检查 Bash、SFTP 目录、中文输入、系统资源、`stty size` 和关闭会话。 |
+| OpenSSH 与 Bash | 用 `--linux-ssh` 从 Rune、CLI 和 stdio MCP 分别访问临时 Linux 容器。检查 Bash、中文输入、SFTP 目录跟随及暂停、系统资源、`stty size`、6,000 行中文输出后的输入与光标和关闭会话。 |
 | Telnet | 本机 TCP 测试端验证选项协商、NAWS 尺寸、被协商报文分开的 GBK 中文、按键回传和正常关闭。 |
 | 剪贴板 | 在离屏宿主中注入测试文本，验证异步粘贴的顺序、多行确认与取消、括号粘贴编码以及切换标签后丢弃迟到回调。不会访问系统剪贴板。 |
 | SFTP | 使用内存远端文件和临时下载目录。验证打开、编辑、保存、改名、重读、确认删除、中文文件拖放、首次失败后重试、远端同名保护、下载保留两份、取消清理和 262,400 字节逐字节比对。队列截图中的失败来自故意重复上传。 |

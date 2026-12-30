@@ -95,8 +95,8 @@ fn telnet_negotiates_dimensions_and_split_chinese_text() {
     peer.write_all(&[0xd6, IAC, 251, 1]).unwrap();
     read_until(&mut peer, &[IAC, 253, 1]);
     peer.write_all(&[0xd0, 0xce, 0xc4, b'>', b' ']).unwrap();
-    wait_for(&mut rt, |s| s.terminal_outputs[ID].contains('>'));
-    assert_eq!(rt.state.terminal_outputs[ID], "中文> ");
+    wait_for(&mut rt, |s| s.visible_terminal_text(ID).contains('>'));
+    assert_eq!(rt.state.visible_terminal_text(ID).trim_end(), "中文>");
     assert_eq!(rt.state.terminal_screens[ID].cursor_col, 6);
     rt.ime(Ime::Commit("中文".to_string()));
     rt.key(KeyEvent::from(Key::Enter));
