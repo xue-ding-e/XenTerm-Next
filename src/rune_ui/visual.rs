@@ -1065,6 +1065,7 @@ fn render_connection_center() {
     for (w, h, scale, name) in [
         (2115u32, 1426u32, 1.25f32, "manager"),
         (2115, 1426, 1.25, "manager-console-hover"),
+        (2010, 1160, 1.25, "manager-console-hover-english"),
         (2010, 1160, 1.25, "manager-english"),
         (872, 640, 1.25, "compact-english"),
         (2010, 1160, 1.25, "workspace-english"),
@@ -1250,14 +1251,17 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
-        if name == "manager-console-hover" {
+        if name.starts_with("manager-console-hover") {
             let (x, y) = rt.find("menu-terminals-trigger").expect("console");
             rt.pointer_move(x, y);
             for _ in 0..90 {
                 rt.frame(1. / 60.);
             }
-            check_rect(&rt,"menu-terminals-trigger",[63.,11.,40.,43.]);
-            check_rect(&rt,"nav-tip-tooltip",[51.,68.,65.,40.]);
+            check_rect(&rt, "menu-terminals-trigger", [63., 11., 40., 43.]);
+            if name == "manager-console-hover" {
+                check_rect(&rt, "nav-tip-tooltip", [51., 68., 65., 40.]);
+            }
+            check_rect(&rt, "nav-tip-pointer", [75., 59., 16., 16.]);
         }
         let tree = rt
             .elements()
@@ -1279,6 +1283,16 @@ fn render_connection_center() {
         .unwrap();
         if name == "manager" {
             check_rendered_connection_center(&rgba, w as usize);
+        }
+        if name.starts_with("manager-console-hover") {
+            // A box-position check alone misses a left-aligned arrow inside
+            // an otherwise correctly centred tooltip. Check rendered ink too.
+            let row = &rgba[65 * w as usize * 4..66 * w as usize * 4];
+            let arrow: Vec<usize> = (43..122)
+                .filter(|&x| row[4 * x] >= 40).collect();
+            assert!((8..=14).contains(&arrow.len()), "{name}: {arrow:?}");
+            assert!((arrow[0] + arrow[arrow.len() - 1] + 1).abs_diff(166) <= 2,
+                "{name}: arrow off centre {arrow:?}");
         }
         scenes.push(serde_json::json!({"id":name,"width":w,"height":h,"scale":scale}));
     }

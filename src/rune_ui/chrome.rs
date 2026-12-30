@@ -110,9 +110,13 @@ pub(super) fn tooltip(state: &State, kit: &Kit, layers: &mut Vec<El>) {
         .open(true)
         .gutter(11.2)
         .child(
-            el().pin(Some(0.), Some(-8.), Some(0.), None)
-                .center()
-                .child(icon(&icons::TOOLTIP_ARROW, 12.8).color(color)),
+            // A pinned plain element stacks its children at the origin.
+            // Use a flex row so the pointer follows the centre in either locale.
+            row().pin(Some(0.), Some(-7.2), Some(0.), None)
+                .child(el().grow(1.))
+                .child(icon(&icons::TOOLTIP_ARROW, 12.8).key("nav-tip-pointer").color(color))
+                .child(el().grow(1.))
+                .a11y_hidden(),
         )
         .label(label)
         .render_overlay(&style, layers);
