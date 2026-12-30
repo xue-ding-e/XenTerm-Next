@@ -69,6 +69,21 @@ python3 tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /tmp
 
 Openbox 请求 320 × 240 的小窗口。脚本从已映射的 Rune 窗口读取 `WM_NORMAL_HINTS` 和实际客户区尺寸，分别核对 100%、125%、150%、200% 对应的 700 × 500、875 × 625、1050 × 750、1400 × 1000，比较首帧和稳定帧的中文标题与连接按钮，并输出 `x11-sizes.json` 和窗口图。此项独立于 Windows 离屏报告。
 
+安装 `xdotool` 后可以追加连接树操作。用独立目录保留两次运行的截图。
+
+```sh
+python3 -B tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /tmp/rune-tree --tree
+```
+
+脚本核对新建虚拟显示器的授权文件和窗口进程，再在这个显示器内发送鼠标及键盘事件。测试用 Alpha 同时出现在收藏、最近、常用和 Lab，Beta 初始在 Ops。逐步检查截图里的选中条位置、连接按钮数量和工具栏。
+
+- 依次点四处 Alpha，只有点击的入口高亮。再次点当前组收起，右侧连接列表保持不变。
+- 全选 Lab 后长按 Beta 并拖入 Lab，批量工具栏消失，只有新位置的 Beta 高亮。收起后高亮回到 Lab，展开后回到 Beta。
+- 用 Shift 选择两行，切换到 VNC 再回到 SSH，旧的批量选择和行底色都应消失。
+- 取消最后一条收藏后按回车，收藏页应保持空列表。Rune 事件测试另检查行焦点、范围起点与打开的标签。
+
+每个缩放比例的操作记录写入 `x11-sizes.json` 对应的 `tree` 数组，截图名中包含比例和操作名。只有四档全部完成才写出汇总。
+
 ### 宽窗口像素基准
 
 宽窗口另保留以下像素基准，作为布局和渲染回归检查。

@@ -2,7 +2,8 @@
 
 The Openbox rule requests an undersized client at map time. Query the live
 window's size hints and client geometry, then capture only that client.
-No input is injected, and no existing X11 or Wayland session is used.
+The default test injects no input. With --tree it additionally tests pointer
+navigation in a private Xvfb process, never on an existing desktop.
 """
 import argparse
 import json
@@ -21,7 +22,7 @@ def require(value, reason):
         raise RuntimeError(reason)
 
 
-def reserve_profile(root):
+def reserve_profile(root, tree=False):
     prefix = root / "profile"
     prefix.mkdir(mode=0o700)
     entries = [
@@ -30,10 +31,19 @@ def reserve_profile(root):
              group="Lab " + str(i % 3 + 1))
         for i in range(1, 14)
     ]
-    (prefix / "sessions.json").write_text(json.dumps({
+    config = {
         "sessions": entries, "session_recent": [s["id"] for s in entries],
         "language": "zh", "mcp_enabled": False, "defaults_rev": 999,
-    }), encoding="utf-8")
+    }
+    if tree:
+        # One connection occurs in four branches. Leave enough vertical
+        # space at minimum size for both groups and a real drag target.
+        entries[0].update(name="Alpha", group="Lab")
+        entries[1].update(name="Beta", group="Ops")
+        config.update(sessions=entries[:2], groups=["Lab", "Ops"],
+                      session_favorites=["test-1"], session_recent=["test-1"],
+                      connection_counts={"test-1": [[int(time.time()) // 86400, 2]]})
+    (prefix / "sessions.json").write_text(json.dumps(config), encoding="utf-8")
     return prefix
 
 
@@ -66,7 +76,7 @@ def check(args, scale):
     name = "window-" + str(round(100 * scale))
     with tempfile.TemporaryDirectory(prefix="rune-screen-") as tmp:
         root = Path(tmp)
-        profile = reserve_profile(root)
+        profile = reserve_profile(root, args.tree)
         env = {k: v for k, v in os.environ.items() if k in (
             "PATH", "LANG", "LC_ALL", "VK_ICD_FILENAMES", "LIBGL_ALWAYS_SOFTWARE",
         )}
@@ -158,8 +168,13 @@ def check(args, scale):
                 for area in [(187, 98, 214, 128), (515, 190, 570, 228)]:
                     box = tuple(round(x * scale) for x in area)
                     require(not delta.crop(box).getbbox(), "First-frame glyphs changed")
-                return dict(scale=scale, requested=[320, 240], hints=declared, client=geometry(),
-                            screen=image_file.name)
+                result = dict(scale=scale, requested=[320, 240], hints=declared,
+                              client=geometry(), screen=image_file.name)
+                if args.tree:
+                    from rune_native_tree import exercise
+                    result["tree"] = exercise(env, win, scale, target, trace, stable,
+                                              [server, wm, app], poll)
+                return result
             finally:
                 for process in (app, wm, server):
                     stop(process)
@@ -169,6 +184,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--tree", action="store_true",
+                        help="Also drive alias, fold and drag interactions with xdotool in Xvfb")
     args = parser.parse_args()
     results = []
     for scale in (1., 1.25, 1.5, 2.):
