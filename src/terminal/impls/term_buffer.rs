@@ -673,14 +673,13 @@ impl TermBuffer {
                         // completes it (#376).
                         self.csi_pending.push(byte);
                         self.csi_state = CsiState::Designate(byte);
-                    } else {
+                    } else if byte != 0x1b {
+                        // A repeated ESC restarts the escape. Keep just one
+                        // pending byte: a query may be consumed by this scanner
+                        // before the native parser sees the next printable.
                         display.extend(self.csi_pending.drain(..));
-                        if byte == 0x1b {
-                            self.csi_pending.push(byte);
-                        } else {
-                            display.push(byte);
-                            self.csi_state = CsiState::Normal;
-                        }
+                        display.push(byte);
+                        self.csi_state = CsiState::Normal;
                     }
                 }
                 CsiState::Designate(set) => {
@@ -761,6 +760,14 @@ impl TermBuffer {
                     }
                 }
                 CsiState::Csi => {
+                    if byte == 0x1b {
+                        // ESC abandons this unfinished sequence and starts a
+                        // fresh one, which may require a local PTY reply.
+                        self.csi_pending.clear();
+                        self.csi_pending.push(byte);
+                        self.csi_state = CsiState::Esc;
+                        continue;
+                    }
                     self.csi_pending.push(byte);
                     if (0x40..=0x7e).contains(&byte) {
                         if let Some(kind) = terminal_query(&self.csi_pending) {

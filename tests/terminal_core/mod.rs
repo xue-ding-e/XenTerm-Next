@@ -112,6 +112,33 @@ fn cjk_wrap_and_selection_copy_preserve_cells() {
 }
 
 #[test]
+fn interrupted_csi_does_not_swallow_a_cursor_query_or_shift_following_input() {
+    let mut repeated = TermBuffer::new(4, 40);
+    assert_eq!(repeated.ingest(b"abc\x1b\x1b[6nd"), b"\x1b[1;4R");
+    assert_eq!(visible(&mut repeated)[0], "abcd");
+    for (query, reply) in [
+        (b"\x1b[6n".as_slice(), b"\x1b[1;4R".as_slice()),
+        (b"\x1b[?6n", b"\x1b[?1;4R"),
+        (b"\x1b[5n", b"\x1b[0n"),
+    ] {
+        let start = b"abc\x1b[12;";
+        let input = [start.as_slice(), query, b"d"].concat();
+        for split in 0..=input.len() {
+            let mut b = TermBuffer::new(40, 120);
+            let mut output = b.ingest(&input[..split]);
+            if split == start.len() {
+                b.reflow(30, 90);
+            }
+            output.extend(b.ingest(&input[split..]));
+            assert_eq!(output, reply, "query {query:?} after split {split}");
+            assert_eq!(visible(&mut b)[0], "abcd");
+            let screen = b.render();
+            assert_eq!((screen.cursor_row, screen.cursor_col), (0, 4));
+        }
+    }
+}
+
+#[test]
 fn modes_queries_osc_guard_and_dec_lines() {
     let mut b = TermBuffer::new(4, 40);
     assert_eq!(b.ingest(b"abc\x1b[6n"), b"\x1b[1;4R");
