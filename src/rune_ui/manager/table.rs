@@ -288,7 +288,7 @@ fn memory_size(kib: u64) -> String {
     }
 }
 
-fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
+fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool, gutter: f32) -> El {
     let launch = item.id.clone();
     let edit = item.id.clone();
     let action_title = if state.session_open(&item.id) {
@@ -342,7 +342,7 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
         .h(ROW)
         .pb(HAIRLINE)
         .items_center()
-        .pr(if compact { 4. } else { 10.8 })
+        .pr(gutter + if compact { 4. } else { 10.8 })
         .gap(if compact { 4. } else { 8. })
         .child(
             el().pin(Some(0.), Some(1.6), None, Some(1.6))
@@ -354,6 +354,7 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
         .child(connect)
         .children((!compact).then_some(editor))
         .child(more)
+        .child(rule())
 }
 
 fn address(item: &SessionItem, kit: &Kit, private: bool) -> El {
@@ -384,14 +385,21 @@ fn address(item: &SessionItem, kit: &Kit, private: bool) -> El {
     cell
 }
 
-fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -> Cell {
+fn cell(
+    state: &State,
+    kit: &Kit,
+    item: &SessionItem,
+    id: &str,
+    compact: bool,
+    gutter: f32,
+) -> Cell {
     let aux = state.session_aux.get(&item.id);
     let centered = || row().w_full().center();
     match id {
         "check" => {
             let key = item.id.clone();
             let checked = state.manager.checked.contains(&key);
-            Cell::el(centered().child(checkbox(
+            Cell::el(centered().h(ROW).child(rule()).child(checkbox(
                 kit,
                 format!("{} {}", t("选择", "Select"), item.name),
                 checked,
@@ -491,15 +499,28 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
             )
         }
         "info" => Cell::el(detail_tags(state, item, aux)),
-        "operation" => Cell::el(actions(state, kit, item, compact)),
+        "operation" => Cell::el(actions(state, kit, item, compact, gutter)),
         _ => Cell::text(""),
     }
 }
 
-pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, width: f32) -> El {
+pub(super) fn connections(
+    state: &State,
+    kit: &Kit,
+    rows: Rc<Vec<SessionItem>>,
+    width: f32,
+    height: f32,
+) -> El {
     // Capture one immutable, ordered snapshot. Virtual rows, keys and cell
     // callbacks all refer to this same snapshot for the duration of a frame.
     let count = rows.len();
+    // The native list leaves a track to the right of More while the vertical
+    // scrollbar is visible. The opaque frozen cell covers the row background.
+    let gutter = if HEADER + HAIRLINE + count as f32 * ROW > height {
+        10.4
+    } else {
+        0.
+    };
     let keys = Rc::clone(&rows);
     let headings = Rc::clone(&rows);
     let context = Rc::clone(&rows);
@@ -535,8 +556,9 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     let mut head_kit = cell_kit.clone();
     head_kit.c.text_muted = Color::srgb(0xd7dade);
     head_kit.ty.ui_medium = ui(12., 540.).lh(18.);
-    let compact = width < 655.;
-    let wide = width >= 830.;
+    // Keep the protocol schema stable during a resize. On a normal desktop
+    // the two pinned edges remain available while the centre scrolls.
+    let compact = width < 408.;
     let ssh = state.protocol_page == ProtocolPage::Ssh;
     let mut table = Table::new(
         |s: &State| &s.connection_table,
@@ -557,10 +579,10 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
             .column(fixed("check", column_title("check"), CHECK))
             .column(fixed("favorite", column_title("favorite"), STAR));
     }
-    if ssh && width >= 710. {
+    if ssh {
         table = table.column(fixed("system", column_title("system"), SYSTEM));
     }
-    if wide && state.protocol_page != ProtocolPage::Vnc {
+    if state.protocol_page != ProtocolPage::Vnc {
         table = table.column(fixed("latency", column_title("latency"), LATENCY).sortable());
     }
     let name_column = TableColumn::new("name", column_title("name"))
@@ -569,12 +591,12 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     let address_column = TableColumn::new("address", column_title("address"))
         .min(120.)
         .sortable();
-    if wide && ssh && !state.connection_table.is_column_hidden("info") {
+    if ssh && !state.connection_table.is_column_hidden("info") {
         table = table
             .column(name_column.width(150.))
             .column(address_column.width(150.));
         let info = TableColumn::new("info", column_title("info")).min(115.);
-        if width >= 1130. && !state.connection_table.is_column_hidden("note") {
+        if !state.connection_table.is_column_hidden("note") {
             table = table.column(info.width(280.)).column(
                 TableColumn::new("note", column_title("note"))
                     .flex(1.)
@@ -588,7 +610,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         table = table
             .column(name_column.flex(1.))
             .column(address_column.flex(1.1));
-        if !ssh && wide && matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc) {
+        if matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc) {
             table = table.column(
                 TableColumn::new("login", column_title("login"))
                     .min(105.)
@@ -596,7 +618,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
                     .sortable(),
             );
         }
-        if state.protocol_page == ProtocolPage::Vnc && width >= 775. {
+        if state.protocol_page == ProtocolPage::Vnc {
             table = table.column(
                 TableColumn::new("display", column_title("display"))
                     .min(116.)
@@ -604,14 +626,12 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
                     .sortable(),
             );
         }
-        if wide {
-            table = table.column(
-                TableColumn::new("note", column_title("note"))
-                    .min(90.)
-                    .flex(0.75)
-                    .sortable(),
-            );
-        }
+        table = table.column(
+            TableColumn::new("note", column_title("note"))
+                .min(90.)
+                .flex(0.75)
+                .sortable(),
+        );
     }
     let style = TableStyle {
         row_height: ROW,
@@ -630,10 +650,19 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         .column(fixed(
             "operation",
             column_title("operation"),
-            operation_width(compact, is_en()),
+            operation_width(compact, is_en()) + gutter,
         ))
-        .header_cell(move |s, id, _| Some(heading(s, id, &head_kit, &headings)))
-        .cell(move |s, i, id| cell(s, &cell_kit, &rows[i], id, compact))
+        .header_cell(move |s, id, _| {
+            let cell = heading(s, id, &head_kit, &headings)
+                .h(HEADER + HAIRLINE)
+                .fill(head_kit.c.bg_base);
+            Some(if id == "operation" {
+                cell.pr(12.8 + gutter)
+            } else {
+                cell
+            })
+        })
+        .cell(move |s, i, id| cell(s, &cell_kit, &rows[i], id, compact, gutter))
         .row(move |_, i, row| {
             let id = context[i].id.clone();
             row.child(rule())
@@ -658,11 +687,12 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         .style(style)
         .zebra(false)
         .scroll_wide(true)
+        .scroll_bar_styled(scroll_style(kit).width(7.).hover_width(9.))
         .frozen_columns(usize::from(
             !compact && !state.connection_table.is_column_hidden("check"),
         ))
         .frozen_trailing_columns(1)
-        .build(state, &kit_for_table(kit))
+        .build(state, kit)
         .w_full()
         .h_full()
         .min_h(0.);
@@ -721,12 +751,6 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
             .border(HAIRLINE, boundary())
             .a11y_hidden(),
     )
-}
-
-fn kit_for_table(kit: &Kit) -> Kit {
-    let mut k = kit.clone();
-    k.c.bg_base = Color::srgb(0x15171a);
-    k
 }
 
 #[cfg(test)]

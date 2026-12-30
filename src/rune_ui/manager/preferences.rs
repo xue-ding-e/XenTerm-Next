@@ -117,7 +117,7 @@ impl State {
         self.manager.sidebar_width = pref
             .sidebar_width
             .filter(|n| n.is_finite())
-            .map(|n| n.clamp(248., 540.));
+            .map(|n| n.clamp(MIN_TREE, MAX_TREE));
         self.protocol_page = self
             .manager
             .protocols

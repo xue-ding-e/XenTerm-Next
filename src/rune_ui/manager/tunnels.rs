@@ -399,6 +399,7 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
     .key("connection-table")
     .name(t("隧道列表", "Tunnels"))
     .scroll_wide(true)
+    .scroll_bar_styled(scroll_style(kit).width(7.).hover_width(9.))
     .frozen_trailing_columns(1)
     .on_reorder(|s, _, _, _| s.persist_columns())
     .on_header_secondary_press(|s, _, p, _| s.table_menu(Popup::Columns, p.x, p.y))

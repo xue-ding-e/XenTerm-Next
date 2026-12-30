@@ -337,7 +337,7 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
     field_kit.c.text_faint = Color::srgb(0x93979c);
     let placeholder = if width < 104. {
         ""
-    } else if width < 208. {
+    } else if width < if is_en() { 190. } else { 162. } {
         t("搜索", "Search")
     } else {
         match state.protocol_page {
@@ -400,29 +400,47 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
         .gap(8.)
         .items_center();
     if collapsed {
-        bar = bar.child(
-            icon_button(t("展开连接树", "Show connection tree"), &icons::EXPAND)
-                .on_press(move |s: &mut State| {
-                    if available < 613.6 {
-                        s.manager.drawer = true;
-                    } else {
-                        s.manager.collapsed = false;
-                        s.manager.force_tree = true;
-                    }
-                })
+        let expand = move |s: &mut State| {
+            if available < 613.6 {
+                s.manager.drawer = true;
+            } else {
+                s.manager.collapsed = false;
+                s.manager.force_tree = true;
+            }
+        };
+        let button = if available >= RUNE_MIN_WINDOW_SIZE.0 - 6.4 {
+            Button::new(t("展开", "Expand"))
+                .variant(ButtonVariant::Ghost)
+                .icon(&icons::EXPAND)
+                .on_press(expand)
                 .build(kit)
-                .key("show-sidebar"),
-        );
+                .px(0.)
+                .gap(4.)
+                .w(if is_en() { 64. } else { 40. })
+        } else {
+            icon_button(t("展开连接树", "Show connection tree"), &icons::EXPAND)
+                .on_press(expand)
+                .build(kit)
+        };
+        bar = bar.child(button.key("show-sidebar"));
     }
-    let full = available >= 680.;
+    let full = available >= 540.;
+    let grouped = matches!(state.browse_scope, BrowseScope::Group(_));
+    let show_title = available >= 485. && !collapsed;
     let title = state.browse_scope.label();
-    let title_width = match state.browse_scope {
-        BrowseScope::Favorites | BrowseScope::Frequent | BrowseScope::Recent if is_en() => 64.,
-        BrowseScope::Recent | BrowseScope::Frequent => 53.6,
-        BrowseScope::All | BrowseScope::Favorites => 29.6,
-        _ => 104.,
+    let title_width = if !show_title {
+        0.
+    } else if grouped && available < 620. {
+        56.
+    } else {
+        match state.browse_scope {
+            BrowseScope::Favorites | BrowseScope::Frequent | BrowseScope::Recent if is_en() => 64.,
+            BrowseScope::Recent | BrowseScope::Frequent => 53.6,
+            BrowseScope::All | BrowseScope::Favorites => 29.6,
+            _ => 104.,
+        }
     };
-    if available >= 485. {
+    if show_title {
         bar = bar.child(
             text(title)
                 .key("current-scope")
@@ -440,7 +458,6 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     } else {
         174.
     };
-    let grouped = matches!(state.browse_scope, BrowseScope::Group(_));
     let segmented = grouped && available >= 620.;
     let scope_width = if segmented {
         112.
@@ -449,9 +466,17 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     } else {
         0.
     };
+    let expand_width = if !collapsed {
+        0.
+    } else if available < RUNE_MIN_WINDOW_SIZE.0 - 6.4 {
+        32.
+    } else if is_en() {
+        72.
+    } else {
+        48.
+    };
     let search_width =
-        (available - used - title_width - scope_width - if collapsed { 32. } else { 0. })
-            .clamp(78., 248.);
+        (available - used - title_width - scope_width - expand_width).clamp(78., 248.);
     bar = bar.child(search(state, kit, search_width));
     if grouped {
         let all = state.manager.search_all_groups;
@@ -606,7 +631,7 @@ fn sidebar_divider(left: f32, max: f32) -> El {
                 s.manager.sidebar_width = previous;
                 s.manager.resize_origin = None;
             } else if d.phase != Phase::Down {
-                s.manager.sidebar_width = Some((start + d.dx).clamp(248., max));
+                s.manager.sidebar_width = Some((start + d.dx).clamp(MIN_TREE, max));
                 if d.phase == Phase::Up {
                     s.manager.resize_origin = None;
                     if previous != s.manager.sidebar_width {
@@ -622,18 +647,25 @@ fn close_drawer(s: &mut State) {
     s.manager.drawer = false;
 }
 
-pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
-    let auto_compact = width < 890.;
+const MIN_TREE: f32 = 140.;
+const MAX_TREE: f32 = 540.;
+
+pub(super) fn workspace(state: &State, kit: &Kit, (width, height): (f32, f32)) -> El {
+    // A fractionally scaled native minimum can round down by part of a point.
+    // Only collapse on genuinely smaller embedded or transient surfaces.
+    let auto_compact = width < RUNE_MIN_WINDOW_SIZE.0 - 1.;
     let show_tree =
         !state.manager.collapsed && (!auto_compact || state.manager.force_tree && width >= 620.);
-    let max = (width - 368.).clamp(248., 540.);
-    let initial = if width < 1180. {
-        (width * 0.28).clamp(250., SIDEBAR)
-    } else {
-        SIDEBAR
-    };
+    // A narrow window constrains the effective split, never the saved width.
+    // The native workbench uses 1/5 of the window at 700 and 1536 points.
+    let max = (width - 500.).clamp(MIN_TREE, MAX_TREE);
+    let initial = (width * 0.2).ceil().clamp(MIN_TREE, MAX_TREE);
     let left = if show_tree {
-        state.manager.sidebar_width.unwrap_or(initial).min(max)
+        state
+            .manager
+            .sidebar_width
+            .unwrap_or(initial)
+            .clamp(MIN_TREE, max)
     } else {
         0.
     };
@@ -660,7 +692,13 @@ pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
         .child(if state.protocol_page == ProtocolPage::Forward {
             tunnels::table(state, kit)
         } else {
-            table::connections(state, kit, rows, width - left - 6.4)
+            table::connections(
+                state,
+                kit,
+                rows,
+                width - left - 6.4,
+                height - TITLEBAR - PROTOCOL - TOOLBAR,
+            )
         });
     col()
         .key("manager")

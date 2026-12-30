@@ -24,15 +24,35 @@ fn control(kit: &Kit, title: &str, enabled: bool, flip: impl Fn(&mut Editor) + '
         .h(32.)
         .child(text(title).font(kit.ty.ui).color(ink()))
         .child(el().grow(1.))
-        .child(
-            Switch::new(enabled)
-                .flat()
-                .label(title)
-                .hide_label()
-                .track_on_color(green())
-                .on_toggle(move |s: &mut State| flip(&mut s.editor))
-                .build(kit),
-        )
+        .child(toggle(kit, title, enabled, flip))
+}
+
+fn toggle(kit: &Kit, title: &str, enabled: bool, flip: impl Fn(&mut Editor) + 'static) -> El {
+    Switch::new(enabled)
+        .flat()
+        .label(title)
+        .hide_label()
+        .track_on_color(green())
+        .on_toggle(move |s: &mut State| flip(&mut s.editor))
+        .build(kit)
+}
+
+fn ssh_switch(
+    kit: &Kit,
+    title: &str,
+    help: &str,
+    enabled: bool,
+    flip: impl Fn(&mut Editor) + 'static,
+) -> El {
+    ssh::field(
+        title,
+        false,
+        help,
+        row()
+            .w_full()
+            .child(el().grow(1.))
+            .child(toggle(kit, title, enabled, flip)),
+    )
 }
 
 fn transport(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
@@ -63,6 +83,26 @@ fn transport(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         Some(&d.encoding),
         |e, id| e.encoding = id.to_string(),
     );
+    if d.kind == SessionKind::Ssh {
+        return col()
+            .w_full()
+            .child(ssh::field(
+                t("字符编码", "Encoding"),
+                false,
+                t(
+                    "下次连接时用于终端输入和输出",
+                    "Applies to input and output on the next connection",
+                ),
+                encoding,
+            ))
+            .child(ssh_switch(
+                kit,
+                t("VT100 线条绘制", "VT100 line drawing"),
+                "",
+                d.vt100,
+                |e| e.vt100 = !e.vt100,
+            ));
+    }
     col()
         .w_full()
         .gap(16.)
@@ -162,6 +202,8 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             row()
                 .key(format!("hop-row-{index}"))
                 .w_full()
+                .min_h(if d.kind == SessionKind::Ssh { 58. } else { 32. })
+                .children((d.kind == SessionKind::Ssh).then(rule_line))
                 .items_center()
                 .gap(4.)
                 .child(
@@ -229,7 +271,8 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     }
     let active = modes.iter().position(|mode| *mode == d.proxy_mode);
     let pick = move |editor: &mut Editor, index: usize| editor.proxy_mode = modes[index];
-    let selector = if is_en() {
+    let ssh = d.kind == SessionKind::Ssh;
+    let selector = if is_en() || ssh {
         super::form::mode_choice(
             state,
             kit,
@@ -269,27 +312,8 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             .radius(5.)
             .fill(Color::srgb(0x151515))
     };
-    let mut body =
-        col()
-            .w_full()
-            .gap(16.)
-            .child(labelled(t("代理方式", "Proxy mode"), false, 76., selector));
     let note = match d.proxy_mode {
         ProxyMode::Replace => {
-            body = body.child(labelled(
-                t("代理地址", "Proxy URL"),
-                true,
-                76.,
-                input(
-                    kit,
-                    "connection-proxy",
-                    t("代理地址", "Proxy URL"),
-                    "socks5://127.0.0.1:1080",
-                    |e| &mut e.proxy,
-                    &d.proxy,
-                    true,
-                ),
-            ));
             t("支持 SOCKS5、SOCKS5H 和 HTTP CONNECT。代理地址及认证信息会隐藏。", "Supports SOCKS5, SOCKS5H and HTTP CONNECT. The proxy address and credentials are hidden.")
         }
         ProxyMode::Keep => t(
@@ -305,14 +329,46 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             "Uses ALL_PROXY first, then all_proxy. Connects directly if neither is set.",
         ),
     };
-    body = body.child(
+    let mut body = if ssh {
+        col().w_full().child(ssh::field(
+            t("代理方式", "Proxy mode"),
+            false,
+            note,
+            selector,
+        ))
+    } else {
         col()
             .w_full()
-            .padding(10.)
-            .radius(5.)
-            .fill(Color::srgb(0x2d2d2d))
-            .child(hint(kit, note)),
-    );
+            .gap(16.)
+            .child(labelled(t("代理方式", "Proxy mode"), false, 76., selector))
+    };
+    if d.proxy_mode == ProxyMode::Replace {
+        let url = input(
+            kit,
+            "connection-proxy",
+            t("代理地址", "Proxy URL"),
+            "socks5://127.0.0.1:1080",
+            |e| &mut e.proxy,
+            &d.proxy,
+            true,
+        );
+        let name = t("代理地址", "Proxy URL");
+        body = body.child(if ssh {
+            ssh::field(name, true, "", url)
+        } else {
+            labelled(name, true, 76., url)
+        });
+    }
+    if !ssh {
+        body = body.child(
+            col()
+                .w_full()
+                .padding(10.)
+                .radius(5.)
+                .fill(Color::srgb(0x2d2d2d))
+                .child(hint(kit, note)),
+        );
+    }
     if stored && d.proxy_mode == ProxyMode::Inherit {
         body = body.child(crate::rune_ui::prompts::view::warning(
             t(
@@ -349,6 +405,14 @@ fn init(state: &State, kit: &Kit) -> El {
             kit,
             t("终端输出匹配时自动发送响应。请仅为可信主机配置规则。", "Send a response automatically when terminal output matches. Only set up rules for trusted hosts."),
         ));
+    let ssh = d.kind == SessionKind::Ssh;
+    let rule_field = |title: &str, required: bool, field: El| {
+        if ssh {
+            ssh::field(title, required, "", field)
+        } else {
+            labelled(title, required, 74., field)
+        }
+    };
     for (i, rule) in d.rules.iter().enumerate() {
         let expect = input(
             kit,
@@ -397,11 +461,10 @@ fn init(state: &State, kit: &Kit) -> El {
                                 .build(kit),
                         ),
                 )
-                .child(labelled(t("匹配文本", "Match"), true, 74., expect))
-                .child(labelled(
+                .child(rule_field(t("匹配文本", "Match"), true, expect))
+                .child(rule_field(
                     t("响应内容", "Response"),
                     rule.original.is_none(),
-                    74.,
                     reply,
                 ))
                 .child(
@@ -492,14 +555,14 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         let mut card = col()
             .w_full()
             .key(format!("tunnel-{i}"))
-            .gap(8.)
             .pb(10.)
-            .child(rule_line())
             .child(
                 row()
                     .w_full()
-                    .gap(6.)
+                    .min_h(58.)
                     .items_center()
+                    .child(rule_line())
+                    .gap(6.)
                     .child(el().w(if is_en() { 104. } else { 124. }).child(kind))
                     .child(el().grow(1.).min_w(0.).child(field(
                         "name",
@@ -519,6 +582,9 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             .child(
                 row()
                     .w_full()
+                    .min_h(58.)
+                    .items_center()
+                    .child(rule_line())
                     .gap(6.)
                     .child(el().grow(1.).min_w(0.).child(if f.kind == "dynamic" {
                         row()
@@ -549,6 +615,9 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             card = card.child(
                 row()
                     .w_full()
+                    .min_h(58.)
+                    .items_center()
+                    .child(rule_line())
                     .gap(6.)
                     .child(el().grow(1.).min_w(0.).child(field(
                         "destination",
@@ -719,8 +788,8 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     ))
 }
 
-pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
-    match state.editor.page {
+pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>, page: Section) -> El {
+    match page {
         Section::Basic => unreachable!(),
         Section::Display => display(state, kit, layer),
         Section::Transport => transport(state, kit, layer),
@@ -728,6 +797,11 @@ pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         Section::Proxy => proxy(state, kit, layer),
         Section::Init => init(state, kit),
         Section::Advanced => forwards(state, kit, layer),
+        Section::Other if state.editor.kind == SessionKind::Ssh => ssh_switch(
+            kit, t("启用 Shell 集成", "Shell integration"),
+            t("显示当前工作目录等信息。若服务器限制初始化命令，可关闭此项。","Show the working directory. Turn off if the server restricts startup commands."),
+            state.editor.integration, |e| e.integration = !e.integration,
+        ),
         Section::Other => col()
             .w_full()
             .gap(14.)

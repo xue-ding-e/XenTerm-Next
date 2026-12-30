@@ -4,8 +4,8 @@ use rune_kit::{ScrollBar, TextArea};
 const FIELD: f32 = 32.;
 const STEP: f32 = 24.;
 const SURFACE: u32 = 0x242424;
-const EDIT: u32 = 0x292929;
-const EDGE: u32 = 0x505050;
+const EDIT: u32 = 0x151515;
+const EDGE: u32 = 0x444444;
 
 pub(super) fn input(
     kit: &Kit,
@@ -77,7 +77,8 @@ pub(super) fn choice(
     let toggle = key.clone();
     let open = state.editor.choice.as_ref() == Some(&key);
     let mut select = Select::options(key, options);
-    if toggle == "section" {
+    let navigation = toggle == "section";
+    if navigation {
         let pages = state.editor.pages();
         select = select
             .icon(state.editor.page.glyph())
@@ -102,9 +103,12 @@ pub(super) fn choice(
         .max_height(240.)
         .on_toggle(move |s: &mut State| s.editor.choice = (!open).then(|| toggle.clone()))
         .on_close(|s: &mut State| s.editor.choice = None)
-        .on_choose(move |s: &mut State, value, _| {
+        .on_choose(move |s: &mut State, value, tx| {
             s.editor.choice = None;
             update(&mut s.editor, value);
+            if navigation && s.editor.kind == SessionKind::Ssh {
+                tx.scroll_key_to(ssh::anchor(s.editor.page), 0.);
+            }
         })
         .build(kit, layer)
         .h(FIELD)
@@ -146,10 +150,14 @@ pub(super) fn mode_choice(
     )
 }
 
-fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
+pub(super) fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
     let d = &state.editor;
+    let ssh = d.kind == SessionKind::Ssh;
     let stacked = narrow && is_en();
     let labelled = |name: &str, required: bool, width: f32, field: El| {
+        if ssh {
+            return ssh::field(name, required, "", field);
+        }
         if !stacked {
             return self::labelled(name, required, width, field);
         }
@@ -213,7 +221,13 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
         &d.port,
         false,
     );
-    let endpoint = if narrow {
+    let endpoint = if ssh {
+        row()
+            .w_full()
+            .gap(8.)
+            .child(el().grow(1.).min_w(0.).child(host))
+            .child(el().w(80.).child(port))
+    } else if narrow {
         col()
             .w_full()
             .gap(STEP)
@@ -237,14 +251,29 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
             )))
     };
     let label_width = if narrow { 66. } else { 46. };
-    let mut body = col()
-        .key("basic-fields")
-        .w_full()
-        .gap(STEP)
-        .child(labelled(t("分组", "Group"), false, label_width, group))
-        .child(labelled(t("名称", "Name"), true, label_width, name))
-        .child(endpoint);
-    let ssh = d.kind == SessionKind::Ssh;
+    let mut body = if ssh {
+        ssh::card()
+            .child(ssh::field(t("名称", "Name"), true, "", name))
+            .child(ssh::field(t("分组", "Group"), false, "", group).min_h(60.))
+            .child(
+                ssh::field(
+                    t("地址", "Host"),
+                    true,
+                    t("填写目标 SSH 地址和端口。", "SSH host and port"),
+                    endpoint,
+                )
+                .min_h(65.),
+            )
+    } else {
+        col()
+            .key("basic-fields")
+            .w_full()
+            .gap(STEP)
+            .child(labelled(t("分组", "Group"), false, label_width, group))
+            .child(labelled(t("名称", "Name"), true, label_width, name))
+            .child(endpoint)
+    };
+    let mut cards = col().key("basic-fields").w_full().gap(14.);
     let vnc = d.kind == SessionKind::Vnc;
     if ssh {
         let auth = match d.auth {
@@ -269,47 +298,34 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
             d.secret = TextEdit::default();
             d.reveal = false;
         };
-        let ways = if is_en() {
-            mode_choice(
-                state,
-                kit,
-                layer,
-                "auth-mode",
-                t("验证方式", "Sign in with"),
-                &labels,
-                Some(auth),
-                pick,
-            )
-        } else {
-            let mut section_kit = kit.clone();
-            section_kit.metrics.segmented = Some(rune_kit::SegmentedMetrics {
-                height: FIELD,
-                padding_x: 7.,
-                radius: 5.,
-                inset: 2.,
-                gap: 1.,
-            });
-            section_kit.segments_fit_labels = true;
-            section_kit.c.bg_base = Color::srgb(0x393939);
-            let mut ways = SegmentedControl::new(&labels, Some(auth))
-                .key("auth-mode")
-                .label(t("验证方式", "Sign in with"))
-                .flat()
-                .width(Some(304.))
-                .segment_active_tint(auth, Color::srgb(0x393939), ink())
-                .on_pick(move |s: &mut State, i, _| pick(&mut s.editor, i))
-                .build(&section_kit)
-                .h(FIELD)
-                .max_w(305.)
-                .radius(5.)
-                .fill(Color::srgb(0x151515));
-            if narrow {
-                ways = ways.w_full();
+        let ways = mode_choice(
+            state,
+            kit,
+            layer,
+            "auth-mode",
+            t("验证方式", "Sign in with"),
+            &labels,
+            Some(auth),
+            pick,
+        );
+        cards = cards.child(body);
+        let help = match d.auth {
+            Authentication::Password => t(
+                "使用登录用户和密码完成认证。",
+                "Sign in with your username and password.",
+            ),
+            Authentication::Key => t("使用 SSH 私钥登录。", "Use an SSH private key."),
+            Authentication::Interactive => {
+                t("根据服务器提示完成认证。", "Follow the server’s prompts.")
             }
-            ways
+            Authentication::Prompt => {
+                t("每次连接时输入凭据。", "Enter credentials when connecting.")
+            }
         };
-        body = body.child(labelled(t("验证方式", "Sign in with"), true, 71., ways));
+        body = ssh::card()
+            .child(ssh::field(t("验证方式", "Sign in with"), true, help, ways).min_h(84.));
     }
+    let mut paired_user = None;
     if !vnc {
         let user = input(
             kit,
@@ -320,12 +336,16 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
             &d.username,
             false,
         );
-        body = body.child(labelled(
-            t("登录用户", "Username"),
-            ssh || d.kind == SessionKind::Rdp,
-            71.,
-            user,
-        ));
+        if ssh && d.auth == Authentication::Password {
+            paired_user = Some(user);
+        } else {
+            body = body.child(labelled(
+                t("登录用户", "Username"),
+                ssh || d.kind == SessionKind::Rdp,
+                71.,
+                user,
+            ));
+        }
     }
     if ssh && d.auth == Authentication::Key {
         let keep = d.saved_inline && !d.replace_key;
@@ -428,7 +448,21 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
                 },
             )
             .fill(Color::srgb(EDIT));
-        body = body.child(labelled(title, false, 71., secret));
+        body = if let Some(user) = paired_user {
+            let pair = row()
+                .w_full()
+                .gap(8.)
+                .child(el().grow(1.).min_w(0.).child(user))
+                .child(el().grow(1.).min_w(0.).child(secret));
+            body.child(ssh::field(
+                t("登录用户 / 登录密码", "User / password"),
+                true,
+                if d.id.is_some() { placeholder } else { "" },
+                pair,
+            ))
+        } else {
+            body.child(labelled(title, false, 71., secret))
+        };
     }
     let mut note_kit = kit.clone();
     note_kit.metrics.text_area_min_height = Some(72.);
@@ -452,6 +486,11 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
                 Color::srgb(EDGE)
             },
         );
+    if ssh {
+        return cards.child(body).child(
+            ssh::card().child(ssh::field(t("主机备注", "Notes"), false, "", note).min_h(99.)),
+        );
+    }
     if stacked {
         return body.child(labelled(t("主机备注", "Notes"), false, 71., note));
     }
@@ -470,7 +509,7 @@ fn basic(state: &State, kit: &Kit, layer: &mut Vec<El>, narrow: bool) -> El {
 }
 
 impl Section {
-    fn glyph(self) -> &'static rune::Icon {
+    pub(super) fn glyph(self) -> &'static rune::Icon {
         match self {
             Section::Basic => &icons::SERVER,
             Section::Display => &icons::MONITOR,
@@ -484,12 +523,21 @@ impl Section {
     }
 }
 
-fn picker(state: &State, kit: &Kit, layer: &mut Vec<El>, horizontal: bool) -> El {
+pub(super) fn picker(state: &State, kit: &Kit, layer: &mut Vec<El>, horizontal: bool) -> El {
     if horizontal {
         let pages = state.editor.pages();
         let options = pages
             .iter()
-            .map(|p| SelectOption::new(p.id(), p.label()))
+            .map(|p| {
+                SelectOption::new(
+                    p.id(),
+                    if state.editor.kind == SessionKind::Ssh {
+                        ssh::label(*p)
+                    } else {
+                        p.label()
+                    },
+                )
+            })
             .collect::<Vec<_>>();
         return choice(
             state,
@@ -537,10 +585,18 @@ fn picker(state: &State, kit: &Kit, layer: &mut Vec<El>, horizontal: bool) -> El
         }))
 }
 
-fn footer(state: &State, kit: &Kit, compact: bool) -> El {
+pub(super) fn footer(state: &State, kit: &Kit, compact: bool) -> El {
+    let ssh = state.editor.kind == SessionKind::Ssh;
     let editing = state.editor.id.is_some();
     let testing = state.editor.probe.is_some();
     let can_test = matches!(state.editor.kind, SessionKind::Ssh | SessionKind::Telnet);
+    let (test_width, action_width) = if ssh {
+        (88., 88.)
+    } else if is_en() {
+        (68., 72.)
+    } else {
+        (80., 60.)
+    };
     let verify = Button::new(if testing {
         t("停止测试", "Stop")
     } else if can_test {
@@ -552,45 +608,56 @@ fn footer(state: &State, kit: &Kit, compact: bool) -> El {
     .on_press(State::check_draft)
     .build(kit)
     .key("editor-test")
-    .size(if is_en() { 68. } else { 80. }, FIELD);
-    let cancel = Button::new(t("取 消", "Cancel"))
+    .size(test_width, FIELD);
+    let cancel = Button::new(t(if ssh { "取消" } else { "取 消" }, "Cancel"))
         .variant(ButtonVariant::Outline)
         .on_press(State::close_editor)
         .build(kit)
         .key("editor-cancel")
-        .size(if is_en() { 72. } else { 60. }, FIELD);
+        .size(action_width, FIELD);
     let submit = action(if editing {
-        t("保 存", "Save")
+        t(if ssh { "保存" } else { "保 存" }, "Save")
     } else {
-        t("创 建", "Create")
+        t(if ssh { "创建" } else { "创 建" }, "Create")
     })
     .disabled(testing)
     .on_press(State::save_connection)
     .build(kit)
     .key("editor-save")
-    .size(if is_en() { 72. } else { 60. }, FIELD);
+    .size(action_width, FIELD);
     row()
         .key("editor-actions")
         .w_full()
-        .h(53.)
+        .h(if ssh { 61. } else { 53. })
+        .pb(if ssh { 3. } else { 0. })
         .items_center()
-        .pl(if compact {
+        .pl(if ssh {
+            16.
+        } else if compact {
             0.
         } else if is_en() {
             142.
         } else {
             104.
         })
-        .pr(8.)
-        .gap(6.)
+        .pr(if ssh { 17. } else { 8. })
+        .gap(if ssh { 8. } else { 6. })
         .child(
             el().pin(Some(0.), Some(0.), Some(0.), None)
                 .h(HAIRLINE)
                 .fill(Color::srgb(0x606060)),
         )
-        .child(verify)
+        .child(if ssh {
+            verify.fill(Color::srgb(0x060606))
+        } else {
+            verify
+        })
         .child(el().grow(1.))
-        .child(cancel)
+        .child(if ssh {
+            cancel.fill(Color::srgb(0x060606))
+        } else {
+            cancel
+        })
         .child(submit)
 }
 
@@ -603,30 +670,8 @@ fn narrow_basic(width: f32, compact: bool, english: bool) -> bool {
     available < 400.
 }
 
-pub(in crate::rune_ui) fn overlay(
-    state: &State,
-    kit: &Kit,
-    size: (f32, f32),
-    layers: &mut Vec<El>,
-) {
-    let (width, height) = size;
-    let w = (width - 30.).clamp(270., 640.);
-    let preferred = if state.editor.page == Section::Basic && state.editor.kind == SessionKind::Ssh
-    {
-        548.
-    } else {
-        464.
-    };
-    let h = (height - TITLEBAR - 20.).clamp(160., preferred);
-    let compact = w < 570. || h < 462. || state.editor.message.is_some() && h < 500.;
-    let mut menus = Vec::new();
-    let d = &state.editor;
-    let left = picker(state, kit, &mut menus, compact);
-    let form = match d.page {
-        Section::Basic => basic(state, kit, &mut menus, narrow_basic(w, compact, is_en())),
-        _ => sections::content(state, kit, &mut menus),
-    };
-    let feedback = d.message.as_ref().map(|(ok, msg)| {
+pub(super) fn feedback(state: &State, kit: &Kit) -> Option<El> {
+    state.editor.message.as_ref().map(|(ok, msg)| {
         row().key("editor-feedback").w_full().py(4.).px(8.).child(
             text(msg).w_full().wrap().font(kit.ty.ui).color(if *ok {
                 accent()
@@ -634,7 +679,31 @@ pub(in crate::rune_ui) fn overlay(
                 kit.c.danger.fg
             }),
         )
-    });
+    })
+}
+
+pub(in crate::rune_ui) fn overlay(
+    state: &State,
+    kit: &Kit,
+    size: (f32, f32),
+    layers: &mut Vec<El>,
+) {
+    let (width, height) = size;
+    if state.editor.kind == SessionKind::Ssh {
+        ssh::overlay(state, kit, size, layers);
+        return;
+    }
+    let w = (width - 30.).clamp(270., 640.);
+    let h = (height - TITLEBAR - 20.).clamp(160., 464.);
+    let compact = w < 570. || h < 462. || state.editor.message.is_some() && h < 500.;
+    let mut menus = Vec::new();
+    let d = &state.editor;
+    let left = picker(state, kit, &mut menus, compact);
+    let form = match d.page {
+        Section::Basic => basic(state, kit, &mut menus, narrow_basic(w, compact, is_en())),
+        _ => sections::content(state, kit, &mut menus, d.page),
+    };
+    let feedback = feedback(state, kit);
     let scroller = col()
         .key(format!("editor-body-{}", d.page.id()))
         .min_w(0.)

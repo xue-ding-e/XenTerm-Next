@@ -246,7 +246,8 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         .build(kit)
         .key("global-search"),
     );
-    if cx.window_width() >= 740. {
+    let show_profile = cx.window_width() >= RUNE_MIN_WINDOW_SIZE.0;
+    if show_profile {
         // Expose the actual local automation status in the badge slot.
         let enabled = state.store.borrow().mcp_enabled();
         let badge = Button::new("MCP")
@@ -303,7 +304,7 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
     let available = cx.window_width()
         - reserved
         - insets.leading
-        - if cx.window_width() >= 740. {
+        - if show_profile {
             390.
         } else if cx.window_width() >= 570. {
             295.

@@ -61,6 +61,9 @@ use crate::sftp::browser_state::SftpBrowserState;
 use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
+/// Measured by resizing the native reference window in both axes. Rune
+/// converts these logical client dimensions to the current monitor's DPI.
+const RUNE_MIN_WINDOW_SIZE: (f32, f32) = (700., 500.);
 const RUNE_WINDOW_SIZE: (f32, f32) = (1600.0, 900.0);
 use terminal_grid::Metrics as TerminalMetrics;
 
@@ -1480,7 +1483,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let kit = workbench_kit();
     let bar = chrome::titlebar(state, &kit, cx);
     let body = match state.workspace {
-        Workspace::Manager => manager::workspace(state, &kit, cx.window_width()),
+        Workspace::Manager => manager::workspace(state, &kit, cx.window_size()),
         Workspace::Terminal => workspace::view(
             state,
             &kit,
@@ -1551,6 +1554,14 @@ pub(crate) fn run() -> Result<()> {
     Ok(())
 }
 
+fn window_spec() -> AppSpec<State> {
+    AppSpec {
+        min_size: Some(RUNE_MIN_WINDOW_SIZE),
+        scenes: &[("default", |_| {})],
+        ..AppSpec::new("XenTerm", RUNE_WINDOW_SIZE, initial_state, view)
+    }
+}
+
 // Both the native executable and the offscreen SSH test use the same app,
 // including the AppHandle queue, IME handler, chrome and session runtime.
 fn build_app(store: ConfigStore) -> Result<App<State>> {
@@ -1564,11 +1575,7 @@ fn build_app(store: ConfigStore) -> Result<App<State>> {
     INITIAL_STATE.with(|slot| {
         *slot.borrow_mut() = Some((Rc::new(RefCell::new(store)), runtime));
     });
-    let spec = AppSpec::<State> {
-        scenes: &[("default", |_| {})],
-        ..AppSpec::new("XenTerm", RUNE_WINDOW_SIZE, initial_state, view)
-    };
-    let app = App::new(spec)
+    let app = App::new(window_spec())
         .titlebar(chrome::frame())
         .on_ime(|state: &mut State, event, _| state.handle_ime(event));
     let handle = app.handle();
@@ -1583,6 +1590,15 @@ fn build_app(store: ConfigStore) -> Result<App<State>> {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    #[test]
+    fn rune_window_minimum_preserves_the_workbench() {
+        let spec = window_spec();
+        let (min, max) = rune::WindowOptions::default().size_limits(spec.min_size);
+        assert_eq!(min, (700., 500.));
+        assert_eq!(max, None);
+        assert!(spec.size.0 >= min.0 && spec.size.1 >= min.1);
+    }
 
     #[test]
     fn reserved_and_empty_session_groups_are_displayed_as_default() {

@@ -5,6 +5,7 @@ use rune::{Env, Runtime};
 
 mod caret;
 mod interactions;
+mod minimum;
 
 fn fixture() -> State {
     let mut cache = ConfigFile::default();
@@ -637,9 +638,18 @@ fn manager_buttons_stay_in_bounds_across_dpi_and_widths() {
 }
 
 #[test]
-fn resource_tags_fit_inside_the_column_when_the_window_shrinks() {
-    for (width, scale) in [(1692., 1.25), (1280., 1.), (1216., 1.5)] {
-        let rt = layout(fixture(), (width, 700.), scale);
+fn resource_tags_fit_after_resizing_the_window_or_the_column() {
+    // A smaller window now scrolls a full-width information column. A
+    // deliberately narrowed column still collapses tags to a count.
+    for (width, scale, narrow) in [
+        (1692., 1.25, false), (1280., 1., false), (1216., 1.5, false),
+        (700., 1.25, false), (1280., 1., true), (1216., 1.5, true),
+    ] {
+        let mut state = fixture();
+        if narrow {
+            state.connection_table.set_column_width("info", 150.);
+        }
+        let rt = layout(state, (width, 700.), scale);
         let [x, _, w, _] = bounds(&rt, "system-tags-demo-0");
         let mut count = 0;
         let mut overflow = false;
@@ -660,7 +670,7 @@ fn resource_tags_fit_inside_the_column_when_the_window_shrinks() {
                 overflow |= text.starts_with('+');
             }
         }
-        if width > 1600. {
+        if !narrow {
             assert_eq!(count, 4);
             assert!(!overflow);
         } else {
@@ -673,6 +683,8 @@ fn resource_tags_fit_inside_the_column_when_the_window_shrinks() {
 fn editor_bounds_and_footer_are_independent_of_content() {
     for (w, h) in [
         (1344., 864.),
+        (700., 840.),
+        (700., 500.),
         (940., 622.),
         (648., 472.),
         (472., 604.),
@@ -696,14 +708,15 @@ fn editor_bounds_and_footer_are_independent_of_content() {
             let rt = layout(state, (w, h), 1.25);
             let [x, y, width, height] = bounds(&rt, "connection-editor-overlay");
             assert!(
-                (x * 2. + width - w).abs() < 1.0 && y >= 42. && y + height <= h,
+                (x * 2. + width - w).abs() < 1.0 && (y * 2. + height - h).abs() < 1.0
+                    && y >= 7.9 && y + height <= h,
                 "{w}×{h}: {x} {y} {width} {height}"
             );
             let [fx, fy, fw, fh] = bounds(&rt, "editor-actions");
             assert!(fx >= x && fx + fw <= x + width + 0.1 && (fy + fh - y - height).abs() < 0.1);
             let [sx, sy, sw, sh] = bounds(&rt, "editor-save");
             assert!(
-                (sw - 60.).abs() < 0.1
+                (sw - 88.).abs() < 0.1
                     && (sh - 32.).abs() < 0.1
                     && sy >= fy
                     && sx + sw <= fx + fw + 0.1
@@ -719,11 +732,11 @@ fn editor_bounds_and_footer_are_independent_of_content() {
                 );
             }
             if w == 1344. && page == "basic" {
-                assert_eq!([width, height], [640., 548.]);
+                assert_eq!([width, height], [820., 657.]);
                 let [_, host_y, _, _] = bounds(&rt, "connection-host");
                 let [_, port_y, _, _] = bounds(&rt, "connection-port");
                 assert_eq!(port_y, host_y);
-                assert_eq!(bounds(&rt, "connection-name")[1] + 56., host_y);
+                assert!((bounds(&rt, "connection-name")[1] + 121.5 - host_y).abs() <= 1.);
                 let note = bounds(&rt, "connection-note");
                 assert!(note[1] + note[3] < fy);
             }
@@ -1064,6 +1077,16 @@ fn render_connection_center() {
     let mut scenes = Vec::new();
     for (w, h, scale, name) in [
         (2115u32, 1426u32, 1.25f32, "manager"),
+        (700, 500, 1., "minimum"),
+        (875, 625, 1.25, "minimum-scaled"),
+        (875, 625, 1.25, "minimum-english"),
+        (875, 625, 1.25, "minimum-scrolled"),
+        (875, 625, 1.25, "minimum-collapsed"),
+        (875, 625, 1.25, "minimum-editor"),
+        (700, 840, 1., "editor-native"),
+        (700, 840, 1., "editor-native-jumps"),
+        (700, 840, 1., "editor-native-proxy"),
+        (875, 625, 1.25, "minimum-workspace"),
         (2115, 1426, 1.25, "manager-console-hover"),
         (2010, 1160, 1.25, "manager-console-hover-english"),
         (2010, 1160, 1.25, "manager-english"),
@@ -1165,6 +1188,8 @@ fn render_connection_center() {
         });
         let mut state = fixture();
         match name {
+            "minimum-editor" | "editor-native" | "editor-native-jumps" | "editor-native-proxy" => state.open_connection_editor(),
+            "minimum-workspace" => demo_terminal(&mut state),
             "settings" | "settings-english" => state.manager.popup = Some(manager::Popup::Settings),
             page if page.starts_with("integration") => {
                 {
@@ -1280,6 +1305,15 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
+        if name == "minimum-collapsed" {
+            interactions::click(&mut rt, "collapse-tree");
+        } else if name == "minimum-scrolled" {
+            minimum::scroll_data_columns(&mut rt);
+        } else if name == "editor-native-jumps" {
+            interactions::click(&mut rt, "editor-跳板机");
+        } else if name == "editor-native-proxy" {
+            interactions::click(&mut rt, "editor-代理设置");
+        }
         if name.starts_with("integration") {
             let [_, footer, _, _] = bounds(&rt, "integration-actions");
             for key in ["ai-enabled", "ai-full", "ai-credentials", "ai-commands", "ai-files", "ai-log", "ai-permission-summary"] {

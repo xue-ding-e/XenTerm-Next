@@ -10,6 +10,7 @@ use rune_kit::{glyphs, SegmentedControl, Select, SelectAppearance, SelectOption,
 
 mod form;
 mod sections;
+mod ssh;
 mod test_login;
 pub(super) use form::overlay;
 
@@ -121,6 +122,7 @@ pub(super) struct Editor {
     id: Option<String>,
     kind: SessionKind,
     page: Section,
+    ssh_viewport: Option<[f32; 4]>,
     choice: Option<String>,
     group: String,
     name: TextEdit,
@@ -216,7 +218,7 @@ impl Editor {
     fn pages(&self) -> &'static [Section] {
         use Section::*;
         match self.kind {
-            SessionKind::Ssh => &[Basic, Transport, Init, Hops, Proxy, Advanced, Other],
+            SessionKind::Ssh => &[Basic, Transport, Hops, Proxy, Other, Init, Advanced],
             SessionKind::Telnet => &[Basic, Transport, Init, Proxy, Other],
             SessionKind::Rdp => &[Basic, Display],
             SessionKind::Vnc => &[Basic, Display, Hops, Proxy],
@@ -312,7 +314,10 @@ impl Editor {
         {
             result.password = Secret::new(self.secret.text.clone());
         }
-        if matches!(self.kind, SessionKind::Ssh | SessionKind::Telnet | SessionKind::Vnc) {
+        if matches!(
+            self.kind,
+            SessionKind::Ssh | SessionKind::Telnet | SessionKind::Vnc
+        ) {
             result.encoding = self.encoding.clone();
             result.vt100_drawing = self.vt100;
             result.disable_shell_integration = !self.integration;

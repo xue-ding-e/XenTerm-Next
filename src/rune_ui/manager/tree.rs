@@ -8,18 +8,27 @@ const BRANCH: f32 = 15.2;
 const INSET: f32 = 32.;
 
 fn header(state: &State, kit: &Kit, width: f32) -> El {
-    let collapse = Button::new(t("收起", "Collapse"))
-        .icon(&icons::COLLAPSE)
-        .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| {
-            s.manager.drawer = false;
-            s.manager.collapsed = true;
-            s.manager.force_tree = false;
-        })
-        .build(kit)
-        .gap(4.)
-        .px(0.)
-        .key("collapse-tree");
+    let small = width < 248.;
+    let tight = width < 196.;
+    let hide = |s: &mut State| {
+        s.manager.drawer = false;
+        s.manager.collapsed = true;
+        s.manager.force_tree = false;
+    };
+    let collapse = if (is_en() && small) || (small && !tight) {
+        icon_button(t("收起", "Collapse"), &icons::COLLAPSE)
+            .on_press(hide)
+            .build(kit)
+    } else {
+        Button::new(t("收起", "Collapse"))
+            .icon(&icons::COLLAPSE)
+            .variant(ButtonVariant::Ghost)
+            .on_press(hide)
+            .build(kit)
+            .gap(4.)
+            .px(0.)
+    };
+    let collapse = collapse.key("collapse-tree");
     let create = tool(state.protocol_page.label(), &glyphs::PLUS)
         .on_press(State::open_connection_editor)
         .build(kit)
@@ -33,7 +42,7 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
         .px(3.)
         .gap(3.)
         .key("tree-new");
-    let group = if width < 275. || (is_en() && width < 302.) {
+    let group = if !tight && (width < 275. || (is_en() && width < 302.)) {
         icon_tool(t("新建分组", "New group"), &glyphs::FOLDER)
             .on_press(State::open_group_editor)
             .build(kit)
@@ -42,15 +51,27 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
             .on_press(State::open_group_editor)
             .build(kit)
             .gap(3.)
-            .w(if is_en() { 68. } else { 60. })
+            .w(if is_en() {
+                64.
+            } else if tight {
+                54.
+            } else {
+                60.
+            })
             .px(4.)
     };
     let controls = row()
         .w_full()
         .h(TOOLBAR)
-        .px(12.)
+        .px(if small { 8. } else { 12. })
         .items_center()
-        .gap(8.)
+        .gap(if tight {
+            2.
+        } else if small {
+            4.
+        } else {
+            8.
+        })
         .child(collapse)
         .child(el().grow(1.))
         .child(
@@ -60,7 +81,9 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
                 .key("tree-refresh"),
         )
         .child(group.key("tree-new-group"))
-        .child(create);
+        // The same new-session action is always on the main toolbar. At
+        // 140 pt leave space for the unique group controls and their labels.
+        .children((!tight).then_some(create));
     col()
         .key("tree-toolbar")
         .fill(Color::srgb(0x0b0c0e))
