@@ -930,6 +930,40 @@ fn linux_openssh_bash_and_monitor() {
     );
     chord(&mut rt, 'u', false);
     until(&mut rt, "Bash Ctrl+U clears the line", |s| line_is(s, ""));
+    type_keys(&mut rt, "cd projects");
+    enter(&mut rt);
+    until(&mut rt, "SFTP follows cd projects", |s| {
+        let view = &s.sftp_views[ID];
+        view.path == "/home/demo/projects" && view.entries.iter().any(|e| e.name == "server.txt")
+    });
+    click(&mut rt, "sftp-follow-cwd");
+    assert!(!rt.state.store.borrow().sftp_follow_cd());
+    assert!(rt.state.layout.terminal_focus);
+    type_keys(&mut rt, "cd ../");
+    rt.ime(Ime::Commit("文档".into()));
+    enter(&mut rt);
+    until(
+        &mut rt,
+        "CJK working directory reported with following disabled",
+        |s| s.sftp_views[ID].shell_directory.as_deref() == Some("/home/demo/文档"),
+    );
+    assert_eq!(rt.state.sftp_views[ID].path, "/home/demo/projects");
+    click(&mut rt, "sftp-follow-cwd");
+    until(&mut rt, "SFTP follows the latest Chinese directory", |s| {
+        let view = &s.sftp_views[ID];
+        view.path == "/home/demo/文档" && view.entries.iter().any(|e| e.name == "目录.txt")
+    });
+    type_keys(&mut rt, "cd");
+    enter(&mut rt);
+    until(&mut rt, "Bash and SFTP back at home", |s| {
+        line_is(s, "")
+            && s.sftp_views[ID].path == "/home/demo"
+            && s.sftp_views[ID]
+                .entries
+                .iter()
+                .any(|e| e.name == "fixture.txt")
+    });
+    eprintln!("SFTP follow cwd, pause, Chinese path, resume and return home: OK");
     rt.set_viewport((1360., 740.), 1.5);
     for _ in 0..4 {
         rt.frame(1. / 60.);

@@ -594,6 +594,50 @@ pub fn extract_osc7_path(text: &str) -> Option<String> {
     extract_osc7_end(text).map(|(path, _)| path)
 }
 
+/// OSC 7 may straddle any number of SSH channel reads. Retain only a partial
+/// directory notification, never neighbouring commands or terminal output.
+#[derive(Default)]
+struct DirectoryNotifications {
+    partial: String,
+}
+
+impl DirectoryNotifications {
+    fn feed(&mut self, text: &str) -> Option<String> {
+        const START: &str = "\x1b]7;file://";
+        const LIMIT: usize = 16 * 1024;
+        if self.partial.is_empty() && !text.contains('\x1b') {
+            return None;
+        }
+        let mut pending = std::mem::take(&mut self.partial);
+        let mut rest = if pending.is_empty() {
+            text
+        } else {
+            pending.push_str(text);
+            &pending
+        };
+        let mut latest = None;
+        while let Some((path, end)) = extract_osc7_end(rest) {
+            if path.starts_with('/') && path.len() <= LIMIT && !path.chars().any(char::is_control) {
+                latest = Some(path);
+            }
+            rest = &rest[end..];
+        }
+        let prefix = rest.strip_suffix('\x1b').unwrap_or(rest);
+        if let Some(pos) = prefix.rfind(START) {
+            if rest.len() - pos <= LIMIT && !prefix[pos + START.len()..].chars().any(char::is_control) {
+                self.partial.push_str(&rest[pos..]);
+                return latest;
+            }
+        }
+        if let Some(pos) = rest.rfind('\x1b') {
+            if START.starts_with(&rest[pos..]) {
+                self.partial.push_str(&rest[pos..]);
+            }
+        }
+        latest
+    }
+}
+
 /// Like [`extract_osc7_path`] but also returns the byte index just past the OSC
 /// sequence's terminator, so the caller can cut everything up to and including
 /// it — used to discard the echoed setup line (which may wrap) at connect (#98).
@@ -683,36 +727,30 @@ pub fn extract_osc_command(text: &str) -> Option<(String, std::ops::Range<usize>
     None
 }
 
-/// Percent-decode a URL path segment (e.g. `%20` → space).
+/// URL escapes represent octets, so decode them before rebuilding UTF-8.
+/// Preserve a literal plus sign in paths and leave invalid encodings alone.
 fn url_decode(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            let h1 = chars.next();
-            let h2 = chars.next();
-            match (h1, h2) {
-                (Some(a), Some(b)) => {
-                    let hex = format!("{a}{b}");
-                    if let Ok(byte) = u8::from_str_radix(&hex, 16) {
-                        result.push(byte as char);
-                    } else {
-                        result.push('%');
-                        result.push(a);
-                        result.push(b);
-                    }
-                }
-                (Some(a), None) => {
-                    result.push('%');
-                    result.push(a);
-                }
-                _ => result.push('%'),
-            }
-        } else {
-            result.push(c);
-        }
+    if !s.contains('%') {
+        return s.to_owned();
     }
-    result
+    let bytes = s.as_bytes();
+    let mut result = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = (
+                char::from(bytes[i + 1]).to_digit(16),
+                char::from(bytes[i + 2]).to_digit(16),
+            ) {
+                result.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        result.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(result).unwrap_or_else(|_| s.to_owned())
 }
 
 async fn kill_remote_process(
@@ -2215,6 +2253,7 @@ async fn run_session(
     emit_tunnel_update(&runtime_forwards, &events);
 
     let mut terminal_decoder = crate::terminal::TerminalEncoding::new(&session.encoding);
+    let mut directories = DirectoryNotifications::default();
     let mut extended_decoder = crate::terminal::TerminalEncoding::new(&session.encoding);
     let terminal_encoder = crate::terminal::TerminalEncoding::new(&session.encoding);
     let mut trigger_engine = TriggerEngine::new(&session.triggers);
@@ -2435,7 +2474,7 @@ async fn run_session(
                                     // the prompt shows and the cwd updates.
                                     if !leftover.is_empty() {
                                         let text = terminal_decoder.decode(&leftover);
-                                        if let Some(cwd) = extract_osc7_path(&text) {
+                                        if let Some(cwd) = directories.feed(&text) {
                                             let _ =
                                                 events.send(SessionEvent::CwdChanged(cwd));
                                         }
@@ -2503,24 +2542,15 @@ async fn run_session(
                         // buffer remains bounded while preserving split markers.
                         let mut text = if suppress_echo {
                             echo_buf.push_str(&chunk);
-                        if let Some(tail) = take_after_prompt_setup_done(&mut echo_buf) {
-                            suppress_echo = false;
-                            late_prompt_echo_pending = false;
-                            if let Some(cwd) = extract_osc7_path(&tail) {
-                                tracing::debug!("OSC7 cwd={:?}", cwd);
-                                let _ = events.send(SessionEvent::CwdChanged(cwd));
-                            }
-                            tail
-                        } else {
+                            if let Some(tail) = take_after_prompt_setup_done(&mut echo_buf) {
+                                suppress_echo = false;
+                                late_prompt_echo_pending = false;
+                                tail
+                            } else {
                                 bound_prompt_setup_echo(&mut echo_buf);
                                 continue; // keep buffering; show nothing yet
                             }
                         } else {
-                            // Scan for the OSC 7 CWD notification (cd-follow).
-                            if let Some(cwd) = extract_osc7_path(&chunk) {
-                                tracing::debug!("OSC7 cwd={:?}", cwd);
-                                let _ = events.send(SessionEvent::CwdChanged(cwd));
-                            }
                             let mut clean = chunk;
                             strip_pending_prompt_setup_echo(
                                 &mut clean,
@@ -2528,6 +2558,10 @@ async fn run_session(
                             );
                             clean
                         };
+
+                        if let Some(cwd) = directories.feed(&text) {
+                            let _ = events.send(SessionEvent::CwdChanged(cwd));
+                        }
 
                         // Capture commands run in the terminal via our OSC 697
                         // hook, and strip the sequence so it never reaches the
@@ -3711,6 +3745,25 @@ mod prompt_setup_echo_tests {
             &mut pending
         ));
         assert_eq!(recalled, echoed);
+    }
+
+    #[test]
+    fn directory_notifications_accept_all_splits_and_ignore_non_paths() {
+        for end in ["\x07", "\x1b\\"] {
+            let input = format!("before\x1b]7;file://node/home/demo/%E6%96%87%20A{end}after");
+            for split in 0..=input.len() {
+                let mut dirs = super::DirectoryNotifications::default();
+                let a = dirs.feed(&input[..split]);
+                let b = dirs.feed(&input[split..]);
+                assert_eq!(a.or(b).as_deref(), Some("/home/demo/文 A"), "split {split}");
+                assert!(dirs.partial.is_empty());
+            }
+        }
+        let mut dirs = super::DirectoryNotifications::default();
+        assert_eq!(dirs.feed("\x1b]7;file:///old\x07\x1b]7;file:///new\x07").as_deref(), Some("/new"));
+        assert_eq!(dirs.feed("\x1b]7;file:///path%0Adata\x07"), None);
+        assert_eq!(dirs.feed(&format!("\x1b]7;file:///{}", "d".repeat(17_000))), None);
+        assert!(dirs.partial.is_empty());
     }
 
     #[test]

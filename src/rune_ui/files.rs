@@ -132,6 +132,70 @@ enum Destination {
 }
 
 impl State {
+    pub(super) fn remember_shell_directory(&mut self, tab: &str, path: String) {
+        if !path.starts_with('/') || path.chars().any(char::is_control) {
+            return;
+        }
+        let Some(view) = self.sftp_views.get_mut(tab) else {
+            return;
+        };
+        view.shell_directory = Some(normalize_remote_path(&path));
+        self.follow_shell_directory(tab);
+    }
+
+    pub(super) fn follow_shell_directory(&mut self, tab: &str) {
+        if !self.store.borrow().sftp_follow_cd() || !self.sftp_handles.contains_key(tab) {
+            return;
+        }
+        let Some(view) = self.sftp_views.get_mut(tab) else {
+            return;
+        };
+        let Some(next) = view.shell_directory.as_ref() else {
+            return;
+        };
+        let ui = &mut view.ui;
+        if view.path.is_empty()
+            || next == &view.path
+            || ui.dialog.is_some()
+            || ui.pending_read.is_some()
+            || ui.menu.is_some()
+            || ui
+                .path
+                .as_ref()
+                .is_some_and(|e| e.focused || e.text != view.path)
+        {
+            return;
+        }
+        let next = next.clone();
+        ui.path = None;
+        ui.selected = None;
+        ui.table.reset_selection();
+        ui.collapsed = false;
+        self.navigate_sftp_for(tab, next);
+    }
+
+    fn toggle_follow_directory(&mut self, tx: &mut rune::Tx) {
+        let enabled = {
+            let mut store = self.store.borrow_mut();
+            let next = !store.sftp_follow_cd();
+            store.set_sftp_follow_cd(next);
+            if store.save().is_err() {
+                store.set_sftp_follow_cd(!next);
+                self.manager
+                    .show_notice(t("无法保存目录跟随设置。", "Could not save folder sync."));
+                return;
+            }
+            next
+        };
+        if enabled {
+            for tab in self.sftp_views.keys().cloned().collect::<Vec<_>>() {
+                self.follow_shell_directory(&tab);
+            }
+        }
+        tx.focus("terminal-surface", false);
+        tx.instant();
+    }
+
     fn files_navigate(&mut self, destination: Destination) {
         let Some(view) = self.active_sftp_view_mut() else {
             return;
@@ -179,8 +243,6 @@ impl State {
             }
         }
     }
-
-
 }
 
 fn location(view: &SftpTabState, kit: &Kit, tab: &str, width: f32) -> El {
@@ -678,6 +740,12 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
     let tab = state.selected.as_deref().unwrap_or_default();
     let drop_owner = state.active_aux().map(|a| a.generation);
     let drop_directory = view.path.clone();
+    let follow = state.store.borrow().sftp_follow_cd();
+    let label = if follow {
+        t("停止跟随终端目录", "Stop following terminal folder")
+    } else {
+        t("跟随终端目录", "Follow terminal folder")
+    };
     panel = panel
         .accepts_files({
             let ready = !view.path.is_empty();
@@ -695,13 +763,36 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
             .into();
         })
         .on_drop_files(move |s: &mut State, files, _| {
-            if drop_owner.is_some() && drop_owner == s.active_aux().map(|a| a.generation)
-                && s.active_sftp_view().is_some_and(|v| v.path == drop_directory)
+            if drop_owner.is_some()
+                && drop_owner == s.active_aux().map(|a| a.generation)
+                && s.active_sftp_view()
+                    .is_some_and(|v| v.path == drop_directory)
             {
                 s.upload_sftp_files(files);
             }
         })
-        .child(location(view, kit, tab, inner))
+        .child(
+            row()
+                .key("sftp-location")
+                .w_full()
+                .gap(6.)
+                .items_center()
+                .child(location(view, kit, tab, (inner - 32.).max(0.)))
+                .child(
+                    theme::icon_button(label, &icons::NAV_LINK)
+                        .side(26.)
+                        .skin_with(move |b| {
+                            if follow {
+                                b.icon(theme::accent()).fill(theme::selected())
+                            } else {
+                                b
+                            }
+                        })
+                        .on_press(State::toggle_follow_directory)
+                        .build(kit)
+                        .key("sftp-follow-cwd"),
+                ),
+        )
         .child(toolbar::bar(view, kit, tab, inner));
     if view.ui.searching {
         panel = panel.child(

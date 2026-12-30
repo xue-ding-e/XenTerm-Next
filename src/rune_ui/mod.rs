@@ -146,6 +146,7 @@ struct GroupItem {
 struct SftpTabState {
     ui: files::FilesUi,
     browser: SftpBrowserState,
+    shell_directory: Option<String>,
     entries: Vec<RemoteEntry>,
     path: String,
     status: String,
@@ -366,7 +367,11 @@ impl State {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        let changed = self.sftp_views.get_mut(&id).is_some_and(|view| {
+        self.navigate_sftp_for(&id, path);
+    }
+
+    fn navigate_sftp_for(&mut self, id: &str, path: String) {
+        let changed = self.sftp_views.get_mut(id).is_some_and(|view| {
             let changed = view.browser.navigate_to(&path);
             if changed {
                 view.path = view.browser.current_path().to_string();
@@ -376,7 +381,7 @@ impl State {
             changed
         });
         if changed {
-            if let Some(handle) = self.sftp_handles.get(&id) {
+            if let Some(handle) = self.sftp_handles.get(id) {
                 handle.list_dir(path);
             }
         }
@@ -865,13 +870,18 @@ impl State {
             SessionEvent::HostKeyPrompt { .. }
             | SessionEvent::CredentialPrompt { .. }
             | SessionEvent::MfaPrompt { .. } => self.enqueue_login(tab_id, event),
+            SessionEvent::CwdChanged(path) => self.remember_shell_directory(tab_id, path),
             SessionEvent::SftpEntries { path, entries } => {
                 let view = self.sftp_views.entry(tab_id.to_string()).or_default();
+                let initializing = view.path.is_empty();
                 view.prepare_listing(&path);
                 if view.browser.set_entries(&path, entries.clone()) {
                     view.path = view.browser.current_path().to_string();
                     view.entries = entries;
                     view.status.clear();
+                    if initializing {
+                        self.follow_shell_directory(tab_id);
+                    }
                 }
             }
             SessionEvent::SftpStatus(status) => {

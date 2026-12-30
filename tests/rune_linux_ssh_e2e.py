@@ -30,9 +30,11 @@ printf 'demo:%s\n' "$(head -c 32 /dev/urandom | base64)" | chpasswd
 mkdir -p /home/demo/.ssh /home/demo/projects '/home/demo/文档'
 printf '%s\n' "$TEST_PUBLIC_KEY" > /home/demo/.ssh/authorized_keys
 printf 'Rune Linux SFTP\n' > /home/demo/fixture.txt
+printf 'project\n' > /home/demo/projects/server.txt
+printf 'unicode\n' > '/home/demo/文档/目录.txt'
 cat > /home/demo/.bash_profile <<'PROFILE'
 export LANG=C.UTF-8 LC_ALL=C.UTF-8 HISTFILE=/dev/null
-PS1='demo@rune-lab:~$ '
+PS1='\u@\h:\w\$ '
 PROFILE
 chown -R demo:demo /home/demo
 ssh-keygen -q -t ed25519 -N '' -f /run/test_host
