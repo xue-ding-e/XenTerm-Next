@@ -8,7 +8,7 @@ const ROOT: &str = "demo-0";
 const RIGHT: &str = "display-right";
 const DOWN: &str = "display-down";
 
-pub(super) fn example() -> State {
+pub(in crate::rune_ui) fn example() -> State {
     let mut state = tree_selection::duplicates();
     demo_terminal(&mut state);
     state.open_tabs.truncate(1);

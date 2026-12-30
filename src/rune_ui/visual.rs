@@ -6,7 +6,7 @@ use rune::{Env, Runtime};
 mod caret;
 mod interactions;
 mod minimum;
-mod pane_layout;
+pub(super) mod pane_layout;
 mod tree_selection;
 
 fn fixture() -> State {

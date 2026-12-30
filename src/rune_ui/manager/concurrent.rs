@@ -512,6 +512,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_panes_invalidates_a_review_even_for_the_same_saved_connection() {
+        let mut state = crate::rune_ui::visual::pane_layout::example();
+        let target = state.selected_session().unwrap().clone();
+        let mut pending = HashMap::new();
+        for id in state.open_tabs.clone() {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            pending.insert(id.clone(), rx);
+            let aux = state.session_aux.entry(id.clone()).or_default();
+            aux.connected = true;
+            aux.generation = Uuid::new_v4();
+            state.handles.insert(
+                id.clone(),
+                SessionHandle {
+                    tab_id: id,
+                    commands: tx,
+                    join: state.runtime.spawn(async {}),
+                },
+            );
+        }
+        state.open_concurrent(vec![target.clone()]);
+        state
+            .manager
+            .concurrent
+            .as_mut()
+            .unwrap()
+            .input
+            .replace_text("pwd");
+        state.review_concurrent();
+        assert!(state.manager.concurrent.as_ref().unwrap().review.is_some());
+        state.select(target.id.clone());
+        state.submit_concurrent();
+        assert!(state.manager.concurrent.as_ref().unwrap().message.is_some());
+        assert!(pending.values_mut().all(|rx| rx.try_recv().is_err()));
+
+        state.review_concurrent();
+        state.submit_concurrent();
+        for (tab, rx) in &mut pending {
+            if tab == &target.id {
+                assert!(
+                    matches!(rx.try_recv(),Ok(crate::session::protocol::SessionCommand::RawInput(raw)) if raw==b"pwd\r")
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn confirmation_requires_the_reviewed_input_targets_and_generations() {
         let review = Review {
             command: "pwd".into(),
