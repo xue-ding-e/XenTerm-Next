@@ -1097,6 +1097,9 @@ fn render_connection_center() {
         (700, 840, 1., "editor-native"),
         (700, 840, 1., "editor-native-jumps"),
         (700, 840, 1., "editor-native-proxy"),
+        (875, 625, 1.25, "editor-transport"),
+        (875, 625, 1.25, "editor-direct"),
+        (875, 625, 1.25, "editor-options-english"),
         (875, 625, 1.25, "minimum-workspace"),
         (2115, 1426, 1.25, "manager-console-hover"),
         (2010, 1160, 1.25, "manager-console-hover-english"),
@@ -1203,6 +1206,7 @@ fn render_connection_center() {
         let mut state = fixture();
         match name {
             "minimum-editor" | "editor-native" | "editor-native-jumps" | "editor-native-proxy" => state.open_connection_editor(),
+            "editor-transport" | "editor-direct" | "editor-options-english" => state.open_connection_editor(),
             "minimum-workspace" => demo_terminal(&mut state),
             "settings" | "settings-english" => state.manager.popup = Some(manager::Popup::Settings),
             page if page.starts_with("integration") => {
@@ -1340,6 +1344,13 @@ fn render_connection_center() {
             interactions::click(&mut rt, "editor-跳板机");
         } else if name == "editor-native-proxy" {
             interactions::click(&mut rt, "editor-代理设置");
+        } else if name == "editor-transport" {
+            interactions::click(&mut rt, "editor-连接设置");
+        } else if name == "editor-direct" {
+            interactions::click(&mut rt, "editor-代理设置");
+            interactions::click(&mut rt, "ssh-disable-proxy");
+        } else if name == "editor-options-english" {
+            interactions::click(&mut rt, "editor-其他设置");
         }
         if name.starts_with("integration") {
             let [_, footer, _, _] = bounds(&rt, "integration-actions");

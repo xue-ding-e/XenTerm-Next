@@ -86,8 +86,9 @@ fn transport(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     if d.kind == SessionKind::Ssh {
         return col()
             .w_full()
+            .child(options::timeouts(state, kit))
             .child(ssh::field(
-                t("字符编码", "Encoding"),
+                t("终端显示编码", "Terminal encoding"),
                 false,
                 t(
                     "下次连接时用于终端输入和输出",
@@ -259,6 +260,54 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             .is_some_and(|s| !s.proxy.is_empty())
     });
     let vnc = d.kind == SessionKind::Vnc;
+    let direct = d.kind == SessionKind::Ssh && d.ssh_settings.direct;
+    let disable_proxy = || {
+        let label = t("禁用代理", "Disable proxy");
+        let explicit = d.proxy_mode != ProxyMode::Inherit && !direct;
+        let note = if explicit {
+            t(
+                "已选择显式代理。要禁用代理，请先选择“跟随环境”。",
+                "Choose Environment before disabling proxies for this connection.",
+            )
+        } else {
+            t(
+                "忽略系统代理环境变量，保留跳板链。",
+                "Ignore environment proxies. Keep the jump chain.",
+            )
+        };
+        ssh::field(
+            label,
+            false,
+            note,
+            row().w_full().child(el().grow(1.)).child(
+                Switch::new(direct)
+                    .flat()
+                    .label(label)
+                    .hide_label()
+                    .disabled(explicit)
+                    .track_on_color(green())
+                    .on_toggle(|s: &mut State| {
+                        s.editor.ssh_settings.direct = !s.editor.ssh_settings.direct;
+                        s.editor.choice = None;
+                    })
+                    .build(kit)
+                    .key("ssh-disable-proxy"),
+            ),
+        )
+    };
+    if direct {
+        let mut body = col().w_full().child(disable_proxy());
+        if stored {
+            body = body.child(crate::rune_ui::prompts::view::warning(
+                t(
+                    "保存会移除这条连接原有的代理地址和凭据。取消编辑可保留原设置。",
+                    "Saving removes this connection’s saved proxy and credentials. Cancel the edit to keep them.",
+                ),
+                false, kit,
+            ));
+        }
+        return body;
+    }
     let mut modes = vec![ProxyMode::Inherit, ProxyMode::Replace];
     let mut labels = if vnc {
         vec![t("直连", "Direct"), t("自定义", "Custom")]
@@ -359,7 +408,9 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             labelled(name, true, 76., url)
         });
     }
-    if !ssh {
+    if ssh {
+        body = body.child(disable_proxy());
+    } else {
         body = body.child(
             col()
                 .w_full()
@@ -797,11 +848,19 @@ pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>, page: Secti
         Section::Proxy => proxy(state, kit, layer),
         Section::Init => init(state, kit),
         Section::Advanced => forwards(state, kit, layer),
-        Section::Other if state.editor.kind == SessionKind::Ssh => ssh_switch(
-            kit, t("启用 Shell 集成", "Shell integration"),
-            t("显示当前工作目录等信息。若服务器限制初始化命令，可关闭此项。","Show the working directory. Turn off if the server restricts startup commands."),
-            state.editor.integration, |e| e.integration = !e.integration,
-        ),
+        Section::Other if state.editor.kind == SessionKind::Ssh => col()
+            .w_full()
+            .child(options::terminal(state, kit, layer))
+            .child(ssh_switch(
+                kit,
+                t("启用 Shell 集成", "Shell integration"),
+                t(
+                    "显示当前工作目录等信息。若服务器限制初始化命令，可关闭此项。",
+                    "Show the working directory. Turn off if the server restricts startup commands.",
+                ),
+                state.editor.integration,
+                |e| e.integration = !e.integration,
+            )),
         Section::Other => col()
             .w_full()
             .gap(14.)

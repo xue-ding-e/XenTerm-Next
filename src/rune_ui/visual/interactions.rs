@@ -254,6 +254,61 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
 }
 
 #[test]
+fn explicit_ssh_proxy_cannot_be_cleared_by_toggling_direct() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = isolated_fixture(dir.path());
+    let address = "socks5://local-test.invalid:9050";
+    state.store.borrow_mut().cache.sessions[0].proxy = address.into();
+    let mut rt = layout(state, (700., 500.), 1.25);
+    click(&mut rt, "edit-demo-0");
+    click(&mut rt, "editor-代理设置");
+    let [x, y, w, h] = bounds(&rt, "ssh-disable-proxy");
+    click_at(&mut rt, x + w / 2., y + h / 2.);
+    click(&mut rt, "editor-save");
+    assert!(!rt.state.editor.open);
+    let store = rt.state.store.borrow();
+    let saved = store.get("demo-0").unwrap();
+    assert!(!saved.ssh_options.disable_proxy);
+    assert_eq!(saved.proxy, address);
+}
+
+#[test]
+fn ssh_editor_saves_transport_fields_and_keeps_the_original_on_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = isolated_fixture(dir.path());
+    let mut rt = layout(state, (700., 500.), 1.25);
+    click(&mut rt, "edit-demo-0");
+    click(&mut rt, "editor-连接设置");
+    for (key, value) in [("ssh-connect-timeout", "6000"), ("ssh-keepalive", "4500")] {
+        click(&mut rt, key);
+        for digit in value.chars() {
+            rt.key(KeyEvent::from(Key::Text(digit.to_string())));
+        }
+        frames(&mut rt);
+    }
+    click(&mut rt, "editor-代理设置");
+    click(&mut rt, "ssh-disable-proxy");
+    click(&mut rt, "editor-其他设置");
+    click(&mut rt, "ssh-terminal-type-trigger");
+    click_label(&mut rt, "ssh-terminal-type", "screen");
+    click(&mut rt, "editor-save");
+    assert!(!rt.state.editor.open);
+    let read = |rt: &Runtime<State>| {
+        rt.state.store.borrow().get("demo-0").unwrap().ssh_options.clone()
+    };
+    let saved = read(&rt);
+    assert_eq!(saved.term, "screen");
+    assert_eq!(saved.connect_timeout_ms, Some(6000));
+    assert_eq!(saved.keepalive_ms, Some(4500));
+    assert!(saved.disable_proxy);
+    click(&mut rt, "edit-demo-0");
+    click(&mut rt, "editor-代理设置");
+    click(&mut rt, "ssh-disable-proxy");
+    click(&mut rt, "editor-cancel");
+    assert_eq!(read(&rt), saved);
+}
+
+#[test]
 fn automation_dialog_copies_only_launch_arguments_and_commits_on_save() {
     let directory = tempfile::tempdir().unwrap();
     let s = isolated_fixture(directory.path());

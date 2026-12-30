@@ -9,6 +9,7 @@ use rune::{icon, ScrollSpec};
 use rune_kit::{glyphs, SegmentedControl, Select, SelectAppearance, SelectOption, Switch};
 
 mod form;
+mod options;
 mod sections;
 mod ssh;
 mod test_login;
@@ -123,6 +124,7 @@ pub(super) struct Editor {
     kind: SessionKind,
     page: Section,
     ssh_viewport: Option<[f32; 4]>,
+    ssh_settings: options::Draft,
     choice: Option<String>,
     group: String,
     name: TextEdit,
@@ -171,6 +173,7 @@ impl Editor {
             open: true,
             id: editing.then(|| session.id.clone()),
             kind: session.kind,
+            ssh_settings: options::Draft::from(&session.ssh_options),
             group: session.group.clone(),
             name: TextEdit::new(&session.name),
             host: TextEdit::new(&session.host),
@@ -257,6 +260,11 @@ impl Editor {
                 "Enter a port from 1 to 65535.",
             ))?;
         result.kind = self.kind;
+        result.ssh_options = if self.kind == SessionKind::Ssh {
+            self.ssh_settings.options()?
+        } else {
+            Default::default()
+        };
         result.remote_display = self.display;
         result.name = self.name.text.trim().to_owned();
         result.group = self.group.clone();
@@ -380,6 +388,12 @@ impl Editor {
             )
             .into());
         }
+        result.validate_ssh_options().map_err(|_| {
+            t(
+                "请检查 SSH 连接设置和代理方式。",
+                "Check the SSH connection and proxy settings.",
+            )
+        })?;
         SessionDraft::from_session(&result)
             .validate()
             .map_err(|_| t("请检查主机地址与端口。", "Check the host and port."))?;
