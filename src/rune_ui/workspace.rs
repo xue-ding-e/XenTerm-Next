@@ -57,6 +57,11 @@ impl Default for Layout {
 }
 
 impl Layout {
+    pub(super) fn hide_connections(&mut self) {
+        if self.left == Left::Connections {
+            self.left = Left::None;
+        }
+    }
     #[cfg(test)]
     pub(super) fn preview_shortcuts(&mut self) {
         self.right = Right::Shortcuts;
@@ -90,10 +95,15 @@ impl Layout {
                 monitor = 0.;
             }
         }
-        let capacity = if available < 290. {
-            (room - 168. - HANDLE).max(0.)
-        } else {
+        // Only the dividers for visible panes consume space. At 700 pt this
+        // leaves a full 290 pt dock and a 340 pt terminal. Counting a second
+        // handle used to make the terminal shrink abruptly by 70 pt.
+        let capacity = if files > 0. && monitor > 0. {
             available
+        } else {
+            (room - HANDLE - 340.)
+                .max(290.)
+                .min((room - HANDLE - 168.).max(0.))
         };
         if files > 0. && monitor > 0. {
             monitor = monitor.min(capacity - 290.).max(290.);
@@ -169,7 +179,10 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
                 t("文件管理", "Files"),
                 visible && s.layout.files_active(),
             )
-            .on_press(move |s: &mut State| s.layout.left(Left::Files, visible))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.layout.left(Left::Files, visible);
+                tx.focus("terminal-surface", false);
+            })
             .build(kit)
             .key("dock-files"),
         );
@@ -181,7 +194,10 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
             t("连接列表", "Connections"),
             visible && s.layout.left == Left::Connections,
         )
-        .on_press(move |s: &mut State| s.layout.left(Left::Connections, visible))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.layout.left(Left::Connections, visible);
+            tx.focus("terminal-surface", false);
+        })
         .build(kit)
         .key("dock-connections"),
     )
@@ -193,7 +209,9 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
             s.active_aux().is_some_and(|aux| aux.show_command),
         )
         .on_press(|s: &mut State, tx: &mut Tx| {
-            let Some(aux) = s.active_aux_mut() else { return };
+            let Some(aux) = s.active_aux_mut() else {
+                return;
+            };
             aux.show_command = !aux.show_command;
             if aux.show_command {
                 tx.focus_in("command-input", "input", true)
@@ -250,7 +268,10 @@ fn right_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
                     t(key, english),
                     visible && s.layout.right == choice,
                 )
-                .on_press(move |s: &mut State| s.layout.right(choice, visible))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.layout.right(choice, visible);
+                    tx.focus("terminal-surface", false);
+                })
                 .build(kit)
                 .key(format!("dock-{key}")),
             );
@@ -307,7 +328,9 @@ fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
 
 impl State {
     pub(super) fn toggle_find(&mut self, tx: &mut Tx) {
-        let Some(aux) = self.active_aux_mut() else { return };
+        let Some(aux) = self.active_aux_mut() else {
+            return;
+        };
         if aux.find_edit.take().is_none() {
             aux.find_edit = Some(TextEdit::default());
             tx.focus_in("terminal-find", "input", true);
@@ -383,7 +406,8 @@ fn find_box(edit: &TextEdit, generation: uuid::Uuid, kit: &Kit) -> El {
         .placeholder(t("查找终端输出", "Find in terminal"))
         .text_style(kit.ty.ui)
         .on_edit_opt(move |s: &mut State| {
-            s.active_aux_mut().filter(|a| a.generation == generation)
+            s.active_aux_mut()
+                .filter(|a| a.generation == generation)
                 .and_then(|a| a.find_edit.as_mut())
         })
         .on_key_preview(|s: &mut State, e, tx| match e.key {
@@ -442,7 +466,8 @@ fn composer(aux: &SessionAuxState, kit: &Kit) -> El {
         .label(t("命令", "Command"))
         .text_style(kit.ty.mono)
         .on_edit_opt(move |s: &mut State| {
-            s.active_aux_mut().filter(|a| a.generation == generation)
+            s.active_aux_mut()
+                .filter(|a| a.generation == generation)
                 .map(|a| &mut a.command_edit)
         })
         .on_key_preview(|s: &mut State, e, tx| match e.key {
@@ -504,7 +529,9 @@ fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
         .fill(term_kit.c.bg_deep)
         .child(secondary_bar(state, kit, desktop))
         .children(state.active_aux().filter(|_| !desktop).and_then(|a| {
-            a.find_edit.as_ref().map(|edit| find_box(edit, a.generation, kit))
+            a.find_edit
+                .as_ref()
+                .map(|edit| find_box(edit, a.generation, kit))
         }))
         .child(
             col()
@@ -669,7 +696,7 @@ pub(super) fn view(
     }
     if l > 0. && !desktop {
         let panel = if state.layout.left == Left::Connections {
-            manager::terminal_sidebar(state, kit)
+            manager::terminal_sidebar(state, kit, l)
         } else {
             files::panel(state, kit, l)
         };

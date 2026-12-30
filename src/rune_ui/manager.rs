@@ -719,6 +719,6 @@ pub(super) fn workspace(state: &State, kit: &Kit, (width, height): (f32, f32)) -
         )
 }
 
-pub(super) fn terminal_sidebar(state: &State, kit: &Kit) -> El {
-    tree::sidebar(state, kit, 300.)
+pub(super) fn terminal_sidebar(state: &State, kit: &Kit, width: f32) -> El {
+    tree::sidebar(state, kit, width)
 }

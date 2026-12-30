@@ -1,7 +1,7 @@
 use super::*;
 use theme::TOOL;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Action {
     Home,
     Back,
@@ -205,7 +205,8 @@ pub(super) fn bar(view: &SftpTabState, kit: &Kit, tab: &str, width: f32) -> El {
         tools = tools.child(
             button
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| action.run(s, tx))
-                .build(kit),
+                .build(kit)
+                .key(format!("sftp-tool-{action:?}")),
         );
     }
     if visible < ACTIONS.len() {

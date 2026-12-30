@@ -10,7 +10,12 @@ const INSET: f32 = 32.;
 fn header(state: &State, kit: &Kit, width: f32) -> El {
     let small = width < 248.;
     let tight = width < 196.;
-    let hide = |s: &mut State| {
+    let hide = |s: &mut State, tx: &mut Tx| {
+        if s.workspace == Workspace::Terminal {
+            s.layout.hide_connections();
+            tx.focus("terminal-surface", false);
+            return;
+        }
         s.manager.drawer = false;
         s.manager.collapsed = true;
         s.manager.force_tree = false;
@@ -194,6 +199,7 @@ fn leaf(
             if s.workspace == Workspace::Terminal {
                 if s.open_tabs.contains(&id) {
                     s.select(id.clone());
+                    tx.focus("terminal-surface", false);
                 }
             } else {
                 s.manager.drawer = false;

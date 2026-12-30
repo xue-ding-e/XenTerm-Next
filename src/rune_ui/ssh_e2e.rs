@@ -965,6 +965,72 @@ fn linux_openssh_bash_and_monitor() {
                 .any(|e| e.name == "fixture.txt")
     });
     eprintln!("SFTP follow cwd, pause, Chinese path, resume and return home: OK");
+    // Repeat on the measured native minimum. Both the text and the caret
+    // come from this OpenSSH PTY. The foreground app is never touched.
+    rt.set_viewport((700., 500.), 1.25);
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+        rt.settle_all();
+    }
+    assert!(rt.find("left-dock").is_some());
+    assert!(rt.find("right-dock").is_none());
+    assert!(element(&rt, "terminal-surface")[2] >= 329.);
+    let (cols, rows) = rt.state.terminal_sizes[ID];
+    let expected = format!("{rows} {cols}");
+    type_keys(&mut rt, "stty size");
+    enter(&mut rt);
+    until(&mut rt, "minimum Bash window agrees with Rune", |s| {
+        line_is(s, "")
+            && s.visible_terminal_text(ID)
+                .lines()
+                .any(|line| line.trim() == expected)
+    });
+    type_keys(&mut rt, "echo ");
+    rt.ime(Ime::Commit("中文".into()));
+    until(&mut rt, "minimum window CJK", |s| line_is(s, "echo 中文"));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-linux-minimum",
+        PROMPT.len() + 9,
+    );
+    for (key, left, right) in [
+        ("dock-服务器监控", false, true),
+        ("dock-connections", true, false),
+        ("collapse-tree", false, true),
+        ("dock-files", true, false),
+    ] {
+        click(&mut rt, key);
+        for _ in 0..5 {
+            rt.frame(1. / 60.);
+            rt.settle_all();
+        }
+        assert_eq!(rt.find("left-dock").is_some(), left, "left after {key}");
+        assert_eq!(rt.find("right-dock").is_some(), right, "right after {key}");
+        assert!(
+            rt.state.layout.terminal_focus,
+            "missing PTY focus after {key}"
+        );
+        assert!(element(&rt, "terminal-surface")[2] >= 329.);
+        until(&mut rt, "Bash input survives dock switch", |s| {
+            line_is(s, "echo 中文")
+        });
+    }
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-linux-docks",
+        PROMPT.len() + 9,
+    );
+    chord(&mut rt, 'u', false);
+    until(&mut rt, "clear prompt after minimum-size test", |s| {
+        line_is(s, "")
+    });
+    eprintln!("Minimum 700x500, Bash stty {rows}x{cols}, CJK, focus and switching docks: OK");
     rt.set_viewport((1360., 740.), 1.5);
     for _ in 0..4 {
         rt.frame(1. / 60.);
