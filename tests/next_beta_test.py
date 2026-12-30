@@ -906,7 +906,14 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_wires_policy_tests_and_preserves_security_regression(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8')
         self.assertIn('python3 tests/next_beta_test.py', workflow)
-        self.assertIn('ui::shell::file_dialog_tests::gui_export_', workflow)
+        self.assertIn(
+            '          set -euo pipefail\n'
+            '          cargo test --locked --features rune-ui,remote-mcp --target ${{ matrix.target }} '
+            '--jobs 2 --bin xenterm rune_ui::manager::menus::export_tests::gui_export_ '
+            '-- --test-threads=1 2>&1 | tee rune-export-test.log\n'
+            "          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' rune-export-test.log",
+            workflow,
+        )
         self.assertEqual(workflow.count('"scripts/next_beta*.py"'), 2)
 
 

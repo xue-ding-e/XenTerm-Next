@@ -4,6 +4,9 @@ use super::*;
 use crate::i18n::{is_en, t};
 use rune_kit::{Menu, MenuItem};
 
+#[cfg(all(test, any(unix, windows)))]
+mod export_tests;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::rune_ui) enum Popup {
     Terminals,
@@ -435,7 +438,11 @@ impl State {
         else {
             return;
         };
-        self.manager.notice = Some(match self.store.borrow().export_to_new(&path) {
+        self.export_connections_to(&path);
+    }
+
+    fn export_connections_to(&mut self, path: &std::path::Path) {
+        self.manager.notice = Some(match self.store.borrow().export_to_new(path) {
             Ok(n) => {
                 if is_en() {
                     format!("Exported {n} connections. Keep the file secure.")
@@ -443,11 +450,23 @@ impl State {
                     format!("已导出 {n} 项连接，请妥善保管文件。")
                 }
             }
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::AlreadyExists) =>
+            {
+                t(
+                    "未导出：目标已存在。为保护已有文件，请换一个新文件名后重试。",
+                    "Not exported: the destination already exists. Choose a new filename to protect the existing file.",
+                )
+                .to_string()
+            }
+            // Windows may return a native status. Explain the policy without
+            // probing the path or guessing the cause from the error text.
             Err(e) => {
                 if is_en() {
-                    format!("Export failed. {e}")
+                    format!("Export failed. {e}. Choose a new filename to avoid overwriting an existing file.")
                 } else {
-                    format!("导出失败，{e}")
+                    format!("导出失败，{e}。导出不覆盖已有文件，请选择新文件名。")
                 }
             }
         });
