@@ -304,8 +304,22 @@ pub(super) fn sync_backup_to(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .context("cannot lock primary profile for backup")?;
     private_directory(backup_dir)?;
-    let scratch = Scratch::new(backup_dir)?;
-    let staged = scratch.0.join("sessions.db");
+    // VACUUM INTO needs room for SQLite's suffixes in addition to the UTF-8
+    // filename. Use a compact, exclusively-created random directory on
+    // Windows. All staged data stays within this profile's private folder.
+    #[cfg(windows)]
+    let staging = tempfile::Builder::new()
+        .prefix(".")
+        .rand_bytes(22)
+        .tempdir_in(backup_dir)
+        .context("cannot stage profile backup")?;
+    #[cfg(windows)]
+    let scratch = staging.path();
+    #[cfg(not(windows))]
+    let staging = Scratch::new(backup_dir)?;
+    #[cfg(not(windows))]
+    let scratch = staging.0.as_path();
+    let staged = scratch.join("db");
     let reader = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     reader.busy_timeout(Duration::from_secs(5))?;
     reader
@@ -318,7 +332,7 @@ pub(super) fn sync_backup_to(
         for name in ["secret.key", "known_hosts"] {
             let source = config_dir.join(name);
             if file_state(&source)?.is_some() {
-                let temporary = scratch.0.join(name);
+                let temporary = scratch.join(name);
                 write_stage(&temporary, &fs::read(source)?)?;
                 auxiliary.push((temporary, backup_dir.join(name)));
             }
@@ -563,6 +577,25 @@ mod tests {
             fs::read(json.with_extension("json.migrated")).unwrap(),
             b"first"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_backup_root_keeps_the_vacuum_database_within_sqlite_path_limits() {
+        let root = fixture();
+        let primary = root.0.join("primary");
+        let padding = 138usize.saturating_sub(root.0.as_os_str().as_encoded_bytes().len());
+        let legacy = root.0.join("b".repeat(padding.max(1)));
+        fs::create_dir_all(&primary).unwrap();
+        let path = primary.join("sessions.db");
+        let _writer = database(&path, "current");
+        let backup = backup_directory(&primary, &legacy).unwrap();
+        sync_backup_to(Some(&backup), &path, Some(&primary)).unwrap();
+        assert_eq!(only_session(&backup.join("sessions.db")), "current");
+        assert_eq!(fs::read_dir(backup.parent().unwrap()).unwrap().count(), 1);
+        assert!(fs::read_dir(&backup)
+            .unwrap()
+            .all(|entry| entry.unwrap().file_type().unwrap().is_file()));
     }
 
     #[test]
