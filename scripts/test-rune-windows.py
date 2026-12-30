@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,28 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def append_loopback_views(visual, ssh):
+    """Expose only the named test frames from this run in the offline gallery."""
+    path = visual / "scenes.json"
+    scenes = json.loads(path.read_text(encoding="utf-8"))
+    screens = {name: float(scale) for name, scale in re.findall(
+        r"SSH frame (ssh-e2e-[a-z0-9-]+) \d+x\d+ scale=([0-9.]+)", ssh)}
+    screens.update({"vnc-e2e-raw": 1, "sftp-e2e-queue": 1.5})
+    for name, scale in screens.items():
+        with (visual / (name + ".png")).open("rb") as png:
+            header = png.read(24)
+        require(header[:8] == b"\x89PNG\r\n\x1a\n", "Invalid image " + name)
+        width, height = struct.unpack(">II", header[16:24])
+        scenes.append(dict(id=name, width=width, height=height, scale=scale, loopback=True))
+    template = (ROOT / "scripts" / "rune-visual-gallery.html").read_text(encoding="utf-8")
+    slot = "/*__RUNE_SCENES__*/ []"
+    require(template.count(slot) == 1, "Unexpected gallery template")
+    manifest = json.dumps(scenes)
+    path.write_text(manifest, encoding="utf-8")
+    (visual / "index.html").write_text(template.replace(slot, manifest), encoding="utf-8")
+    return len(screens)
+
+
 def environment():
     # Never inherit a profile, a route or an option disabling Python asserts.
     env = {k: v for k, v in os.environ.items() if k.upper() not in {
@@ -55,6 +78,11 @@ def environment():
     }}
     env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
                XT_TEST_PYTHON=sys.executable, NO_PROXY="127.0.0.1,localhost,::1")
+    # Cargo's integration tests may build the main executable as well. Keep
+    # that incidental binary out of both user-facing preview directories.
+    if Path(env.get("CARGO_TARGET_DIR", TARGET)).resolve() in {TARGET, BIN.parent}:
+        env["CARGO_TARGET_DIR"] = str(TARGET / "rune-test-binaries")
+        env.setdefault("CARGO_BUILD_BUILD_DIR", str(TARGET))
     git_exe = shutil.which("git.exe")
     if not env.get("XT_BASH") and git_exe:
         bash = Path(git_exe).parent.parent / "bin" / "bash.exe"
@@ -154,6 +182,7 @@ def run_checks(args, output, data):
         max(abs(int(f[i]) - int(f[i + 2])) for f in frames) for i in (0, 1)
     ]
     execute("vnc", [exe, *one, VNC_TEST], rust=True, exact=1)
+    data["loopback_scenes"] = append_loopback_views(visual, ssh)
     require("headless CLI/MCP requires --data-dir" in subprocess.run(
         [binary, "--config-info"], cwd=ROOT, env=env, capture_output=True,
         timeout=15, text=True).stderr, "Expected an explicit-profile-only Rune binary")
@@ -167,6 +196,9 @@ def run_checks(args, output, data):
     suite("ssh_jump_chain", "-stage-timeouts", "--stage-timeouts")
     suite("remote_mcp", "-november", "--protocol-version", "2025-11-25")
     require(files == {name: digest(BIN / name) for name in files}, "Preview changed during tests")
+    if args.check_debug:
+        require(files == {name: digest(TARGET / "debug" / name) for name in files},
+                "Debug copy changed during tests")
     require(git("rev-parse", "HEAD") == data["commit"], "Git HEAD changed during tests")
     require(not git("status", "--porcelain"), "Worktree changed during tests")
 
