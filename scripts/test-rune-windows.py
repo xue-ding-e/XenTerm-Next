@@ -20,6 +20,10 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+# Version managers can repoint a Windows "current" junction between
+# stages. Resolve only the containing directory so a venv launcher remains
+# the interpreter for every child, including the Rust SSH fixture.
+PYTHON = str(Path(sys.executable).parent.resolve(strict=True) / Path(sys.executable).name)
 TARGET = ROOT / "target"
 BIN = TARGET / "rune-preview" / "debug"
 FEATURES = "rune-ui,remote-mcp,remote-desktop"
@@ -78,7 +82,7 @@ def environment():
         "MEATSHELL_DATA_DIR", "PYTHONOPTIMIZE", "XT_VERSION",
     }}
     env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
-               XT_TEST_PYTHON=sys.executable, NO_PROXY="127.0.0.1,localhost,::1")
+               XT_TEST_PYTHON=PYTHON, NO_PROXY="127.0.0.1,localhost,::1")
     # Cargo's integration tests may build the main executable as well. Keep
     # that incidental binary out of both user-facing preview directories.
     if Path(env.get("CARGO_TARGET_DIR", TARGET)).resolve() in {TARGET, BIN.parent}:
@@ -179,7 +183,7 @@ def run_checks(args, output, data):
     execute("desktop-worker", [tests["remote_desktop_loopback"], "--test-threads=1"], rust=True)
     ssh = execute("ssh-and-sftp", [exe, *one, SSH_TEST], rust=True, exact=1)
     if args.linux_ssh:
-        ssh += "\n" + execute("linux-openssh", [sys.executable, "-B", "-u",
+        ssh += "\n" + execute("linux-openssh", [PYTHON, "-B", "-u",
             ROOT / "tests" / "rune_linux_ssh_e2e.py", "--exe", binary, "--test-exe", exe],
             rust=True, exact=1)
     frames = re.findall(r"expected=\((\d+),(\d+)\), painted=\((\d+),(\d+)\)", ssh)
@@ -191,11 +195,11 @@ def run_checks(args, output, data):
     execute("vnc", [exe, *one, VNC_TEST], rust=True, exact=1)
     vnc = ""
     if args.linux_vnc:
-        vnc = execute("linux-x11vnc", [sys.executable, "-B", "-u",
+        vnc = execute("linux-x11vnc", [PYTHON, "-B", "-u",
             ROOT / "tests" / "rune_linux_vnc_e2e.py", "--test-exe", exe], rust=True, exact=1)
         if args.linux_ssh:
             for hops in (1, 2):
-                vnc += "\n" + execute(f"linux-x11vnc-ssh-{hops}", [sys.executable, "-B", "-u",
+                vnc += "\n" + execute(f"linux-x11vnc-ssh-{hops}", [PYTHON, "-B", "-u",
                     ROOT / "tests" / "rune_linux_vnc_e2e.py", "--test-exe", exe,
                     "--ssh-hops", str(hops)], rust=True, exact=1)
     execute("telnet", [exe, *one, TELNET_TEST], rust=True, exact=1)
@@ -205,7 +209,7 @@ def run_checks(args, output, data):
         timeout=15, text=True).stderr, "Expected an explicit-profile-only Rune binary")
 
     def suite(name, suffix="", *extra):
-        execute(name + suffix, [sys.executable, "-B", "-u",
+        execute(name + suffix, [PYTHON, "-B", "-u",
             ROOT / "tests" / (name + "_e2e.py"), "--exe", binary, *extra])
 
     for name in SUITES:
