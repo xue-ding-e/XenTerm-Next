@@ -5,15 +5,56 @@ use super::*;
 use crate::config::{DesktopEncoding, DisplayMode, RemoteDisplay};
 use crate::i18n::{is_en, t};
 use crate::remote_desktop::vnc::{
-    spawn_vnc_with_auth_and_proxy, VncEncodingPreference, VncOptions,
+    spawn_vnc_with_auth_and_proxy, spawn_vnc_with_transport, VncEncodingPreference, VncOptions,
 };
 use crate::remote_desktop::{
     DesktopFrame, KeyEvent as DesktopKey, KeyModifiers, PixelFormat, PointerButton, PointerEvent,
-    RemoteDesktopInput as Input, RemoteDesktopOutput as Output,
+    RemoteDesktopError, RemoteDesktopInput as Input, RemoteDesktopOutput as Output,
 };
 use rune_kit::glyphs;
 
 const BAR: f32 = 40.;
+
+// Even if the resolver changes, a configured jump must never select TCP.
+fn vnc_route_matches(session: &Session, jumps: &[Session]) -> bool {
+    let configured = !session.jump_session_id.is_empty() || !session.jump_session_ids.is_empty();
+    if !configured {
+        return jumps.is_empty();
+    }
+    session.proxy.trim().is_empty()
+        && (1..=16).contains(&jumps.len())
+        && jumps.iter().all(|hop| hop.kind == SessionKind::Ssh)
+        && if session.jump_session_ids.is_empty() {
+            jumps[0].id == session.jump_session_id
+        } else {
+            session.jump_session_id.is_empty()
+                && jumps
+                    .iter()
+                    .map(|hop| &hop.id)
+                    .eq(session.jump_session_ids.iter().rev())
+        }
+}
+
+fn prepare_jump_prompt(event: &mut SessionEvent) -> bool {
+    match event {
+        SessionEvent::HostKeyPrompt { .. } => true,
+        SessionEvent::CredentialPrompt { .. } => true,
+        SessionEvent::MfaPrompt {
+            host, prompt, echo, ..
+        } => {
+            // Never echo a response or render arbitrary server-supplied text.
+            *host = t("SSH 跳板", "SSH jump host").into();
+            *prompt = t(
+                "请输入 SSH 验证码或应答",
+                "Enter the SSH verification code or response",
+            )
+            .into();
+            *echo = false;
+            true
+        }
+        _ => false,
+    }
+}
 
 /// An offline pixel grid, never constructed by an application build.
 #[cfg(test)]
@@ -78,13 +119,73 @@ mod tests {
             );
             session.proxy.clear();
             session.jump_session_id = "single-hop".into();
-            assert!(desktop_route_error(&session).is_some());
+            assert_eq!(
+                desktop_route_error(&session).is_some(),
+                kind == SessionKind::Rdp
+            );
             session.jump_session_id.clear();
             session.jump_session_ids = vec!["one".into(), "two".into()];
+            assert_eq!(
+                desktop_route_error(&session).is_some(),
+                kind == SessionKind::Rdp
+            );
+            if kind == SessionKind::Vnc {
+                assert!(!vnc_route_matches(&session, &[]));
+            }
+            session.proxy = "socks5://127.0.0.1:1080".into();
             assert!(desktop_route_error(&session).is_some());
             session.kind = SessionKind::Ssh;
             assert!(desktop_route_error(&session).is_none());
         }
+    }
+
+    #[test]
+    fn vnc_jump_route_requires_the_resolved_immediate_hop_first() {
+        let mut target = Session::new_empty();
+        target.kind = SessionKind::Vnc;
+        assert!(vnc_route_matches(&target, &[]));
+        let mut chain = Vec::new();
+        for index in 0..17 {
+            let mut hop = Session::new_empty();
+            hop.id = format!("hop-{index}");
+            hop.kind = SessionKind::Ssh;
+            target.jump_session_ids.push(hop.id.clone());
+            chain.insert(0, hop);
+            assert!(!vnc_route_matches(&target, &[]));
+            assert_eq!(vnc_route_matches(&target, &chain), index < 16);
+        }
+        chain.truncate(2);
+        target.jump_session_ids = chain.iter().map(|hop| hop.id.clone()).collect();
+        assert!(!vnc_route_matches(&target, &chain));
+        target.jump_session_ids.clear();
+        target.jump_session_id = chain[0].id.clone();
+        assert!(vnc_route_matches(&target, &chain));
+        assert!(!vnc_route_matches(&target, &[]));
+        target.proxy = "socks5://example.invalid:1080".into();
+        assert!(!vnc_route_matches(&target, &chain));
+        target.proxy.clear();
+        chain[1].kind = SessionKind::Rdp;
+        assert!(!vnc_route_matches(&target, &chain));
+    }
+
+    #[test]
+    fn vnc_jump_prompts_ignore_status_and_mask_mfa() {
+        assert!(!prepare_jump_prompt(&mut SessionEvent::Status(
+            "private".into()
+        )));
+        let mut event = SessionEvent::MfaPrompt {
+            session_id: "hop".into(),
+            host: "private".into(),
+            prompt: "private".into(),
+            echo: true,
+            responder: MfaResponder::new(tokio::sync::oneshot::channel().0),
+        };
+        assert!(prepare_jump_prompt(&mut event));
+        assert!(matches!(
+            event,
+            SessionEvent::MfaPrompt { host, prompt, echo: false, .. }
+                if !host.contains("private") && !prompt.contains("private")
+        ));
     }
 
     #[test]
@@ -353,24 +454,25 @@ impl State {
     }
 
     fn connect_desktop(&mut self, session: Session) {
-        if session.kind == SessionKind::Vnc {
-            if let Err(error) = self.store.borrow().resolve_vnc_route(&session) {
-                self.status = format!("{} {error}", t("VNC 路由无效", "Invalid VNC route"));
+        let jumps = if session.kind == SessionKind::Vnc {
+            match self.store.borrow().resolve_vnc_route(&session) {
+                Ok(route) if vnc_route_matches(&session, &route) => route,
+                _ => {
+                    self.status = t(
+                        "VNC 路由无效，已阻止连接",
+                        "Invalid VNC route. Connection blocked.",
+                    )
+                    .into();
+                    return;
+                }
+            }
+        } else {
+            if let Some(reason) = desktop_route_error(&session) {
+                self.status = reason.into();
                 return;
             }
-            if !session.jump_session_id.trim().is_empty() || !session.jump_session_ids.is_empty() {
-                self.status = t(
-                    "VNC SSH 跳板传输尚未接入，已阻止直连。",
-                    "VNC SSH jump transport is not connected yet. Direct fallback blocked.",
-                )
-                .into();
-                return;
-            }
-        }
-        if let Some(reason) = desktop_route_error(&session) {
-            self.status = reason.into();
-            return;
-        }
+            Vec::new()
+        };
         let id = session.id.clone();
         let display = session.remote_display;
         let rdp = session.kind == SessionKind::Rdp;
@@ -427,6 +529,7 @@ impl State {
                         .desktops
                         .get(&tab)
                         .is_some_and(|d| d.generation == generation)
+                        || !state.desktop_handles.contains_key(&tab)
                     {
                         return false;
                     }
@@ -447,16 +550,64 @@ impl State {
                 let (_, secret, _) = answer.await.ok()??;
                 Some(secret)
             };
-            let proxy = session.proxy.clone();
-            let (handle, outputs) = spawn_vnc_with_auth_and_proxy(
-                self.runtime.handle(),
-                id.clone(),
-                session.host,
-                session.port,
-                proxy,
-                auth,
-                options,
-            );
+            let (handle, outputs) = if jumps.is_empty() {
+                spawn_vnc_with_auth_and_proxy(
+                    self.runtime.handle(),
+                    id.clone(),
+                    session.host,
+                    session.port,
+                    session.proxy,
+                    auth,
+                    options,
+                )
+            } else {
+                let app = self.app_handle.clone();
+                let tab = id.clone();
+                let host = session.host;
+                let port = session.port;
+                let connect = async move {
+                    let app = app.ok_or(RemoteDesktopError::Closed)?;
+                    let (events, mut prompts) = tokio::sync::mpsc::unbounded_channel();
+                    let opening = crate::ssh::open_vnc_jump(&jumps, &host, port, &events);
+                    tokio::pin!(opening);
+                    // Poll the prompt bridge inside the connection future. Closing
+                    // the tab drops both together, including pending responders.
+                    loop {
+                        tokio::select! {
+                            result = &mut opening => return result.map_err(|_| {
+                                RemoteDesktopError::Transport(t(
+                                    "VNC 跳板连接失败或已取消",
+                                    "VNC SSH connection failed or was cancelled",
+                                ).into())
+                            }),
+                            Some(mut event) = prompts.recv() => {
+                                if !prepare_jump_prompt(&mut event) {
+                                    continue;
+                                }
+                                let tab = tab.clone();
+                                app.update_if(move |state: &mut State, tx| {
+                                    if !state.desktops.get(&tab).is_some_and(|view| {
+                                        view.generation == generation
+                                            && state.desktop_handles.contains_key(&tab)
+                                    }) {
+                                        return false;
+                                    }
+                                    state.enqueue_login(&tab, event);
+                                    tx.instant();
+                                    true
+                                });
+                            }
+                        }
+                    }
+                };
+                spawn_vnc_with_transport(
+                    self.runtime.handle(),
+                    id.clone(),
+                    Box::pin(connect),
+                    auth,
+                    options,
+                )
+            };
             (Box::new(handle), outputs)
         };
         self.desktop_handles.insert(id.clone(), handle);
@@ -533,7 +684,21 @@ impl State {
                 self.status = format!("{} × {}", size.width, size.height);
             }
             Output::Error(error) => {
-                view.last_error = Some(error.to_string());
+                view.last_error = Some(if view.rdp {
+                    error.to_string()
+                } else {
+                    // Neither proxy errors nor RFB server messages are safe UI text.
+                    match error {
+                        RemoteDesktopError::Authentication(_) => {
+                            t("VNC 认证失败", "VNC authentication failed")
+                        }
+                        RemoteDesktopError::Transport(_) => {
+                            t("VNC 传输失败", "VNC transport failed")
+                        }
+                        _ => t("VNC 会话失败", "VNC session failed"),
+                    }
+                    .into()
+                });
             }
             Output::Disconnected => {
                 self.desktop_handles.remove(id);

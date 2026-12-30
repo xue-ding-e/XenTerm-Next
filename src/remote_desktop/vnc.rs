@@ -5,9 +5,11 @@
 //! outside this module. A caller receives an output stream and can route its
 //! events to a tab-specific framebuffer.
 
+use std::future::Future;
 use std::time::Duration;
 
 use futures::FutureExt;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -52,13 +54,13 @@ impl Default for VncOptions {
 enum VncCommand {
     SetReadOnly(bool),
     Input(RemoteDesktopInput),
-    Close,
 }
 /// A live VNC session handle. The protocol worker runs on the supplied Tokio
 /// runtime, while this handle remains usable by synchronous UI callbacks.
 pub struct VncSession {
     session_id: SessionId,
     commands: UnboundedSender<VncCommand>,
+    cancel: tokio::sync::watch::Sender<()>,
 }
 
 /// Starts a VNC worker and returns its synchronous input handle plus an output
@@ -123,29 +125,67 @@ pub(crate) fn spawn_vnc_with_auth_and_proxy(
     auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
     options: VncOptions,
 ) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
+    let host = host.into();
+    let connect = async move {
+        let stream = tokio::time::timeout(Duration::from_secs(15), async {
+            if proxy.trim().is_empty() {
+                TcpStream::connect((host.as_str(), port))
+                    .await
+                    .map_err(anyhow::Error::from)
+            } else {
+                connect_vnc_via_proxy(proxy.trim(), &host, port).await
+            }
+        })
+        .await
+        .map_err(|_| RemoteDesktopError::Transport("VNC connection timed out".into()))?
+        .map_err(|error| RemoteDesktopError::Transport(error.to_string()))?;
+        Ok((stream, ()))
+    };
+    spawn_vnc_with_transport(runtime, session_id, connect, auth, options)
+}
+
+/// A route supplies exactly one transport. Keep its owner outside vnc-rs so
+/// cancellation can tear down the route even if a protocol task stalls.
+pub(crate) fn spawn_vnc_with_transport<S, G>(
+    runtime: &Handle,
+    session_id: impl Into<SessionId>,
+    connect: impl Future<Output = Result<(S, G), RemoteDesktopError>> + Send + 'static,
+    auth: impl Future<Output = Option<String>> + Send + Sync + 'static,
+    options: VncOptions,
+) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
+    G: Send + 'static,
+{
     let session_id = session_id.into();
     let (commands, command_rx) = unbounded_channel();
     let (outputs, output_rx) = unbounded_channel();
+    let (cancel, mut cancelled) = tokio::sync::watch::channel(());
     let worker_id = session_id.clone();
-    let host = host.into();
-    let panic_outputs = outputs.clone();
     runtime.spawn(async move {
-        let result = std::panic::AssertUnwindSafe(run_vnc(
-            worker_id, host, port, proxy, auth, options, command_rx, outputs,
-        ))
-        .catch_unwind()
-        .await;
-        if result.is_err() {
-            let _ = panic_outputs.send(RemoteDesktopOutput::Error(RemoteDesktopError::Protocol(
-                "VNC worker panicked while processing the protocol stream".to_string(),
-            )));
-            let _ = panic_outputs.send(RemoteDesktopOutput::Disconnected);
+        // Close must also interrupt blocked input/refresh writes, independently
+        // of the input queue. Dropping the last session handle cancels too.
+        tokio::select! {
+            biased;
+            _ = cancelled.changed() => {}
+            _ = outputs.closed() => return,
+            result = std::panic::AssertUnwindSafe(run_vnc(
+                worker_id, connect, auth, options, command_rx, outputs.clone(),
+            )).catch_unwind() => {
+                if result.is_err() {
+                    emit_error(&outputs, RemoteDesktopError::Protocol(
+                        "VNC worker panicked while processing the protocol stream".into(),
+                    ));
+                }
+            }
         }
+        let _ = outputs.send(RemoteDesktopOutput::Disconnected);
     });
     (
         VncSession {
             session_id,
             commands,
+            cancel,
         },
         output_rx,
     )
@@ -180,36 +220,23 @@ impl RemoteDesktopSession for VncSession {
     }
 
     fn close(&self) -> Result<(), RemoteDesktopError> {
-        self.commands
-            .send(VncCommand::Close)
-            .map_err(|_| RemoteDesktopError::Closed)
+        self.cancel.send(()).map_err(|_| RemoteDesktopError::Closed)
     }
 }
 
-async fn run_vnc(
+async fn run_vnc<S, G>(
     session_id: SessionId,
-    host: String,
-    port: u16,
-    proxy: String,
+    connect: impl Future<Output = Result<(S, G), RemoteDesktopError>>,
     auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
     options: VncOptions,
     mut commands: UnboundedReceiver<VncCommand>,
     outputs: UnboundedSender<RemoteDesktopOutput>,
-) {
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
+{
     let mut read_only = options.read_only;
     let handshake = async move {
-        let stream = tokio::time::timeout(Duration::from_secs(15), async {
-            if proxy.trim().is_empty() {
-                TcpStream::connect((host.as_str(), port))
-                    .await
-                    .map_err(anyhow::Error::from)
-            } else {
-                connect_vnc_via_proxy(proxy.trim(), &host, port).await
-            }
-        })
-        .await
-        .map_err(|_| RemoteDesktopError::Transport("VNC connection timed out".into()))?
-        .map_err(|error| RemoteDesktopError::Transport(error.to_string()))?;
+        let (stream, guard) = connect.await?;
         let mut connector = VncConnector::new(stream)
             .set_auth_method(async move { auth.await.ok_or(vnc::VncError::ClientNotRunning) })
             .allow_shared(options.shared)
@@ -245,19 +272,16 @@ async fn run_vnc(
         })?;
         state
             .finish()
+            .map(|client| (client, guard))
             .map_err(|error| RemoteDesktopError::Authentication(error.to_string()))
     };
     tokio::pin!(handshake);
     // A closed tab must stop pending TCP, RFB and interactive login work.
     // Never buffer user keystrokes to be replayed after authentication.
-    let client = loop {
+    let (client, _guard) = loop {
         tokio::select! {
-            _ = outputs.closed() => return,
             command = commands.recv() => match command {
-                Some(VncCommand::Close) | None => {
-                    let _ = outputs.send(RemoteDesktopOutput::Disconnected);
-                    return;
-                }
+                None => return,
                 Some(VncCommand::SetReadOnly(value)) => read_only = value,
                 Some(VncCommand::Input(_)) => {}
             },
@@ -267,7 +291,6 @@ async fn run_vnc(
                     if !matches!(error, RemoteDesktopError::Closed) {
                         emit_error(&outputs, error);
                     }
-                    let _ = outputs.send(RemoteDesktopOutput::Disconnected);
                     return;
                 }
             }
@@ -318,10 +341,9 @@ async fn run_vnc(
                             emit_error(&outputs, error);
                         }
                     }
-                    Some(VncCommand::Close) | None => break,
+                    None => break,
                 }
             }
-            _ = outputs.closed() => break,
             event = client.recv_event() => {
                 match event {
                     Ok(event) => {
@@ -351,7 +373,6 @@ async fn run_vnc(
         }
     }
     let _ = client.close().await;
-    let _ = outputs.send(RemoteDesktopOutput::Disconnected);
 }
 
 async fn apply_input(
@@ -602,6 +623,10 @@ fn emit_frame(
 fn emit_error(outputs: &UnboundedSender<RemoteDesktopOutput>, error: RemoteDesktopError) {
     let _ = outputs.send(RemoteDesktopOutput::Error(error));
 }
+
+#[cfg(test)]
+#[path = "vnc/transport_tests.rs"]
+mod transport_tests;
 
 #[cfg(test)]
 mod tests {

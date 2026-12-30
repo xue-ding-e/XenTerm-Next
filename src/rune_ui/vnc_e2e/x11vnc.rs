@@ -2,6 +2,64 @@
 //! isolated Xvfb display. The test never reads the Windows screen or clipboard.
 use super::*;
 
+fn wait_desktop(rt: &mut Runtime<State>, label: &str, done: impl Fn(&Runtime<State>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        rt.frame(1. / 60.);
+        if done(rt) {
+            rt.settle_all();
+            rt.frame(1. / 60.);
+            break;
+        }
+        assert!(Instant::now() < deadline, "VNC timed out during {label}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// The final connection uses the same tab ID after rejecting host trust,
+// closing an outstanding prompt, and a failed forward. No saved profile or
+// system known_hosts is used.
+fn exercise_rejected_routes(rt: &mut Runtime<State>, path: &std::path::Path) {
+    let original = rt.state.store.borrow().get(ID).unwrap().clone();
+    let known = std::fs::read(path).unwrap();
+    std::fs::write(path, []).unwrap();
+    for cancel_tab in [true, false] {
+        rt.state.start_desktop(original.clone());
+        wait_desktop(rt, "SSH trust prompt", |rt| {
+            rt.find("host-key-overlay").is_some()
+        });
+        assert!(rt.find("credential-secret").is_none());
+        if !cancel_tab {
+            let (x, y) = rt.find("prompt-dismiss").unwrap();
+            tap(rt, x, y);
+            wait_desktop(rt, "declined trust", |rt| {
+                !rt.state.desktop_handles.contains_key(ID)
+            });
+            assert!(rt.state.layout.disconnected.contains_key(ID));
+        }
+        rt.state.close_tab(ID.into());
+        assert!(rt.state.prompts.is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), b"");
+    }
+    std::fs::write(path, known).unwrap();
+    let mut denied = original;
+    denied.jump_session_ids.truncate(1);
+    rt.state.start_desktop(denied);
+    wait_desktop(rt, "OpenSSH PermitOpen rejection", |rt| {
+        !rt.state.desktop_handles.contains_key(ID)
+    });
+    assert!(rt.state.layout.disconnected.contains_key(ID));
+    assert!(!rt.state.desktops[ID].connected);
+    assert!(rt.state.prompts.is_empty());
+    close_desktop_tab(rt);
+    wait_desktop(rt, "connection table after failed forward", |rt| {
+        rt.find(&format!("connect-{ID}")).is_some()
+    });
+    eprintln!(
+        "Pending close, host key refusal and denied forwarding across same-tab reconnect: OK"
+    );
+}
+
 fn wait_for_panel(
     rt: &mut Runtime<State>,
     gpu: &Gpu,
@@ -38,17 +96,22 @@ fn wait_for_panel(
         assert!((width / height - 1.6).abs() < 0.01);
         renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
         let rgba = target.read(&gpu.device);
-        // The panel colour is owned by the remote Tk application. Probe its
-        // interior, away from the status text, border, and pointer sprite.
-        let sx = ((x + width * 0.20) * scale) as usize;
-        let sy = ((y + height * 350. / 600.) * scale) as usize;
-        let offset = 4 * (sy * w as usize + sx);
-        observed.copy_from_slice(&rgba[offset..offset + 3]);
-        if observed
-            .iter()
-            .zip(expected)
-            .all(|(&a, b)| a.abs_diff(b) <= 8)
-        {
+        // X11VNC sends a single change in several RFB rectangles. A sample
+        // near the middle can already be green while the last band is still
+        // brown. Check both sides, across the entire height of the panel.
+        let complete = [0.18, 0.82].into_iter().all(|fraction| {
+            let sx = ((x + width * fraction) * scale) as usize;
+            (295..=407).step_by(8).all(|line| {
+                let sy = ((y + height * line as f32 / 600.) * scale) as usize;
+                let offset = 4 * (sy * w as usize + sx);
+                observed.copy_from_slice(&rgba[offset..offset + 3]);
+                observed
+                    .iter()
+                    .zip(expected)
+                    .all(|(&a, b)| a.abs_diff(b) <= 8)
+            })
+        });
+        if complete {
             let dir = std::path::PathBuf::from(std::env::var_os("XT_VISUAL_DIR").unwrap());
             image::save_buffer(
                 dir.join(format!("{name}.png")),
@@ -88,22 +151,62 @@ fn authenticated_x11vnc_on_virtual_display() {
     session.host = "127.0.0.1".into();
     session.port = port;
     let mut store = ConfigStore::load().unwrap();
+    let mut tag = "vnc-e2e".to_string();
+    let mut size = (1360., 816.);
+    if let Ok(value) = std::env::var("XT_RUNE_VNC_JUMPS") {
+        let hops: Vec<(u16, String, String)> = serde_json::from_str(&value).unwrap();
+        assert!((1..=16).contains(&hops.len()));
+        tag = format!("vnc-e2e-ssh-{}", hops.len());
+        size = (700., 500.);
+        let mut known = String::new();
+        let legacy = hops.len() == 1;
+        for (index, (port, identity, host_key)) in hops.into_iter().enumerate() {
+            let mut hop = Session::new_empty();
+            hop.id = format!("jump-{index}");
+            hop.name = format!("OpenSSH {}", index + 1);
+            hop.kind = SessionKind::Ssh;
+            hop.auth = crate::config::AuthMethod::Key;
+            hop.private_key_path = identity;
+            hop.user = "demo".into();
+            hop.host = "127.0.0.1".into();
+            hop.port = port;
+            known.push_str(&format!("127.0.0.1:{port} {host_key}\n"));
+            if legacy {
+                session.jump_session_id = hop.id.clone();
+            } else {
+                session.jump_session_ids.push(hop.id.clone());
+            }
+            store.upsert_and_save(hop).unwrap();
+        }
+        std::fs::write(directory.path().join("known_hosts"), known).unwrap();
+    }
     store.upsert_and_save(session).unwrap();
     drop(store);
     let gpu = Gpu::test_headless().expect("GPU");
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let app = build_app(ConfigStore::load().unwrap()).unwrap();
-    let mut rt = app.headless_runtime((1360., 816.), Env::new(true, 1.25));
+    let mut rt = app.headless_runtime(size, Env::new(true, 1.25));
     for _ in 0..4 {
         rt.frame(1. / 60.);
         rt.settle_all();
     }
     let (x, y) = rt.find("protocol-VNC").unwrap();
     tap(&mut rt, x, y);
+    if tag == "vnc-e2e-ssh-2" {
+        exercise_rejected_routes(&mut rt, &directory.path().join("known_hosts"));
+    }
     let (x, y) = rt.find(&format!("connect-{ID}")).unwrap();
     tap(&mut rt, x, y);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(22);
     while rt.find("credential-secret").is_none() {
+        assert!(
+            !rt.state.layout.disconnected.contains_key(ID),
+            "disconnected before VNC sign-in"
+        );
+        assert!(
+            rt.find("host-key-overlay").is_none(),
+            "jump host key did not match"
+        );
         assert!(
             Instant::now() < deadline,
             "missing VNC authentication prompt"
@@ -115,18 +218,19 @@ fn authenticated_x11vnc_on_virtual_display() {
     rt.frame(1. / 60.);
     assert!(rt.find("credential-user").is_none());
     // Capture the blank prompt only. Never render the filled field to disk.
-    let target = Offscreen::new(&gpu.device, 1700, 1020);
+    let (w, h) = ((size.0 * 1.25) as u32, (size.1 * 1.25) as u32);
+    let target = Offscreen::new(&gpu.device, w, h);
     renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
     let dir = std::path::PathBuf::from(std::env::var_os("XT_VISUAL_DIR").unwrap());
     image::save_buffer(
-        dir.join("vnc-e2e-login.png"),
+        dir.join(format!("{tag}-login.png")),
         &target.read(&gpu.device),
-        1700,
-        1020,
+        w,
+        h,
         image::ColorType::Rgba8,
     )
     .unwrap();
-    eprintln!("VNC frame vnc-e2e-login 1700x1020 scale=1.25, empty prompt");
+    eprintln!("VNC frame {tag}-login {w}x{h} scale=1.25, empty prompt");
     assert!(rt
         .elements()
         .iter()
@@ -140,8 +244,13 @@ fn authenticated_x11vnc_on_virtual_display() {
     zeroize::Zeroize::zeroize(&mut token);
     let (x, y) = rt.find("prompt-accept").unwrap();
     tap(&mut rt, x, y);
-    let [x, y, width, height] =
-        wait_for_panel(&mut rt, &gpu, &mut renderer, "vnc-e2e-linux", [37, 73, 154]);
+    let [x, y, width, height] = wait_for_panel(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &format!("{tag}-linux"),
+        [37, 73, 154],
+    );
     assert!(rt.state.desktops[ID].connected);
     assert!(rt.state.store.borrow().get(ID).unwrap().password.is_empty());
     assert!(ConfigStore::load()
@@ -152,9 +261,26 @@ fn authenticated_x11vnc_on_virtual_display() {
         .is_empty());
     eprintln!("Session-only sign-in, no saved credential after reload: OK");
     tap(&mut rt, x + width / 2., y + height * 350. / 600.);
-    wait_for_panel(&mut rt, &gpu, &mut renderer, "vnc-e2e-click", [125, 74, 28]);
+    wait_for_panel(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &format!("{tag}-click"),
+        [125, 74, 28],
+    );
     rt.key(KeyEvent::from(Key::Enter));
-    wait_for_panel(&mut rt, &gpu, &mut renderer, "vnc-e2e-enter", [20, 119, 72]);
+    wait_for_panel(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &format!("{tag}-enter"),
+        [20, 119, 72],
+    );
+    close_desktop_tab(&mut rt);
+    eprintln!("Authenticated x11vnc desktop, mapped Tk click and Enter: OK");
+}
+
+fn close_desktop_tab(rt: &mut Runtime<State>) {
     let close = format!("/t-{ID}/close");
     let [x, y, w, h] = rt
         .elements()
@@ -162,7 +288,6 @@ fn authenticated_x11vnc_on_virtual_display() {
         .find(|e| e.path.ends_with(&close))
         .unwrap()
         .rect;
-    tap(&mut rt, x + w / 2., y + h / 2.);
+    tap(rt, x + w / 2., y + h / 2.);
     assert!(rt.state.desktop_handles.is_empty() && rt.state.open_tabs.is_empty());
-    eprintln!("Authenticated x11vnc desktop, mapped Tk click and Enter: OK");
 }

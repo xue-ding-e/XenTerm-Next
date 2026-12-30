@@ -321,6 +321,7 @@ pub(super) fn show(
             )
         }
         Body::Login {
+            owner,
             host,
             need_user,
             need_secret,
@@ -328,11 +329,15 @@ pub(super) fn show(
             secret,
             ..
         } => {
-            let vnc = state
-                .store
-                .borrow()
-                .get(&prompt.tab)
-                .is_some_and(|s| s.kind == SessionKind::Vnc);
+            // A single desktop tab may request an SSH hop credential first,
+            // then a distinct VNC secret. Label the actual credential owner.
+            let jump = owner != &prompt.tab;
+            let vnc = !jump
+                && state
+                    .store
+                    .borrow()
+                    .get(&prompt.tab)
+                    .is_some_and(|s| s.kind == SessionKind::Vnc);
             let endpoint = if state.manager.hide_addresses {
                 "••••••••".to_owned()
             } else if vnc || *need_user {
@@ -358,6 +363,8 @@ pub(super) fn show(
                 "credential-overlay",
                 if vnc {
                     t("VNC 登录", "VNC sign-in")
+                } else if jump {
+                    t("SSH 跳板登录", "SSH jump host sign-in")
                 } else {
                     t("SSH 登录", "SSH sign-in")
                 },

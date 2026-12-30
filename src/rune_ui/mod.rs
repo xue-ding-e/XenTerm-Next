@@ -1086,20 +1086,24 @@ impl State {
     }
 }
 
-// Desktop workers currently accept a direct endpoint only. Check before
-// asking for credentials and again when converting a login into a request.
+// Check before asking for credentials. VNC also resolves the saved hop
+// records before opening its transport. RDP currently has no proxy adapter.
 fn desktop_route_error(session: &Session) -> Option<&'static str> {
-    ((matches!(session.kind, SessionKind::Rdp)
-        && (!session.proxy.trim().is_empty()
-            || !session.jump_session_id.trim().is_empty()
-            || !session.jump_session_ids.is_empty()))
-        || (session.kind == SessionKind::Vnc
-            && (!session.jump_session_id.trim().is_empty()
-                || !session.jump_session_ids.is_empty())))
-        .then(|| t(
+    let unsupported = match session.kind {
+        SessionKind::Rdp => {
+            !session.proxy.trim().is_empty()
+                || !session.jump_session_id.is_empty()
+                || !session.jump_session_ids.is_empty()
+        }
+        SessionKind::Vnc => crate::config::jump_chain::validate_vnc_route(session).is_err(),
+        _ => false,
+    };
+    unsupported.then(|| {
+        t(
             "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。",
             "This desktop cannot use that proxy or jump route. Direct connection blocked.",
-        ))
+        )
+    })
 }
 
 fn parent_remote_path(path: &str) -> String {

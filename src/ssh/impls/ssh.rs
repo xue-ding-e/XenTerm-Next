@@ -1367,6 +1367,26 @@ where
     H: HandshakeHandler + Send + 'static,
     H::Error: std::error::Error + Send + Sync + 'static,
 {
+    let (channel, ancestors_alive) =
+        open_jump_channel(chain, target_host, target_port, config.clone(), events).await?;
+    let jump = &chain[0]; // open_jump_channel rejects an empty route.
+    let stage = format!(
+        "SSH handshake to {target_host}:{target_port} via jump {}:{}",
+        jump.host, jump.port
+    );
+    let _ = events.send(SessionEvent::Status(stage.clone()));
+    let handle = connect_ssh_stream(config, channel.into_stream(), handler, &stage).await?;
+    Ok((handle, ancestors_alive))
+}
+
+/// Open the final direct-tcpip channel without assuming its payload is SSH.
+async fn open_jump_channel(
+    chain: &[Session],
+    target_host: &str,
+    target_port: u16,
+    config: Arc<client::Config>,
+    events: &UnboundedSender<SessionEvent>,
+) -> Result<(Channel<Msg>, Vec<Handle<ClientHandler>>)> {
     let (jump, ancestors) = chain.split_first().context("empty SSH jump chain")?;
     // Connect to this hop through its ancestors. Keep every transport alive,
     // including replacement transports created by keyboard-interactive fallback.
@@ -1411,14 +1431,52 @@ where
         ),
     )
     .await?;
-    let stage = format!(
-        "SSH handshake to {target_host}:{target_port} via jump {}:{}",
-        jump.host, jump.port
-    );
-    let _ = events.send(SessionEvent::Status(stage.clone()));
-    let handle = connect_ssh_stream(config, channel.into_stream(), handler, &stage).await?;
     ancestors_alive.push(jhandle);
-    Ok((handle, ancestors_alive))
+    Ok((channel, ancestors_alive))
+}
+
+/// The worker owns the entire route even after vnc-rs takes the channel.
+/// Dropping the scope interrupts russh tasks, including pending handshakes
+/// and transports replaced during keyboard-interactive fallback.
+#[cfg(all(feature = "rune-ui", feature = "remote-desktop"))]
+pub(crate) struct VncJumpGuard {
+    _handles: Vec<Handle<ClientHandler>>,
+    _scope: crate::ssh::connection::DrainingTransportScope,
+}
+
+#[cfg(all(feature = "rune-ui", feature = "remote-desktop"))]
+pub(crate) async fn open_vnc_jump(
+    chain: &[Session],
+    host: &str,
+    port: u16,
+    events: &UnboundedSender<SessionEvent>,
+) -> Result<(russh::ChannelStream<Msg>, VncJumpGuard)> {
+    anyhow::ensure!(
+        (1..=16).contains(&chain.len())
+            && chain
+                .iter()
+                .all(|hop| hop.kind == crate::config::SessionKind::Ssh),
+        "invalid VNC SSH route"
+    );
+    let (target, ancestors) = shell_free_route(&chain[0], &chain[1..]);
+    let route = std::iter::once(target).chain(ancestors).collect::<Vec<_>>();
+    let scope = crate::ssh::connection::DrainingTransportScope::new();
+    let (channel, handles) = scope
+        .run(Box::pin(open_jump_channel(
+            &route,
+            host,
+            port,
+            ssh_client_config(),
+            events,
+        )))
+        .await?;
+    Ok((
+        channel.into_stream(),
+        VncJumpGuard {
+            _handles: handles,
+            _scope: scope,
+        },
+    ))
 }
 
 // Key-exchange algorithms offered to the server, strongest first. This is the
