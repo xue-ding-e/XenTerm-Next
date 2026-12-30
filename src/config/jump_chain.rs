@@ -47,6 +47,11 @@ pub fn validate_vnc_route(target: &Session) -> Result<()> {
     if !target.jump_session_id.trim().is_empty() && !target.jump_session_ids.is_empty() {
         bail!("invalid VNC route: cannot combine legacy and explicit SSH jump settings");
     }
+    if !target.proxy.trim().is_empty()
+        && (!target.jump_session_id.trim().is_empty() || !target.jump_session_ids.is_empty())
+    {
+        bail!("invalid VNC route: proxy and SSH jump settings cannot be combined");
+    }
     let ids = if !target.jump_session_ids.is_empty() {
         target.jump_session_ids.iter().map(String::as_str).collect::<Vec<_>>()
     } else if !target.jump_session_id.trim().is_empty() {
