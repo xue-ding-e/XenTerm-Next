@@ -154,8 +154,12 @@ impl Editor {
     fn from_session(session: &Session, store: &ConfigStore, editing: bool) -> Self {
         let legacy = session.jump_session_ids.is_empty() && !session.jump_session_id.is_empty();
         let hops = if legacy {
-            store
-                .resolve_jump_chain(session)
+            let resolved = if session.kind == SessionKind::Vnc {
+                store.resolve_vnc_route(session)
+            } else {
+                store.resolve_jump_chain(session)
+            };
+            resolved
                 .map(|hops| hops.into_iter().rev().map(|s| s.id).collect())
                 .unwrap_or_else(|_| vec![session.jump_session_id.clone()])
         } else {
@@ -214,7 +218,8 @@ impl Editor {
         match self.kind {
             SessionKind::Ssh => &[Basic, Transport, Init, Hops, Proxy, Advanced, Other],
             SessionKind::Telnet => &[Basic, Transport, Init, Proxy, Other],
-            SessionKind::Rdp | SessionKind::Vnc => &[Basic, Display],
+            SessionKind::Rdp => &[Basic, Display],
+            SessionKind::Vnc => &[Basic, Display, Hops, Proxy],
             _ => &[Basic],
         }
     }
@@ -287,6 +292,11 @@ impl Editor {
                     "Check the jump host order for missing, duplicate or invalid connections.",
                 )
             })?;
+        } else if self.kind == SessionKind::Vnc {
+            if self.hops_changed {
+                result.jump_session_id.clear();
+                result.jump_session_ids = self.hops.clone();
+            }
         } else if !result.jump_session_id.is_empty() || !result.jump_session_ids.is_empty() {
             return Err(t(
                 "当前协议不支持 SSH 跳板链。",
@@ -302,7 +312,7 @@ impl Editor {
         {
             result.password = Secret::new(self.secret.text.clone());
         }
-        if matches!(self.kind, SessionKind::Ssh | SessionKind::Telnet) {
+        if matches!(self.kind, SessionKind::Ssh | SessionKind::Telnet | SessionKind::Vnc) {
             result.encoding = self.encoding.clone();
             result.vt100_drawing = self.vt100;
             result.disable_shell_integration = !self.integration;
@@ -350,6 +360,14 @@ impl Editor {
                 });
             }
             result.triggers = triggers;
+            if self.kind == SessionKind::Vnc {
+                store.resolve_vnc_route(&result).map_err(|_| {
+                    t(
+                        "VNC 路由必须是直连、显式代理，或 1 到 16 个已保存的 SSH 跳板，且不能同时使用代理和跳板。",
+                        "A VNC route must be direct, use an explicit proxy, or use 1 to 16 saved SSH jump hosts. A proxy and jump hosts cannot be combined.",
+                    )
+                })?;
+            }
         } else if !result.proxy.trim().is_empty() {
             return Err(t(
                 "当前远程桌面不支持该代理，请检查配置。",

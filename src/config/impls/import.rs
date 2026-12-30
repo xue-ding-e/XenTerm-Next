@@ -147,14 +147,19 @@ pub(super) fn validate_session_fields(session: &Session, index: usize) -> Result
             if !super::super::validation::is_valid_hostname(host) || session.port == 0 {
                 bail!("import entry {} has an invalid host or port", index + 1);
             }
-            if matches!(session.kind, SessionKind::Rdp | SessionKind::Vnc)
+            if session.kind == SessionKind::Rdp
                 && (!session.jump_session_id.trim().is_empty()
                     || !session.jump_session_ids.is_empty())
             {
                 bail!(
-                    "import entry {} has an SSH jump route on a remote desktop session; RDP/VNC jump routing is not supported yet",
+                    "import entry {} has an SSH jump route on an RDP session; RDP jump routing is not supported",
                     index + 1
                 );
+            }
+            if session.kind == SessionKind::Vnc {
+                super::super::jump_chain::validate_vnc_route(session).map_err(|_| {
+                    anyhow::anyhow!("import entry {} has an invalid VNC proxy or SSH jump route (invalid VNC route)", index + 1)
+                })?;
             }
         }
         SessionKind::Serial if session.serial_port.trim().is_empty() => {
@@ -221,7 +226,11 @@ fn identity(session: &Session, sessions: &[Session]) -> Result<SessionIdentity> 
         Ok(value)
     }
     let mut value = fields(session)?;
-    let route = super::super::jump_chain::resolve_jump_chain(sessions, session)?;
+    let route = if session.kind == SessionKind::Vnc {
+        super::super::jump_chain::resolve_vnc_route_in(sessions, session)?
+    } else {
+        super::super::jump_chain::resolve_jump_chain(sessions, session)?
+    };
     let route: Vec<_> = route.iter().map(fields).collect::<Result<_>>()?;
     value["resolved_jump_chain"] = serde_json::Value::Array(route);
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
@@ -398,13 +407,22 @@ impl ConfigStore {
         // Pass one maps every source ID, including duplicates, before resolving
         // references. Forward references and references to skipped hops work.
         for session in &sessions {
-            let key = identity(session, &source_graph)
-                .map_err(|_| anyhow::anyhow!("import contains an invalid SSH jump chain"))?;
+            let key = identity(session, &source_graph).map_err(|_| {
+                anyhow::anyhow!(if session.kind == SessionKind::Vnc {
+                    "import contains an invalid VNC route"
+                } else {
+                    "import contains an invalid SSH jump chain"
+                })
+            })?;
             let id = if preserve_ids {
                 // Migration must retain references used by ACLs and external clients.
                 if let Some(existing) = self.cache.sessions.iter().find(|s| s.id == session.id) {
-                    let existing_key = identity(existing, &self.cache.sessions)
-                        .map_err(|_| anyhow::anyhow!("existing session ID has an invalid SSH jump chain; no sessions imported"))?;
+                    let existing_key = identity(existing, &self.cache.sessions).map_err(|_| anyhow::anyhow!(
+                        if existing.kind == SessionKind::Vnc {
+                            "existing session ID has an invalid VNC route; no sessions imported"
+                        } else {
+                            "existing session ID has an invalid SSH jump chain; no sessions imported"
+                        }))?;
                     if existing_key != key {
                         bail!("session ID conflicts with an existing configuration; no sessions imported");
                     }
@@ -467,9 +485,15 @@ impl ConfigStore {
         );
         // Validate the final merged graph before entering a write transaction.
         for (index, session) in sessions.iter().enumerate() {
-            super::super::jump_chain::resolve_jump_chain(&candidate.sessions, session).map_err(|_| {
-                anyhow::anyhow!("import entry {} has an invalid SSH jump chain (missing/non-SSH hop, cycle or too many hops)", index + 1)
-            })?;
+            if session.kind == SessionKind::Vnc {
+                super::super::jump_chain::resolve_vnc_route_in(&candidate.sessions, session).map_err(|_| {
+                    anyhow::anyhow!("import entry {} has an invalid VNC SSH jump chain or invalid VNC route", index + 1)
+                })?;
+            } else {
+                super::super::jump_chain::resolve_jump_chain(&candidate.sessions, session).map_err(|_| {
+                    anyhow::anyhow!("import entry {} has an invalid SSH jump chain (missing/non-SSH hop, cycle or too many hops)", index + 1)
+                })?;
+            }
         }
         if !dry_run {
             self.commit_import(candidate)?;

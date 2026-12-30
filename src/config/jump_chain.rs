@@ -5,6 +5,70 @@ use std::collections::HashSet;
 /// Bound recursive connection/authentication work even for malformed imports.
 const MAX_JUMP_HOPS: usize = 16;
 
+/// Validate the part of a VNC route that is self-contained in the target.
+///
+/// An empty proxy is an intentional direct route for VNC. In particular, this
+/// function never calls the environment-aware proxy resolver for an empty
+/// value. Saved-hop existence and SSH kinds are checked by
+/// [`ConfigStore::resolve_vnc_route`].
+pub fn validate_vnc_route(target: &Session) -> Result<()> {
+    if target.kind != SessionKind::Vnc {
+        bail!("VNC route validation requires a VNC session");
+    }
+    if !target.proxy.trim().is_empty() {
+        let proxy = target.proxy.trim();
+        let Some((scheme, authority)) = proxy.split_once("://") else {
+            bail!("VNC route proxy must be an explicit SOCKS5 or HTTP URL");
+        };
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "socks5" | "socks5h" | "http") {
+            bail!("VNC route supports SOCKS5 or HTTP CONNECT proxies only");
+        }
+        let authority = authority.split('/').next().unwrap_or("");
+        if authority.is_empty() || authority.chars().any(char::is_control) {
+            bail!("VNC route proxy has an invalid authority");
+        }
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, value)| value);
+        let (host, port) = if let Some(rest) = host_port.strip_prefix('[') {
+            let Some((host, port)) = rest.split_once("]:") else {
+                bail!("VNC route proxy requires a port");
+            };
+            (host, port)
+        } else {
+            let Some((host, port)) = host_port.rsplit_once(':') else {
+                bail!("VNC route proxy requires a port");
+            };
+            (host, port)
+        };
+        if host.is_empty() || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+            bail!("VNC route proxy has an invalid host or port");
+        }
+    }
+
+    if !target.jump_session_id.trim().is_empty() && !target.jump_session_ids.is_empty() {
+        bail!("invalid VNC route: cannot combine legacy and explicit SSH jump settings");
+    }
+    let ids = if !target.jump_session_ids.is_empty() {
+        target.jump_session_ids.iter().map(String::as_str).collect::<Vec<_>>()
+    } else if !target.jump_session_id.trim().is_empty() {
+        vec![target.jump_session_id.as_str()]
+    } else {
+        Vec::new()
+    };
+    if ids.len() > MAX_JUMP_HOPS {
+        bail!("VNC SSH jump chain exceeds {MAX_JUMP_HOPS} hops");
+    }
+    let mut seen = HashSet::new();
+    for id in ids {
+        if id.trim().is_empty() {
+            bail!("VNC SSH jump chain contains an empty hop");
+        }
+        if id == target.id || !seen.insert(id) {
+            bail!("VNC SSH jump chain contains a cycle or duplicate hop at {id}");
+        }
+    }
+    Ok(())
+}
+
 /// A fresh, never-selected editor row is optional UI scaffolding. Imported or
 /// previously selected empty/dangling hops stay in the route and fail validation.
 pub(crate) fn draft_jump_ids(rows: impl IntoIterator<Item = (String, bool)>) -> Vec<String> {
@@ -20,6 +84,23 @@ impl ConfigStore {
     pub fn resolve_jump_chain(&self, target: &Session) -> Result<Vec<Session>> {
         resolve_jump_chain(self.sessions(), target)
     }
+
+    /// Resolve a VNC route without opening a connection. The returned order is
+    /// immediate-hop-first, matching the SSH chain resolver.
+    pub fn resolve_vnc_route(&self, target: &Session) -> Result<Vec<Session>> {
+        validate_vnc_route(target)?;
+        resolve_vnc_route_in(self.sessions(), target)
+    }
+}
+
+pub(super) fn resolve_vnc_route_in(sessions: &[Session], target: &Session) -> Result<Vec<Session>> {
+    validate_vnc_route(target)?;
+    if target.jump_session_id.is_empty() && target.jump_session_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ssh_target = target.clone();
+    ssh_target.kind = SessionKind::Ssh;
+    resolve_jump_chain(sessions, &ssh_target)
 }
 
 pub(super) fn resolve_jump_chain(sessions: &[Session], target: &Session) -> Result<Vec<Session>> {
@@ -212,6 +293,43 @@ mod tests {
         saved.push(target);
         let err = resolve_jump_chain(&saved, &session("extra", "target")).unwrap_err();
         assert!(err.to_string().contains("exceeds"));
+    }
+
+    #[test]
+    fn vnc_route_is_direct_without_proxy_environment_and_rejects_ambiguous_routes() {
+        let mut direct = session("vnc", "");
+        direct.kind = SessionKind::Vnc;
+        assert!(validate_vnc_route(&direct).is_ok());
+
+        direct.proxy = "socks5://127.0.0.1:1080".into();
+        assert!(validate_vnc_route(&direct).is_ok());
+
+        direct.jump_session_ids = vec!["hop".into()];
+        assert!(validate_vnc_route(&direct).is_err());
+        direct.proxy.clear();
+        direct.jump_session_ids = vec!["hop".into(), "hop".into()];
+        assert!(validate_vnc_route(&direct).is_err());
+    }
+
+    #[test]
+    fn vnc_route_resolves_only_saved_ssh_hops() {
+        let mut target = session("vnc", "");
+        target.kind = SessionKind::Vnc;
+        target.jump_session_ids = vec!["outer".into(), "inner".into()];
+        let outer = session("outer", "");
+        let inner = session("inner", "");
+        assert_eq!(
+            resolve_vnc_route_in(&[outer, inner], &target)
+                .unwrap()
+                .iter()
+                .map(|hop| hop.id.as_str())
+                .collect::<Vec<_>>(),
+            ["inner", "outer"]
+        );
+        let mut serial = session("serial", "");
+        serial.kind = SessionKind::Serial;
+        target.jump_session_ids = vec![serial.id.clone()];
+        assert!(resolve_vnc_route_in(&[serial], &target).is_err());
     }
 }
 

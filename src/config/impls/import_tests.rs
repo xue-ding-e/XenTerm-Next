@@ -2324,14 +2324,45 @@ fn remote_desktop_import_requires_network_endpoint_and_rejects_ssh_jumps() {
             .is_err());
         cleanup(&store);
 
-        let mut jumped = session(&format!("{kind}-jumped"));
-        jumped.kind = SessionKind::from_str(kind);
-        jumped.jump_session_id = "ssh-hop".into();
-        let mut store = temp_store();
-        let error = store
-            .import_json_preview(&native(vec![jumped]), true)
-            .unwrap_err();
-        assert!(error.to_string().contains("jump route"));
-        cleanup(&store);
+        if kind == "rdp" {
+            let mut jumped = session(&format!("{kind}-jumped"));
+            jumped.kind = SessionKind::from_str(kind);
+            jumped.jump_session_id = "ssh-hop".into();
+            let mut store = temp_store();
+            let error = store
+                .import_json_preview(&native(vec![jumped]), true)
+                .unwrap_err();
+            assert!(error.to_string().contains("jump route"));
+            cleanup(&store);
+        }
     }
+}
+
+#[test]
+fn vnc_import_accepts_explicit_proxy_or_saved_ssh_route_but_never_both() {
+    let mut hop = session("vnc-hop");
+    hop.kind = SessionKind::Ssh;
+    let mut proxied = session("vnc-proxy");
+    proxied.kind = SessionKind::Vnc;
+    proxied.proxy = "http://127.0.0.1:8080".into();
+    let mut jumped = session("vnc-jumped");
+    jumped.kind = SessionKind::Vnc;
+    jumped.jump_session_ids = vec![hop.id.clone()];
+    let mut both = jumped.clone();
+    both.id = "vnc-both".into();
+    both.proxy = "socks5://127.0.0.1:1080".into();
+
+    let mut store = temp_store();
+    assert_eq!(
+        store
+            .import_json_preview(&native(vec![hop, proxied, jumped]), true)
+            .unwrap()
+            .added,
+        3
+    );
+    let error = store
+        .import_json_preview(&native(vec![both]), true)
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid VNC"));
+    cleanup(&store);
 }

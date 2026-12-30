@@ -216,8 +216,13 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             .get(id)
             .is_some_and(|s| !s.proxy.is_empty())
     });
+    let vnc = d.kind == SessionKind::Vnc;
     let mut modes = vec![ProxyMode::Inherit, ProxyMode::Replace];
-    let mut labels = vec![t("跟随环境", "Environment"), t("自定义", "Custom")];
+    let mut labels = if vnc {
+        vec![t("直连", "Direct"), t("自定义", "Custom")]
+    } else {
+        vec![t("跟随环境", "Environment"), t("自定义", "Custom")]
+    };
     if stored {
         modes.push(ProxyMode::Keep);
         labels.push(t("保留原代理", "Keep saved"));
@@ -290,6 +295,10 @@ fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         ProxyMode::Keep => t(
             "沿用已保存的代理地址和认证信息。选择自定义可替换原代理。",
             "Use the saved proxy address and credentials. Choose Custom to replace them.",
+        ),
+        ProxyMode::Inherit if vnc => t(
+            "VNC 直连，不读取 ALL_PROXY 或 all_proxy。选择自定义后才使用显式代理。",
+            "Connects VNC directly without reading ALL_PROXY or all_proxy. Choose Custom to use an explicit proxy.",
         ),
         ProxyMode::Inherit => t(
             "优先读取 ALL_PROXY，其次读取 all_proxy。两者都未设置时直连。",
