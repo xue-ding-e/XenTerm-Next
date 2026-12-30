@@ -92,8 +92,11 @@ jobs:
             rune_ui::visual::interactions::clicking_the_selected_folder \
             rune_ui::visual::interactions::folder_clicks_keep_child_folds \
             rune_ui::visual::interactions::long_press_drags_a_real_tree_item 2>&1 | tee rune-tree-test.log
-          grep -F 'tree_selection::a_connection_is_highlighted_only_where_it_was_clicked ... ok' rune-tree-test.log
-          grep -F 'interactions::long_press_drags_a_real_tree_item_into_another_group ... ok' rune-tree-test.log
+          # Rune can print diagnostics between a test name and its "ok".
+          # Cargo's exit code (pipefail) and the summary establish success.
+          grep -F 'test rune_ui::visual::tree_selection::a_connection_is_highlighted_only_where_it_was_clicked ...' rune-tree-test.log
+          grep -F 'test rune_ui::visual::interactions::long_press_drags_a_real_tree_item_into_another_group ...' rune-tree-test.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' rune-tree-test.log
       - name: Test Rune GUI export security without a native dialog
         shell: bash
         run: |
