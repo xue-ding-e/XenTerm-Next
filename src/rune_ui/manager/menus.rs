@@ -171,20 +171,20 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
             )
         }
         Popup::Automation => menu
-            .group_label(t("自动化", "Automation"))
             .group_label(if state.store.borrow().mcp_enabled() {
                 t("MCP 已启用", "MCP enabled")
             } else {
                 t("MCP 已关闭", "MCP disabled")
             })
-            .item(
-                MenuItem::new(t("复制 CLI 帮助命令", "Copy CLI help command"))
-                    .icon(&glyphs::COPY)
-                    .on_select_tx(|s: &mut State, tx| {
-                        s.manager.popup = None;
-                        tx.copy("xenterm cli help".to_owned());
-                    }),
-            ),
+            .item(entry(t("CLI 与 MCP", "CLI and MCP"), State::open_integration)
+                .key("automation-settings").icon(&icons::SETTINGS))
+            .separator()
+            .item(MenuItem::new(t("复制 CLI 帮助命令", "Copy CLI help command"))
+                .icon(&glyphs::COPY).key("automation-cli")
+                .on_select_tx(|s: &mut State, tx| s.copy_launch(integration::Launch::Cli, tx)))
+            .item(MenuItem::new(t("复制 MCP 配置", "Copy MCP config"))
+                .icon(&glyphs::COPY).key("automation-mcp")
+                .on_select_tx(|s: &mut State, tx| s.copy_launch(integration::Launch::Mcp, tx))),
         Popup::List => menu
             .item(entry(t("全部", "All"), |s| s.set_scope(BrowseScope::All)))
             .item(entry(t("收藏", "Favorites"), |s| {
@@ -235,6 +235,11 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
         Popup::Batch => batch::menu(state, menu),
         Popup::Settings => menu
             .group_label(format!("XenTerm  {}", crate::version::VERSION))
+            .item(
+                entry(t("CLI 与 MCP", "CLI and MCP"), State::open_integration)
+                    .icon(&icons::TERMINAL)
+                    .key("settings-integration"),
+            )
             .item(
                 entry(t("隐藏地址", "Hide addresses"), State::toggle_addresses)
                     .checked(state.manager.hide_addresses),
@@ -526,6 +531,7 @@ pub(in crate::rune_ui) fn overlays(
     size: (f32, f32),
 ) {
     if concurrent::overlay(state, kit, size, layers)
+        || integration::overlay(state, kit, size, layers)
         || batch::overlay(state, kit, size, layers)
         || search::overlay(state, kit, size, layers)
         || preferences::overlay(state, kit, size, layers)

@@ -1073,6 +1073,9 @@ fn render_connection_center() {
         (605, 690, 1.25, "editor-narrow-english"),
         (1350, 880, 1.25, "settings"),
         (1320, 860, 1.25, "settings-english"),
+        (1320, 860, 1.25, "integration"),
+        (1320, 860, 1.25, "integration-english"),
+        (570, 620, 1.25, "integration-small-english"),
         (1280, 800, 1.25, "updates"),
         (1280, 800, 1.25, "updates-english"),
         (1280, 800, 1.25, "updates-progress"),
@@ -1163,6 +1166,17 @@ fn render_connection_center() {
         let mut state = fixture();
         match name {
             "settings" | "settings-english" => state.manager.popup = Some(manager::Popup::Settings),
+            page if page.starts_with("integration") => {
+                {
+                    let mut store = state.store.borrow_mut();
+                    store.set_mcp_enabled(true);
+                    store.set_mcp_access_mode(crate::config::McpAccessMode::Restricted);
+                    store.set_mcp_use_saved_credentials(true);
+                    store.set_mcp_allow_commands(false);
+                    store.set_mcp_allow_file_transfers(true);
+                }
+                state.open_integration();
+            }
             page if page.starts_with("updates") => {
                 state.open_updates();
                 state.update.status = match page {
@@ -1266,6 +1280,19 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
+        if name.starts_with("integration") {
+            let [_, footer, _, _] = bounds(&rt, "integration-actions");
+            for key in ["ai-enabled", "ai-full", "ai-credentials", "ai-commands", "ai-files", "ai-log", "ai-permission-summary"] {
+                let [_, top, _, height] = bounds(&rt, key);
+                assert!(height > 0. && top + height <= footer, "{name}: {key} clipped by footer");
+            }
+            for key in ["integration-dialog", "ai-save", "ai-cancel", "copy-cli", "copy-mcp"] {
+                let [x, y, width, height] = bounds(&rt, key);
+                assert!(x >= 0. && y >= 0. && x+width <= w as f32 / scale + 0.1
+                    && y+height <= h as f32 / scale + 0.1 && height >= 28.,
+                    "{key} in {name}: {x} {y} {width} {height}");
+            }
+        }
         if name.starts_with("updates") {
             let [x, y, mw, mh] = bounds(&rt, "manager-sheet");
             assert!(x >= 0. && y >= 0. && x + mw <= w as f32 / scale && y + mh <= h as f32 / scale);

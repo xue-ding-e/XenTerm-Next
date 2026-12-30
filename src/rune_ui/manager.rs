@@ -11,6 +11,7 @@ mod address;
 mod batch;
 mod concurrent;
 mod groups;
+mod integration;
 mod menus;
 mod platform;
 mod preferences;
@@ -45,6 +46,7 @@ impl BrowseScope {
 #[derive(Default)]
 pub(super) struct Manager {
     group_ui: groups::GroupUi,
+    integration: Option<integration::Draft>,
     batch: Option<batch::Draft>,
     concurrent: Option<concurrent::Console>,
     search: search::Search,

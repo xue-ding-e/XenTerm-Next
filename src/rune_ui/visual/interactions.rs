@@ -170,6 +170,82 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
 }
 
 #[test]
+fn automation_dialog_copies_only_launch_arguments_and_commits_on_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let s = isolated_fixture(directory.path());
+    {
+        let mut store = s.store.borrow_mut();
+        store.set_mcp_enabled(false);
+        store.set_mcp_access_mode(crate::config::McpAccessMode::Restricted);
+        store.set_mcp_allow_commands(false);
+        store.save().unwrap();
+    }
+    let mut rt = layout(s, (1280., 840.), 1.25);
+    click(&mut rt, "menu-settings-trigger");
+    click(&mut rt, "settings-integration");
+    click(&mut rt, "copy-cli");
+    let cli = rt.take_copy_request().expect("CLI command");
+    assert!(cli.contains("--data-dir") && cli.ends_with(" cli help"));
+    assert!(rt.complete_copy(cli.id().unwrap(), Ok(())));
+    frames(&mut rt);
+    click(&mut rt, "copy-mcp");
+    let config = rt.take_copy_request().expect("MCP configuration");
+    let value: serde_json::Value = serde_json::from_str(config.content().text()).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 1);
+    let server = &value["mcpServers"]["xenterm"];
+    assert_eq!(server.as_object().unwrap().len(), 2);
+    let executable = std::path::Path::new(server["command"].as_str().unwrap());
+    assert_eq!(
+        executable.canonicalize().unwrap(),
+        std::env::current_exe().unwrap().canonicalize().unwrap()
+    );
+    let args = server["args"].as_array().unwrap();
+    assert_eq!(args.len(), 4);
+    assert_eq!(args[0], "--data-dir");
+    assert_eq!(
+        std::path::Path::new(args[1].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        directory.path().canonicalize().unwrap()
+    );
+    assert_eq!(args[2], "mcp");
+    assert_eq!(args[3], "serve");
+    assert!(rt.complete_copy(config.id().unwrap(), Ok(())));
+    frames(&mut rt);
+    click(&mut rt, "ai-enabled");
+    click(&mut rt, "ai-commands");
+    assert!(!rt.state.store.borrow().mcp_enabled());
+    click(&mut rt, "ai-cancel");
+    assert!(!rt.state.store.borrow().mcp_enabled());
+    click(&mut rt, "menu-automation-trigger");
+    click(&mut rt, "automation-settings");
+    click(&mut rt, "ai-enabled");
+    click(&mut rt, "ai-files");
+    click(&mut rt, "ai-save");
+    assert!(rt.find("integration-dialog").is_none());
+    assert!(rt.state.store.borrow().mcp_enabled());
+    assert!(!rt.state.store.borrow().mcp_allow_commands());
+    assert_eq!(
+        rt.state.store.borrow().mcp_access_mode(),
+        crate::config::McpAccessMode::Restricted
+    );
+    // A rejected write must restore the active policy without widening it.
+    let blocked = directory.path().join("not-a-file");
+    std::fs::create_dir(&blocked).unwrap();
+    rt.state.store.borrow_mut().path = blocked;
+    click(&mut rt, "menu-automation-trigger");
+    click(&mut rt, "automation-settings");
+    click(&mut rt, "ai-full");
+    click(&mut rt, "ai-save");
+    assert!(rt.find("integration-dialog").is_some());
+    assert!(!rt.state.store.borrow().mcp_allow_commands());
+    assert_eq!(
+        rt.state.store.borrow().mcp_access_mode(),
+        crate::config::McpAccessMode::Restricted
+    );
+}
+
+#[test]
 fn native_command_shortcuts_target_the_active_panel_and_resize_one_tab() {
     fn key(rt: &mut Runtime<State>, ch: char, shift: bool) {
         let mut event = KeyEvent::from(Key::Command(ch));
