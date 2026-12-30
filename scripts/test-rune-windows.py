@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,11 @@ def environment():
     }}
     env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
                XT_TEST_PYTHON=sys.executable, NO_PROXY="127.0.0.1,localhost,::1")
+    git_exe = shutil.which("git.exe")
+    if not env.get("XT_BASH") and git_exe:
+        bash = Path(git_exe).parent.parent / "bin" / "bash.exe"
+        if bash.is_file():
+            env["XT_BASH"] = str(bash)
     return env
 
 
@@ -73,7 +79,7 @@ def run_checks(args, output, data):
             "Rebuild the Rune preview at the current commit before running tests.")
     print(build, flush=True)
 
-    def execute(label, command, timeout=240, rust=False, exact=None):
+    def execute(label, command, timeout=240, rust=False, exact=None, environment_override=None):
         log = output / (label + ".log")
         stage = {"name": label, "log": log.name}
         data["stages"].append(stage)
@@ -81,7 +87,7 @@ def run_checks(args, output, data):
         start = time.monotonic()
         try:
             with log.open("wb") as stream:
-                result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream,
+                result = subprocess.run(command, cwd=ROOT, env=environment_override or env, stdout=stream,
                                         stderr=subprocess.STDOUT, timeout=timeout)
             stage["exit"] = result.returncode
             require(result.returncode == 0, f"{label} failed, see {log}")
@@ -121,6 +127,15 @@ def run_checks(args, output, data):
                 and binary.samefile(info["executable"]) and build == "xenterm " + info["version"],
                 "Unexpected profile, binary or version")
     one = ["--ignored", "--exact", "--nocapture", "--test-threads=1"]
+    helper_env = env.copy()
+    if args.rdp_cargo_home:
+        helper_env["CARGO_HOME"] = str(args.rdp_cargo_home.resolve())
+    if args.rdp_build_dir:
+        helper_env.update(CARGO_TARGET_DIR=str(args.rdp_build_dir.resolve()),
+                          CARGO_BUILD_BUILD_DIR=str(args.rdp_build_dir.resolve()))
+    execute("rdp-helper", ["cargo", "+" + args.toolchain, "test", "--offline", "--locked",
+        "--manifest-path", "tools/rdp-client/Cargo.toml", "--", "--test-threads=1"],
+        rust=True, timeout=3600, environment_override=helper_env)
     execute("unit", [exe, "--test-threads=1"], rust=True, timeout=900)
     execute("profile-readers", [exe, *one, PROFILE_TEST], rust=True, exact=1)
     execute("visual", [exe, "--ignored", "--nocapture", "--test-threads=1",
@@ -160,6 +175,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", default="1.99.1-x86_64-pc-windows-msvc")
     parser.add_argument("--check-debug", action="store_true", help="verify both mirrored executables")
+    parser.add_argument("--rdp-cargo-home", type=Path, help="offline registry for the helper workspace")
+    parser.add_argument("--rdp-build-dir", type=Path, help="helper workspace build cache")
     args = parser.parse_args()
     require(os.name == "nt" and sys.version_info >= (3, 11), "Windows and Python 3.11+ required")
     require(not git("status", "--porcelain"), "Use a clean checkout for commit-bound evidence")
