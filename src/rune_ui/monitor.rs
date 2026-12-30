@@ -176,13 +176,14 @@ fn card(title: &'static str, en: &'static str, glyph: &'static Icon, right: El) 
         .border(1., Color::srgb(0x505050))
         .child(
             row()
+                .key("heading")
                 .w_full()
                 .center_y()
                 .gap(6.)
                 .child(icon(glyph, 16.).color(accent()))
                 .child(text(t(title, en)).font(ui(13., 600.)).color(ink()))
                 .child(el().grow(1.))
-                .child(right.min_w(0.).shrink()),
+                .child(right.key("summary").min_w(0.).shrink()),
         )
 }
 
@@ -322,7 +323,8 @@ fn cpu(data: &MonitorData, cores: Option<u32>, kit: &Kit) -> El {
             .map(|(i, v)| [1. + i as f32 * dx, 21. - 20. * v])
             .collect();
         head = head.child(
-            el().size(96., 22.)
+            el().key("sparkline")
+                .size(96., 22.)
                 .shape(Shape::new().stroke(points, 1.5, accent())),
         );
     }
@@ -334,10 +336,10 @@ fn cpu(data: &MonitorData, cores: Option<u32>, kit: &Kit) -> El {
         "CPU",
         "CPU",
         &icons::ACTIVITY,
-        head.child(tag(&format!("{:.1}%", usage * 100.))),
+        head.child(tag(&format!("{:.1}%", usage * 100.)).key("percent")),
     )
-    .child(pair(t("处理器", "Processor"), &info))
-    .child(bar(kit, usage))
+    .child(pair(t("处理器", "Processor"), &info).key("cores"))
+    .child(bar(kit, usage).key("load"))
 }
 
 fn bytes(mut n: f64) -> String {
@@ -365,6 +367,7 @@ fn memory(data: &MonitorData, kit: &Kit) -> El {
         )
         .child(
             row()
+                .key("memory-usage")
                 .w_full()
                 .center_y()
                 .gap(if is_en() { 10. } else { 18. })
@@ -497,12 +500,13 @@ fn network(state: &State, data: &MonitorData, kit: &Kit) -> El {
     let mut body = if data.net.len() == 1 {
         body.child(
             row()
+                .key("initial-rates")
                 .center_y()
                 .gap(12.)
                 .child(label(&down, accent()))
                 .child(label(&up, blue)),
         )
-        .child(label(t("趋势待采样", "Waiting for trend data"), quiet()))
+        .child(label(t("趋势待采样", "Waiting for trend data"), quiet()).key("waiting"))
     } else {
         let series = |i: fn(&(u64, u64)) -> f32| data.net.iter().map(i).collect::<Vec<_>>();
         body.child(
@@ -613,7 +617,8 @@ fn disk(state: &State, data: &MonitorData, kit: &Kit) -> El {
             |d| &mut d.show_mounts,
         ));
     }
-    let mut body = card("磁盘", "Disk", &DRIVE, head).child(volume(title, used, total, kit));
+    let mut body = card("磁盘", "Disk", &DRIVE, head)
+        .child(volume(title, used, total, kit).key("primary-volume"));
     if data.show_mounts {
         for (i, (path, used, total)) in data.mounts.iter().enumerate() {
             if Some(i) == primary {
@@ -627,7 +632,7 @@ fn disk(state: &State, data: &MonitorData, kit: &Kit) -> El {
                 t("挂载点", "Mount"),
             );
             body = body
-                .child(divider())
+                .child(divider().key(format!("divider-{i}")))
                 .child(volume(&path, *used, *total, kit).key(format!("volume-{i}-{key}")));
         }
     }

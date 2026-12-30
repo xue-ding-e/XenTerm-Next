@@ -817,3 +817,149 @@ fn check_local_console(rt: &mut Runtime<State>) {
     assert_eq!(rt.state.workspace, Workspace::Manager);
     eprintln!("Console UI → Windows ConPTY → CMD echo / exit: OK");
 }
+
+/// Only tests/rune_linux_ssh_e2e.py provisions this isolated loopback target.
+#[test]
+#[ignore = "requires the local OpenSSH test container, isolated profile and GPU"]
+fn linux_openssh_bash_and_monitor() {
+    let profile = std::path::PathBuf::from(
+        std::env::var_os("XT_RUNE_LINUX_PROFILE").expect("start the OpenSSH fixture first"),
+    );
+    assert!(profile.is_absolute());
+    assert!(
+        profile.ends_with("profile")
+            && profile
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("rune-linux-")
+    );
+    assert!(std::env::var_os("ALL_PROXY").is_none());
+    let mut args = vec![
+        "xenterm".into(),
+        "--data-dir".into(),
+        profile.to_str().unwrap().into(),
+    ];
+    crate::config::configure_profile(&mut args).unwrap();
+    let store = ConfigStore::load().unwrap();
+    assert_eq!(store.sessions().len(), 1);
+    let session = store.get(ID).unwrap();
+    assert_eq!(
+        (session.host.as_str(), session.user.as_str()),
+        ("127.0.0.1", "demo")
+    );
+    assert!(
+        session.proxy.is_empty()
+            && session.jump_session_id.is_empty()
+            && session.jump_session_ids.is_empty()
+    );
+    assert!(!session.disable_shell_integration);
+    let out = std::path::PathBuf::from(std::env::var_os("XT_VISUAL_DIR").expect("visual output"));
+    let gpu = Gpu::test_headless().expect("GPU");
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let app = build_app(store).unwrap();
+    let mut rt = app.headless_runtime((1608., 928.), Env::new(true, 1.25));
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+        rt.settle_all();
+    }
+    click(&mut rt, &format!("connect-{ID}"));
+    until(&mut rt, "OpenSSH and Bash prompt", |s| {
+        line_is(s, "") && s.session_aux[ID].connected
+    });
+    until(&mut rt, "OpenSSH SFTP directory", |s| {
+        s.sftp_views[ID]
+            .entries
+            .iter()
+            .any(|entry| entry.name == "fixture.txt")
+    });
+    assert!(rt.state.layout.terminal_focus);
+    type_keys(&mut rt, "ls --color=always");
+    enter(&mut rt);
+    until(&mut rt, "Bash ls output", |s| {
+        s.terminal_outputs[ID].contains("fixture.txt") && line_is(s, "")
+    });
+    type_keys(&mut rt, "pwd");
+    until(&mut rt, "Bash command line", |s| line_is(s, "pwd"));
+    until(&mut rt, "live Linux resource sample", |s| {
+        let a = &s.session_aux[ID];
+        a.resource_cpu.is_some() && a.resource_memory.is_some_and(|(_, total)| total > 0)
+    });
+    // The lightweight and full system probes are intentionally staggered.
+    // Wait for both; the first CPU sample does not yet include OS or core count.
+    until(&mut rt, "Linux distribution and CPU details", |s| {
+        let a = &s.session_aux[ID];
+        a.system.as_deref().is_some_and(|os| os.contains("Alpine"))
+            && a.cores.is_some_and(|n| n > 0)
+    });
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("rune-lab")),
+        "the system panel must show the real hostname"
+    );
+    assert!(rt.state.terminal_screens[ID]
+        .spans
+        .iter()
+        .any(|span| span.bold && span.text == "pwd"));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-linux",
+        PROMPT.len() + 3,
+    );
+    enter(&mut rt);
+    until(&mut rt, "Bash pwd result", |s| {
+        line_is(s, "") && s.terminal_outputs[ID].contains("/home/demo")
+    });
+    rt.ime(Ime::Commit("中文".into()));
+    until(&mut rt, "Bash CJK input", |s| line_is(s, "中文"));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-linux-ime",
+        PROMPT.len() + 4,
+    );
+    chord(&mut rt, 'u', false);
+    until(&mut rt, "Bash Ctrl+U clears the line", |s| line_is(s, ""));
+    rt.set_viewport((1360., 740.), 1.5);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    let (cols, rows) = rt.state.terminal_sizes[ID];
+    let expected = format!("{rows} {cols}");
+    type_keys(&mut rt, "stty size");
+    enter(&mut rt);
+    until(&mut rt, "Bash stty size matches the actual viewport", |s| {
+        line_is(s, "") && s.terminal_outputs[ID].contains(&expected)
+    });
+    let long = format!("echo {}", "a".repeat(cols as usize - PROMPT.len() - 8));
+    type_keys(&mut rt, &long);
+    until(&mut rt, "Bash right-edge echo", |s| line_is(s, &long));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-linux-resize",
+        PROMPT.len() + long.len(),
+    );
+    chord(&mut rt, 'u', false);
+    until(&mut rt, "Bash final prompt", |s| line_is(s, ""));
+    type_keys(&mut rt, "exit");
+    enter(&mut rt);
+    until(&mut rt, "OpenSSH shell exit", |s| {
+        !s.handles.contains_key(ID)
+    });
+    click(&mut rt, "close-current-terminal");
+    assert_eq!(rt.state.open_tabs.len(), 0);
+    eprintln!("OpenSSH public-key login, Bash, SFTP, resource sampling, stty {rows}x{cols}, CJK and exit: OK");
+}

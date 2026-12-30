@@ -26,6 +26,7 @@ FEATURES = "rune-ui,remote-mcp,remote-desktop"
 PROFILE_TEST = "config::config::profile_preflight::tests::simultaneous_mcp_and_tunnel_loads_keep_the_profile_readable"
 SSH_TEST = "rune_ui::ssh_e2e::real_ssh_pty_cursor_and_resize"
 VNC_TEST = "rune_ui::vnc_e2e::vnc_raw_pixels_and_input"
+TELNET_TEST = "rune_ui::telnet_e2e::telnet_negotiates_dimensions_and_split_chinese_text"
 SUITES = (
     "ssh_stack", "ssh_jump_chain", "ssh_proxy", "cli_exec", "stdio_mcp",
     "dynamic_tunnel", "config_import", "config_export", "migration_preview",
@@ -175,6 +176,10 @@ def run_checks(args, output, data):
         data["max_glyph_delta_px"] = max(abs(float(r["centre_delta"])) for r in rows)
     execute("desktop-worker", [tests["remote_desktop_loopback"], "--test-threads=1"], rust=True)
     ssh = execute("ssh-and-sftp", [exe, *one, SSH_TEST], rust=True, exact=1)
+    if args.linux_ssh:
+        ssh += "\n" + execute("linux-openssh", [sys.executable, "-B", "-u",
+            ROOT / "tests" / "rune_linux_ssh_e2e.py", "--exe", binary, "--test-exe", exe],
+            rust=True, exact=1)
     frames = re.findall(r"expected=\((\d+),(\d+)\), painted=\((\d+),(\d+)\)", ssh)
     require(frames, "Missing SSH pixel measurements")
     data["ssh_frames"] = len(frames)
@@ -182,6 +187,7 @@ def run_checks(args, output, data):
         max(abs(int(f[i]) - int(f[i + 2])) for f in frames) for i in (0, 1)
     ]
     execute("vnc", [exe, *one, VNC_TEST], rust=True, exact=1)
+    execute("telnet", [exe, *one, TELNET_TEST], rust=True, exact=1)
     data["loopback_scenes"] = append_loopback_views(visual, ssh)
     require("headless CLI/MCP requires --data-dir" in subprocess.run(
         [binary, "--config-info"], cwd=ROOT, env=env, capture_output=True,
@@ -207,6 +213,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", default="1.99.1-x86_64-pc-windows-msvc")
     parser.add_argument("--check-debug", action="store_true", help="verify both mirrored executables")
+    parser.add_argument("--linux-ssh", action="store_true",
+                        help="also run CLI, MCP and the Rune UI against the local OpenSSH container")
     parser.add_argument("--rdp-cargo-home", type=Path, help="offline registry for the helper workspace")
     parser.add_argument("--rdp-build-dir", type=Path, help="helper workspace build cache")
     args = parser.parse_args()

@@ -554,6 +554,14 @@ fn strip_pending_prompt_setup_echo(text: &mut String, pending: &mut bool) -> boo
     true
 }
 
+/// Only complete banner rows are final before shell integration. An SSH
+/// packet can end anywhere in a prompt, including inside its ANSI sequence.
+/// Bash and Zsh redraw that row after the setup marker. Painting even a two-
+/// letter prefix early would move the cursor by two columns on every redraw.
+fn complete_banner_rows(first: &str) -> &str {
+    first.rfind('\n').map_or("", |end| &first[..=end])
+}
+
 /// Consume all buffered setup echo through the private completion marker.
 /// The marker is emitted by the executed command, unlike its printable escaped
 /// representation in the echoed input, so it remains reliable across zsh/ZLE
@@ -2475,34 +2483,12 @@ async fn run_session(
                         {
                             prompt_injected = true;
                             suppress_echo = true;
-                            // A separate exec probe already confirmed bash or zsh.
-                            // Keep buffering until the hook's OSC 7 arrives: slow
-                            // Linux/macOS PTYs may echo this command after several
-                            // seconds, while unsupported Windows shells never enter
-                            // this branch.
-                            // Paint the banner/prompt immediately so the first
-                            // usable terminal frame no longer waits for shell
-                            // integration (later output carrying the injected
-                            // setup command is still buffered and stripped).
-                            // On hosts without a login banner this frame IS the
-                            // shell prompt, and the shell prints an identical one
-                            // after the setup command returns — rendering it
-                            // twice. Drop the trailing prompt line here so only
-                            // the post-setup prompt (sent via the normal path
-                            // below) is shown; any banner text above it is
-                            // preserved.
-                            let mut painted = chunk.clone();
-                            if let Some(prompt_line) = painted.rsplit('\n').next() {
-                                if prompt_line
-                                    .trim_end()
-                                    .ends_with(['#', '$', '%', '>'])
-                                {
-                                    if let Some(pos) = painted.rfind(prompt_line) {
-                                        painted.truncate(pos);
-                                    }
-                                }
+                            // Preserve full banner rows immediately and let the post-hook
+                            // prompt be the sole source of the uncompleted final row.
+                            let banner = complete_banner_rows(&chunk);
+                            if !banner.is_empty() {
+                                let _ = events.send(SessionEvent::Output(banner.to_owned()));
                             }
-                            let _ = events.send(SessionEvent::Output(painted));
                             let _ = channel.data(prompt_setup.as_bytes()).await;
                             continue;
                         }
@@ -3609,7 +3595,7 @@ fn _assert_handle_send() {
 #[cfg(test)]
 mod prompt_setup_echo_tests {
     use super::{
-        bound_prompt_setup_echo, prompt_setup_echo_end, prompt_setup_supported,
+        bound_prompt_setup_echo, complete_banner_rows, prompt_setup_echo_end, prompt_setup_supported,
         strip_late_prompt_setup_echo, strip_pending_prompt_setup_echo, strip_prompt_setup_echo,
         take_after_prompt_setup_done, PROMPT_BODY, PROMPT_SETUP_DONE, PROMPT_SETUP_HISTORY_MARKER,
         PROMPT_SETUP_PREFIX,
@@ -3725,6 +3711,34 @@ mod prompt_setup_echo_tests {
             &mut pending
         ));
         assert_eq!(recalled, echoed);
+    }
+
+    #[test]
+    fn every_initial_prompt_split_leaves_one_prompt_and_the_same_cursor() {
+        let banner = "Welcome to the test PTY\r\n";
+        for (prompt, cells) in [
+            ("demo@rune-lab:~$ ", 17),
+            ("\x1b[?2004h\x1b[32mdemo\x1b[0m@rune-lab:~$ ", 17),
+            ("用户@lab ❯ ", 11),
+        ] {
+            for split in 0..=prompt.len() {
+                let mut decoder = crate::terminal::TerminalEncoding::new("UTF-8");
+                let first = decoder.decode(&[banner.as_bytes(), &prompt.as_bytes()[..split]].concat());
+                let mut parser = crate::terminal::TerminalEngine::new(6, 80, 0);
+                parser.process(complete_banner_rows(&first).as_bytes());
+                let mut hidden = decoder.decode(&prompt.as_bytes()[split..]);
+                hidden.push_str(PROMPT_BODY);
+                hidden.push_str(PROMPT_SETUP_DONE);
+                hidden.push_str(prompt);
+                let tail = take_after_prompt_setup_done(&mut hidden).unwrap();
+                parser.process(tail.as_bytes());
+                assert_eq!(parser.screen().cursor_position(), (1, cells), "split {split} in {prompt:?}");
+                assert!(parser.screen().contents().starts_with("Welcome to the test PTY"));
+                assert!(!parser.screen().contents().contains("__ms7"));
+            }
+        }
+        assert_eq!(complete_banner_rows("de"), "");
+        assert_eq!(complete_banner_rows("Last login\r\nde"), "Last login\r\n");
     }
 
     #[test]
