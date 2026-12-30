@@ -6,6 +6,7 @@ use rune::{Env, Runtime};
 mod caret;
 mod interactions;
 mod minimum;
+mod pane_layout;
 mod tree_selection;
 
 fn fixture() -> State {
@@ -1198,6 +1199,8 @@ fn render_connection_center() {
         (1690, 1100, 1.25, "tree-selected-batch"),
         (875, 625, 1.25, "tree-selected-minimum"),
         (875, 625, 1.25, "tree-selected-minimum-english"),
+        (875, 625, 1.25, "split-small"),
+        (1920, 1100, 1.25, "split-workspace-english"),
         (1540, 945, 1.25, "drop-group"),
         (1720, 970, 1.25, "group-search"),
         (662, 705, 1.25, "group-search-small"),
@@ -1238,8 +1241,13 @@ fn render_connection_center() {
         let mut state = fixture();
         match name {
             scene if scene.starts_with("tree-selected-") => state = tree_selection::duplicates(),
-            "minimum-editor" | "editor-native" | "editor-native-jumps" | "editor-native-proxy" => state.open_connection_editor(),
-            "editor-transport" | "editor-direct" | "editor-options-english" => state.open_connection_editor(),
+            "split-small" | "split-workspace-english" => state = pane_layout::example(),
+            "minimum-editor" | "editor-native" | "editor-native-jumps" | "editor-native-proxy" => {
+                state.open_connection_editor()
+            }
+            "editor-transport" | "editor-direct" | "editor-options-english" => {
+                state.open_connection_editor()
+            }
             "minimum-workspace" => demo_terminal(&mut state),
             "settings" | "settings-english" => state.manager.popup = Some(manager::Popup::Settings),
             page if page.starts_with("integration") => {

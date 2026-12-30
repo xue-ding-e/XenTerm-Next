@@ -192,8 +192,8 @@ fn leaf(
         .selected(chosen)
         .on_select(move |s: &mut State, tx| {
             if s.workspace == Workspace::Terminal {
-                if s.open_tabs.contains(&id) {
-                    s.select(id.clone());
+                if s.profile_is_open(&id) {
+                    s.select(s.profile_tab(&id).to_owned());
                     s.manager.terminal_origin = Some(Origin {
                         id: id.clone(),
                         branch: source.clone(),

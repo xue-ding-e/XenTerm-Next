@@ -492,7 +492,11 @@ impl State {
         }
         if self.workspace == Workspace::Terminal {
             let store = self.store.borrow();
-            if let Some(session) = self.selected.as_deref().and_then(|id| store.get(id)) {
+            if let Some(session) = self
+                .selected
+                .as_deref()
+                .and_then(|id| store.get(self.panes.source(id)))
+            {
                 item.group.clone_from(&session.group);
             }
         } else if let BrowseScope::Group(name) = &self.browse_scope {

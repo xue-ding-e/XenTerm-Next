@@ -253,12 +253,14 @@ impl State {
         if self.desktop_handles.contains_key(id) {
             return true;
         }
-        self.handles.contains_key(id)
+        self.handles.keys().any(|tab| self.panes.source(tab) == id)
     }
 
     fn open_focused(&mut self, id: &str, tx: &mut Tx) {
         self.open_saved(id);
-        if self.workspace == Workspace::Terminal && self.selected.as_deref() == Some(id) {
+        if self.workspace == Workspace::Terminal
+            && self.selected.as_deref().map(|tab| self.panes.source(tab)) == Some(id)
+        {
             tx.instant();
             tx.focus("terminal-surface", false);
         }
@@ -266,7 +268,7 @@ impl State {
 
     fn open_saved(&mut self, id: &str) {
         self.manager.drawer = false;
-        self.select(id.to_string());
+        self.select(self.profile_tab(id).to_owned());
         self.connect_selected();
         #[cfg(feature = "remote-desktop")]
         if self.desktop_login.is_some() {
@@ -367,9 +369,14 @@ fn scope_items(state: &State) -> Vec<SessionItem> {
                 "display" => a.display_mode.cmp(b.display_mode),
                 "latency" => state
                     .session_aux
-                    .get(&a.id)
+                    .get(state.profile_tab(&a.id))
                     .and_then(|v| v.round_trip_ms)
-                    .cmp(&state.session_aux.get(&b.id).and_then(|v| v.round_trip_ms)),
+                    .cmp(
+                        &state
+                            .session_aux
+                            .get(state.profile_tab(&b.id))
+                            .and_then(|v| v.round_trip_ms),
+                    ),
                 _ => std::cmp::Ordering::Equal,
             })
         });

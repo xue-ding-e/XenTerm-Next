@@ -230,7 +230,20 @@ impl State {
             return;
         }
         let Some(handle) = self.handles.get(&rule.owner) else {
-            self.open_saved(&rule.owner);
+            // Explicit Connect on a forwarding rule opens the original
+            // profile with listeners. Reusing a split PTY here would leave
+            // its ports closed or silently assign them to another pane.
+            let previous = self.selected.clone();
+            let added = self.panes.restore_primary(&rule.owner);
+            self.select(rule.owner.clone());
+            self.connect_selected();
+            if !self.handles.contains_key(&rule.owner) {
+                if added {
+                    self.panes.close(&rule.owner);
+                }
+                self.selected = previous;
+                self.manager.show_notice(self.status.clone());
+            }
             return;
         };
         if rule.definition.kind == "remote" {
@@ -564,7 +577,7 @@ pub(in crate::rune_ui) fn dock(state: &State, kit: &Kit) -> El {
     let items = state
         .selected
         .as_deref()
-        .map(|id| rows(state, Some(id)))
+        .map(|id| rows(state, Some(state.panes.source(id))))
         .unwrap_or_default();
     let mut list = col().w_full().padding(10.).gap(8.).child(
         row()

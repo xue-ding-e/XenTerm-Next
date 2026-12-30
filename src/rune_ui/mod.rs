@@ -12,8 +12,10 @@ mod files;
 mod icons;
 mod manager;
 mod monitor;
+mod panes;
 mod prompts;
 mod quick;
+mod split;
 mod terminal_grid;
 mod terminal_shortcuts;
 mod theme;
@@ -169,6 +171,7 @@ struct SftpTransferView {
 #[derive(Default)]
 struct SessionAuxState {
     generation: uuid::Uuid,
+    endpoint: Option<split::Endpoint>,
     // Keep edit history and selections with the PTY. A new connection,
     // including a reconnect under the same tab ID, starts with blank inputs.
     command_edit: TextEdit,
@@ -209,11 +212,13 @@ struct State {
     connection_table: TableState,
     selected: Option<String>,
     open_tabs: Vec<String>,
+    panes: panes::Panes,
+    maximized_pane: Option<String>,
     drag_over_group: Option<String>,
     nav_hint: Option<(&'static str, &'static str)>,
     status: String,
     terminal_sizes: HashMap<String, (u16, u16)>,
-    grid_cache: RefCell<terminal_grid::GridCache>,
+    grid_cache: RefCell<HashMap<String, terminal_grid::GridCache>>,
     zoom: crate::core::FontZoom,
     session_search: TextEdit,
     editor: editor::Editor,
@@ -266,6 +271,8 @@ impl State {
             connection_table: TableState::new().key("connection-table").multi_select(true),
             selected: None,
             open_tabs: Vec::new(),
+            panes: panes::Panes::default(),
+            maximized_pane: None,
             drag_over_group: None,
             nav_hint: None,
             status: "Rune shell ready".to_string(),
@@ -298,10 +305,12 @@ impl State {
         drop(store);
         self.reconcile_rows();
         if self.selected.as_ref().is_some_and(|selected| {
-            !self
-                .groups
-                .iter()
-                .any(|group| group.sessions.iter().any(|session| &session.id == selected))
+            !self.groups.iter().any(|group| {
+                group
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == self.panes.source(selected))
+            })
         }) {
             self.selected = None;
         }
@@ -309,9 +318,14 @@ impl State {
 
     fn select(&mut self, id: String) {
         if self.selected.as_ref() != Some(&id) {
+            self.maximized_pane = None;
+            if self.manager.popup == Some(manager::Popup::Pane) {
+                self.manager.popup = None;
+            }
             self.ime_preedit.clear();
             self.cancel_clipboard_reads();
         }
+        self.panes.focus(&id);
         self.selected = Some(id);
         self.status = t("已选择会话", "Session selected").to_string();
     }
@@ -328,7 +342,7 @@ impl State {
     }
 
     fn selected_session(&self) -> Option<&SessionItem> {
-        let id = self.selected.as_deref()?;
+        let id = self.panes.source(self.selected.as_deref()?);
         self.groups
             .iter()
             .flat_map(|group| group.sessions.iter())
@@ -487,7 +501,8 @@ impl State {
             self.status = t("请先选择会话", "Select a session first").to_string();
             return;
         };
-        let Some(session) = resolve_ui_session(&self.store.borrow(), &session_id) else {
+        let source = self.panes.source(&session_id).to_owned();
+        let Some(mut session) = resolve_ui_session(&self.store.borrow(), &source) else {
             self.status = t(
                 "找不到选中的会话",
                 "The selected session is no longer saved",
@@ -495,7 +510,16 @@ impl State {
             .to_string();
             return;
         };
-        self.layout.disconnected.remove(&session_id);
+        if session_id != source {
+            if !split::supports(session.kind) {
+                self.status = t(
+                    "连接类型已变化，请重新打开连接",
+                    "Connection type changed. Open it again.",
+                )
+                .into();
+                return;
+            }
+        }
 
         // Clicking an already opened connection focuses its existing tab. This
         // keeps the SSH PTY alive and matches Xterminal's default single-tab
@@ -525,6 +549,7 @@ impl State {
             return;
         }
         if matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp) {
+            self.layout.disconnected.remove(&session_id);
             #[cfg(feature = "remote-desktop")]
             self.start_desktop(session);
             #[cfg(not(feature = "remote-desktop"))]
@@ -538,7 +563,7 @@ impl State {
             return;
         }
 
-        let jump = match self.store.borrow().resolve_jump_chain(&session) {
+        let mut jump = match self.store.borrow().resolve_jump_chain(&session) {
             Ok(jump) => jump,
             Err(error) => {
                 self.status = format!("{} {error}", t("跳板路由无效", "Invalid jump route"));
@@ -546,6 +571,11 @@ impl State {
             }
         };
         let tab_id = session_id.clone();
+        if tab_id != source {
+            split::prepare_extra(&mut session, &mut jump);
+        }
+        self.layout.disconnected.remove(&tab_id);
+        let endpoint = split::Endpoint::of(&session, &jump);
         let session_kind = session.kind;
         let line_drawing = session.vt100_drawing;
         let sftp_session = (session.clone(), jump.clone());
@@ -603,6 +633,7 @@ impl State {
             tab_id.clone(),
             SessionAuxState {
                 generation,
+                endpoint: Some(endpoint),
                 ..Default::default()
             },
         );
@@ -816,7 +847,9 @@ impl State {
                 .observe(&event);
         }
         match event {
-            SessionEvent::Status(status) => self.status = status,
+            SessionEvent::Status(status) if self.selected.as_deref() == Some(tab_id) => {
+                self.status = status;
+            }
             SessionEvent::RoundTrip(ms) => {
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
                     aux.round_trip_ms = Some(ms);
@@ -825,11 +858,15 @@ impl State {
             SessionEvent::Connected => {
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
                     if !aux.connected {
-                        self.store.borrow_mut().record_session_connection(tab_id);
+                        self.store
+                            .borrow_mut()
+                            .record_session_connection(self.panes.source(tab_id));
                     }
                     aux.connected = true;
                 }
-                self.status = t("已连接", "Connected").to_string();
+                if self.selected.as_deref() == Some(tab_id) {
+                    self.status = t("已连接", "Connected").to_string();
+                }
                 self.start_sftp_if_ready(tab_id);
             }
             SessionEvent::Output(chunk) => {
@@ -864,7 +901,9 @@ impl State {
                 self.layout
                     .disconnected
                     .insert(tab_id.to_string(), reason.clone());
-                self.status = format!("{} {reason}", t("连接已断开", "Disconnected"));
+                if self.selected.as_deref() == Some(tab_id) {
+                    self.status = format!("{} {reason}", t("连接已断开", "Disconnected"));
+                }
                 self.cancel_prompts_for(tab_id);
                 self.sftp_pending.remove(tab_id);
                 if let Some(handle) = self.sftp_handles.remove(tab_id) {
@@ -1035,14 +1074,29 @@ impl State {
         let was_active = self.workspace == Workspace::Terminal && self.selected.as_ref() == Some(&id);
         self.close_tab(id);
         if was_active && self.workspace == Workspace::Terminal {
-            tx.instant();
-            tx.focus("terminal-surface", false);
+            self.reveal_terminal(tx);
         }
     }
 
     fn close_tab(&mut self, id: String) {
+        if self
+            .maximized_pane
+            .as_deref()
+            .is_some_and(|tab| self.panes.source(tab) == self.panes.source(&id))
+        {
+            self.maximized_pane = None;
+        }
         self.cancel_prompts_for(&id);
         if let Some(handle) = self.handles.remove(&id) {
+            // A just-created SSH pane may still be inside handshake or MFA,
+            // before the worker can consume Close from its command queue.
+            if self.panes.source(&id) != id
+                && self.session_aux.get(&id).is_some_and(|a| {
+                    !a.connected && a.endpoint.as_ref().is_some_and(split::Endpoint::network)
+                })
+            {
+                handle.join.abort();
+            }
             handle.close();
         }
         if let Some(handle) = self.sftp_handles.remove(&id) {
@@ -1056,17 +1110,21 @@ impl State {
             let _ = handle.close();
         }
         self.layout.disconnected.remove(&id);
+        let sibling = self.panes.close(&id);
         self.open_tabs.retain(|tab| tab != &id);
         self.term_buffers.remove(&id);
         self.terminal_screens.remove(&id);
-        self.grid_cache = Default::default();
+        self.grid_cache.get_mut().remove(&id);
         self.terminal_sizes.remove(&id);
         self.zoom.take_override(&id);
         #[cfg(feature = "remote-desktop")]
         self.desktops.remove(&id);
         if self.selected.as_deref() == Some(id.as_str()) {
             self.ime_preedit.clear();
-            self.selected = self.open_tabs.last().cloned();
+            self.selected = sibling.or_else(|| self.open_tabs.last().cloned());
+            if let Some(next) = &self.selected {
+                self.panes.focus(next);
+            }
         }
         if self.open_tabs.is_empty() {
             self.workspace = Workspace::Manager;
@@ -1092,6 +1150,9 @@ impl State {
             .any(|id| Some(id) == self.selected.as_ref())
         {
             self.selected = self.open_tabs.last().cloned();
+        }
+        if let Some(id) = &self.selected {
+            self.panes.focus(id);
         }
         self.workspace = Workspace::Terminal;
     }
@@ -1146,18 +1207,23 @@ fn local_download_dir(store: &ConfigStore) -> String {
         .into_owned()
 }
 
-fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit, metrics: TerminalMetrics) -> El {
+fn render_grid(
+    state: &State,
+    id: &str,
+    screen: &BuiltScreen,
+    kit: &Kit,
+    metrics: TerminalMetrics,
+) -> El {
+    let active = state.selected.as_deref() == Some(id);
     let matches = state
-        .selected
-        .as_ref()
-        .and_then(|id| state.term_buffers.get(id))
+        .term_buffers
+        .get(id)
         .and_then(|buffer| buffer.lock().ok())
         .filter(|buffer| buffer.has_find_query())
         .map(|buffer| buffer.find_matches());
     let size = state
-        .selected
-        .as_ref()
-        .and_then(|id| state.terminal_sizes.get(id))
+        .terminal_sizes
+        .get(id)
         .copied()
         .unwrap_or((120, screen.rows_used.max(1) as u16));
     terminal_grid::terminal_grid(
@@ -1167,9 +1233,14 @@ fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit, metrics: Terminal
         terminal_grid::Viewport {
             metrics,
             size,
-            focused: state.layout.terminal_focus,
-            preedit: &state.ime_preedit,
-            cache: &mut state.grid_cache.borrow_mut(),
+            active,
+            focused: active && state.layout.terminal_focus,
+            preedit: if active { &state.ime_preedit } else { "" },
+            cache: state
+                .grid_cache
+                .borrow_mut()
+                .entry(id.to_owned())
+                .or_default(),
         },
     )
 }
@@ -1188,13 +1259,7 @@ fn tab_strip(state: &State, kit: &Kit, width: f32) -> El {
             );
     }
     let tabs = state.open_tabs.iter().map(|id| {
-        let label = state
-            .groups
-            .iter()
-            .flat_map(|group| group.sessions.iter())
-            .find(|session| &session.id == id)
-            .map(|session| session.name.clone())
-            .unwrap_or_else(|| id.clone());
+        let label = state.tab_label(id);
         TabItem::<State>::new(id.clone(), label)
             .closable(true)
             .icon(&icons::GRIP)
@@ -1218,7 +1283,8 @@ fn tab_strip(state: &State, kit: &Kit, width: f32) -> El {
                 && s.open_tabs[event.from] == event.id
             {
                 let id = s.open_tabs.remove(event.from);
-                s.open_tabs.insert(event.to, id);
+                s.open_tabs.insert(event.to, id.clone());
+                s.panes.reorder(&id, &s.open_tabs);
             }
         })
         .active(if state.workspace == Workspace::Terminal {
@@ -1247,6 +1313,25 @@ fn tab_strip(state: &State, kit: &Kit, width: f32) -> El {
         .key("tab-strip")
         .w(width)
         .h(34.)
+        .children(
+            state
+                .selected
+                .as_ref()
+                .filter(|_| state.workspace == Workspace::Terminal && state.open_tabs.len() > 1)
+                .map(|active| {
+                    // Retain the active tab when the window or visible tabs change;
+                    // ordinary scrolling must not keep snapping back to it.
+                    let target = format!("t-{active}");
+                    el().key(format!("reveal-{active}-{}", state.open_tabs.len()))
+                        .absolute(0., 0.)
+                        .w_full()
+                        .h(1.)
+                        .a11y_hidden()
+                        .on_layout_tx(move |_: &mut State, _, tx: &mut Tx| {
+                            tx.scroll_into_view_in("session-tabs-scroll", target.clone());
+                        })
+                }),
+        )
 }
 
 fn session_detail(session: &Session) -> String {
@@ -1366,18 +1451,23 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
     groups
 }
 
-fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
-    let active_screen = state
-        .selected
-        .as_deref()
-        .and_then(|id| state.terminal_screens.get(id));
+fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics, tab: Option<&str>) -> El {
+    let active = state.selected.as_deref() == tab;
+    let tab = tab.unwrap_or_default();
+    let active_screen = state.terminal_screens.get(tab);
     // TermBuffer is the only owner of terminal history. A second plain-text
     // transcript cannot model cursor addressing or split VT sequences.
-    let terminal_content = active_screen.map(|screen| render_grid(state, screen, kit, metrics));
-    let terminal_layout_id = state.selected.clone();
-    let terminal_drag_id = state.selected.clone();
-    col()
-        .key("terminal-surface")
+    let terminal_content =
+        active_screen.map(|screen| render_grid(state, tab, screen, kit, metrics));
+    let terminal_layout_id = tab.to_owned();
+    let wheel_id = tab.to_owned();
+    let generation = state.session_aux.get(tab).map(|a| a.generation);
+    let surface = col()
+        .key(if active {
+            "terminal-surface".to_string()
+        } else {
+            format!("inactive-{tab}")
+        })
         .label(t("终端视口", "Terminal viewport"))
         .instant_changes()
         .focus_ring(1., -1., theme::boundary())
@@ -1386,22 +1476,14 @@ fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
         .min_h(0.)
         .clip_soft(0.)
         .fill(kit.c.bg_deep)
-        .on_focus_change(|s: &mut State, focused, _| {
-            s.layout.terminal_focus = focused;
-            if !focused {
-                s.ime_preedit.clear();
-                s.cancel_clipboard_reads();
-            }
-        })
-        .focusable(true)
-        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
         .on_wheel(move |state: &mut State, event, tx| {
-            let Some(id) = state.selected.clone() else {
+            let id = wheel_id.clone();
+            if state.session_aux.get(&id).map(|a| a.generation) != generation {
                 return false;
-            };
+            }
             if (event.mods.ctrl || event.mods.cmd) && !event.mods.alt && event.dy != 0. {
                 if !event.momentum && !event.cancelled {
-                    state.zoom_terminal(if event.dy < 0. { 1 } else { -1 }, tx);
+                    state.zoom_tab(&id, if event.dy < 0. { 1 } else { -1 }, tx);
                 }
                 return true;
             }
@@ -1428,23 +1510,78 @@ fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
         // identity on tab or DPI switches so equal rectangles still reflow.
         .child(
             el().key(format!(
-                "pty-measure-{}-{}-{}",
-                terminal_layout_id.as_deref().unwrap_or_default(),
-                metrics.width,
-                metrics.height
+                "pty-measure-{}-{}-{}-{generation:?}",
+                terminal_layout_id, metrics.width, metrics.height
             ))
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .a11y_hidden()
             .on_layout(move |state: &mut State, rect| {
-                if let Some(id) = terminal_layout_id.as_deref() {
-                    state.resize_terminal_tab(id, rect[2], rect[3], metrics);
+                if state
+                    .session_aux
+                    .get(&terminal_layout_id)
+                    .map(|a| a.generation)
+                    == generation
+                {
+                    state.resize_terminal_tab(&terminal_layout_id, rect[2], rect[3], metrics);
                 }
             }),
-        )
-        .on_drag(move |state: &mut State, drag, tx| {
-            let Some(id) = terminal_drag_id.as_deref() else {
+        );
+    let context_id = tab.to_owned();
+    // A terminal program that has enabled mouse reporting owns right-click.
+    let surface = if active && active_screen.is_some_and(|screen| screen.mouse_tracked) {
+        surface.on_secondary_press_local(move |s: &mut State, p, _| {
+            if s.selected.as_ref() != Some(&context_id)
+                || s.active_aux().map(|a| a.generation) != generation
+            {
                 return;
-            };
+            }
+            let size = s
+                .terminal_sizes
+                .get(&context_id)
+                .copied()
+                .unwrap_or((120, 40));
+            let (col, row) = metrics.point(p.x, p.y, size);
+            for release in [false, true] {
+                s.send_terminal_mouse(&context_id, 2, release, i32::from(col), i32::from(row));
+            }
+        })
+    } else {
+        surface.on_secondary_press(move |s: &mut State, p, tx| {
+            if s.session_aux.get(&context_id).map(|a| a.generation) != generation {
+                return;
+            }
+            s.activate_pane(&context_id, tx);
+            if s.selected.as_ref() == Some(&context_id) {
+                s.table_menu(manager::Popup::Pane, p.x, p.y);
+            }
+        })
+    };
+    if !active {
+        let id = tab.to_owned();
+        return surface
+            .on_press(move |s: &mut State, tx: &mut Tx| s.activate_pane(&id, tx))
+            .children(terminal_content);
+    }
+    let terminal_drag_id = tab.to_owned();
+    let focus_id = tab.to_owned();
+    let key_id = tab.to_owned();
+    surface
+        .on_focus_change(move |s: &mut State, focused, _| {
+            if s.selected.as_deref() == Some(&focus_id) {
+                s.layout.terminal_focus = focused;
+                if !focused {
+                    s.ime_preedit.clear();
+                    s.cancel_clipboard_reads();
+                }
+            }
+        })
+        .focusable(true)
+        .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
+        .on_drag(move |state: &mut State, drag, tx| {
+            let id = terminal_drag_id.as_str();
+            if state.session_aux.get(id).map(|a| a.generation) != generation {
+                return;
+            }
             let (cols, rows) = state.terminal_sizes.get(id).copied().unwrap_or((120, 40));
             let (col, row) = metrics.point(drag.x, drag.y, (cols, rows));
             match drag.phase {
@@ -1490,7 +1627,11 @@ fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
             drop(buffer);
             state.terminal_screens.insert(id.to_string(), rendered);
         })
-        .on_key_preview(|state: &mut State, event, tx| state.send_terminal_key(event, tx))
+        .on_key_preview(move |state: &mut State, event, tx| {
+            state.selected.as_deref() == Some(&key_id)
+                && state.session_aux.get(&key_id).map(|a| a.generation) == generation
+                && state.send_terminal_key(event, tx)
+        })
         .children(terminal_content)
 }
 

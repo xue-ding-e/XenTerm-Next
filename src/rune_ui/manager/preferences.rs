@@ -415,7 +415,7 @@ impl State {
             self.connection_table.clear_sort();
         }
     }
-    pub(super) fn table_menu(&mut self, popup: Popup, x: f32, y: f32) {
+    pub(in crate::rune_ui) fn table_menu(&mut self, popup: Popup, x: f32, y: f32) {
         self.manager.menu_position = Some((x, y));
         self.manager.popup = Some(popup);
     }

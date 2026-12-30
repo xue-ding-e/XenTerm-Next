@@ -20,7 +20,10 @@ impl<'a> Highlight<'a> {
         let manager = &state.manager;
         let terminal = state.workspace == Workspace::Terminal;
         let (id, origin) = if terminal {
-            (state.selected.as_deref(), &manager.terminal_origin)
+            (
+                state.selected.as_deref().map(|tab| state.panes.source(tab)),
+                &manager.terminal_origin,
+            )
         } else {
             let table = &state.connection_table;
             let selected = if manager.checked.is_empty() && table.selected_len() == 1 {

@@ -234,6 +234,24 @@ pub(super) static SPLIT: Icon = Icon {
     body: outline!("M1.5 2.5H14.5V13.5H1.5ZM8 2.5V13.5"),
 };
 
+pub(super) static SPLIT_DOWN: Icon = Icon {
+    name: "xenterm-split-down",
+    view: 16.0,
+    body: outline!("M1.5 2.5H14.5V13.5H1.5ZM1.5 8H14.5"),
+};
+
+pub(super) static ENLARGE_PANE: Icon = Icon {
+    name: "xenterm-enlarge-pane",
+    view: 16.,
+    body: outline!("M2 6V2H6M10 2H14V6M14 10V14H10M6 14H2V10"),
+};
+
+pub(super) static RESTORE_PANES: Icon = Icon {
+    name: "xenterm-restore-panes",
+    view: 16.,
+    body: outline!("M6 2V6H2M14 6H10V2M10 14V10H14M2 10H6V14"),
+};
+
 pub(super) static SEND: Icon = Icon {
     name: "xenterm-connections-send",
     view: 16.0,

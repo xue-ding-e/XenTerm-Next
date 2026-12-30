@@ -198,6 +198,7 @@ impl Row<'_> {
 pub(super) struct Viewport<'a> {
     pub metrics: Metrics,
     pub size: (u16, u16),
+    pub active: bool,
     pub focused: bool,
     pub preedit: &'a str,
     pub cache: &'a mut GridCache,
@@ -212,6 +213,7 @@ pub(super) fn terminal_grid(
     let Viewport {
         metrics,
         size: (cols, visible),
+        active,
         focused,
         preedit,
         cache,
@@ -280,7 +282,7 @@ pub(super) fn terminal_grid(
         .absolute(0., 0.)
         .w_full()
         .h_full();
-    if in_view(screen.cursor_row, screen.cursor_col) {
+    if active && in_view(screen.cursor_row, screen.cursor_col) {
         let (col, row) = (screen.cursor_col as u16, screen.cursor_row as u16);
         let (x, y) = (f32::from(col) * w, f32::from(row) * h);
         surface = surface.grid_caret(col, row);

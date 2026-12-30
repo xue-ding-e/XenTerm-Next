@@ -139,7 +139,7 @@ fn results(state: &State) -> Vec<ResultRow> {
             let page = ProtocolPage::for_item(item);
             if visible.contains(&page) {
                 *counts.entry(page).or_default() += 1;
-                let open = state.open_tabs.contains(&item.id);
+                let open = state.profile_is_open(&item.id);
                 let description = if state.manager.hide_addresses || item.kind == SessionKind::Local
                 {
                     folder.to_owned()

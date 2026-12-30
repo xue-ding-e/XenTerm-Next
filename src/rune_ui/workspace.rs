@@ -33,6 +33,7 @@ pub(super) struct Layout {
     list_width: f32,
     monitor_width: f32,
     prefer_right: bool,
+    pub(super) reveal_split_dock: bool,
     resize_start: f32,
     pub(super) drag: TabDragState,
     pub(super) terminal_focus: bool,
@@ -48,6 +49,7 @@ impl Default for Layout {
             list_width: 600.,
             monitor_width: MONITOR,
             prefer_right: false,
+            reveal_split_dock: false,
             resize_start: 0.,
             drag: Default::default(),
             terminal_focus: false,
@@ -123,6 +125,7 @@ impl Layout {
 
     fn left(&mut self, choice: Left, displayed: bool) {
         self.prefer_right = false;
+        self.reveal_split_dock = !displayed || self.left != choice;
         self.left = if self.left == choice && displayed {
             Left::None
         } else {
@@ -131,6 +134,7 @@ impl Layout {
     }
     fn right(&mut self, choice: Right, displayed: bool) {
         self.prefer_right = true;
+        self.reveal_split_dock = !displayed || self.right != choice;
         self.right = if self.right == choice && displayed {
             Right::None
         } else {
@@ -386,6 +390,7 @@ fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
             manager::Popup::NewTab,
             icon_button(t("打开会话", "Open session"), &glyphs::PLUS).build(kit),
         ))
+        .children(split::controls(s, kit))
         .child(el().grow(1.))
         .child(
             icon_button(t("返回连接中心", "Back to connections"), &icons::LINK)
@@ -470,7 +475,8 @@ fn composer(aux: &SessionAuxState, kit: &Kit) -> El {
                 .filter(|a| a.generation == generation)
                 .map(|a| &mut a.command_edit)
         })
-        .on_key_preview(|s: &mut State, e, tx| match e.key {
+        .on_key_preview(move |s: &mut State, e, tx| match e.key {
+            _ if s.active_aux().is_none_or(|a| a.generation != generation) => true,
             Key::Enter => {
                 s.submit_command();
                 true
@@ -507,7 +513,11 @@ fn composer(aux: &SessionAuxState, kit: &Kit) -> El {
         .child(
             action(t("发送", "Send"))
                 .icon(&icons::SEND)
-                .on_press(State::submit_command)
+                .on_press(move |s: &mut State| {
+                    if s.active_aux().is_some_and(|a| a.generation == generation) {
+                        s.submit_command();
+                    }
+                })
                 .build(kit)
                 .h(28.),
         )
@@ -517,6 +527,14 @@ fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
     let metrics = state.terminal_metrics(scale);
     let mut term_kit = kit.clone();
     term_kit.c.bg_deep = Color::srgb(TERMINAL);
+    let tab = state.selected.as_deref();
+    let tree = tab
+        .filter(|id| state.maximized_pane.as_deref() != Some(id))
+        .and_then(|id| state.panes.layout(id));
+    let surface = match tree {
+        Some(node) => split::view(state, &term_kit, node, scale),
+        None => terminal_surface(state, &term_kit, metrics, tab),
+    };
     let lost = state
         .selected
         .as_ref()
@@ -539,8 +557,8 @@ fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
                 .grow(1.)
                 .min_h(0.)
                 .w_full()
-                .px(if desktop { 0. } else { 5. })
-                .child(terminal_surface(state, &term_kit, metrics)),
+                .px(if desktop || tree.is_some() { 0. } else { 5. })
+                .child(surface),
         );
     if let Some(reason) = lost {
         middle = middle.child(
@@ -685,11 +703,35 @@ pub(super) fn view(
             ))
             .child(status_line(state, kit));
     }
-    let (l, r) = state.layout.widths(
+    let (mut l, mut r) = state.layout.widths(
         width,
         ssh,
         state.active_sftp_view().is_some_and(SftpTabState::details),
     );
+    // At the desktop minimum a second terminal would otherwise have only
+    // ~20 columns. Keep the rails, and let the user explicitly reopen a
+    // dock. The saved dock sizes and visibility of unsplit tabs stay intact.
+    if !state.layout.reveal_split_dock {
+        if let Some(tree) = state
+            .selected
+            .as_deref()
+            .and_then(|id| state.panes.layout(id))
+        {
+            let need = tree.preferred_width();
+            let room = width - RAIL * 2. - HANDLE * 2.;
+            if room - l - r < need {
+                if state.layout.prefer_right {
+                    l = 0.;
+                } else {
+                    r = 0.;
+                }
+                if room - l - r < need {
+                    l = 0.;
+                    r = 0.;
+                }
+            }
+        }
+    }
     let mut body = row().key("workspace-panes").w_full().min_h(0.).grow(1.);
     if !desktop {
         body = body.child(left_rail(state, kit, l > 0., ssh));

@@ -29,24 +29,22 @@ pub(super) fn eligible(s: &SessionItem) -> bool {
     matches!(s.kind, SessionKind::Ssh | SessionKind::Telnet) && !s.id.starts_with("system:")
 }
 
-fn current(state: &State, item: &SessionItem) -> Option<Uuid> {
+fn current(state: &State, item: &SessionItem) -> Option<(String, Uuid)> {
     if !eligible(item) {
         return None;
     }
-    let aux = state.session_aux.get(&item.id)?;
-    let handle = state.handles.get(&item.id)?;
+    let tab = state.profile_tab(&item.id);
+    let aux = state.session_aux.get(tab)?;
+    let handle = state.handles.get(tab)?;
     (aux.connected && !handle.commands.is_closed() && !aux.generation.is_nil())
-        .then_some(aux.generation)
+        .then(|| (tab.to_owned(), aux.generation))
 }
 
 fn live_targets(state: &State, d: &Console) -> Option<Vec<(String, Uuid)>> {
     if d.targets.is_empty() {
         return None;
     }
-    d.targets
-        .iter()
-        .map(|i| current(state, i).map(|g| (i.id.clone(), g)))
-        .collect()
+    d.targets.iter().map(|i| current(state, i)).collect()
 }
 
 fn close(s: &mut State) {
@@ -69,19 +67,20 @@ impl State {
         let Some(console) = &self.manager.concurrent else {
             return;
         };
-        if console.review.is_some() || self.handles.contains_key(id) {
+        let tab = self.profile_tab(id).to_owned();
+        if console.review.is_some() || self.handles.contains_key(&tab) {
             return;
         }
         if !console.targets.iter().any(|i| i.id == id && eligible(i)) {
             return;
         }
         let previous = self.selected.clone();
-        self.select(id.to_owned());
+        self.select(tab.clone());
         self.connect_selected();
         self.selected = previous;
         self.show_manager();
         if let Some(d) = &mut self.manager.concurrent {
-            d.message = (!self.handles.contains_key(id)).then(|| {
+            d.message = (!self.handles.contains_key(&tab)).then(|| {
                 t(
                     "连接未开始，请检查主机和跳板设置。",
                     "Could not connect. Check host and jump host settings.",
@@ -257,7 +256,9 @@ fn chooser(state: &State, d: &Console, kit: &Kit, popup: &mut Vec<El>) -> El {
 
 fn target(state: &State, item: &SessionItem, kit: &Kit, review: bool, compact: bool) -> El {
     let linked = current(state, item).is_some();
-    let pending = state.handles.contains_key(&item.id) && !linked;
+    let tab = state.profile_tab(&item.id);
+    let pending = state.handles.contains_key(tab) && !linked;
+    let label = state.tab_label(tab);
     let id = item.id.clone();
     let remove = id.clone();
     let mut r = row()
@@ -272,13 +273,13 @@ fn target(state: &State, item: &SessionItem, kit: &Kit, review: bool, compact: b
                 .fill(if linked { green() } else { quiet() }),
         )
         .child(
-            text(&item.name)
+            text(&label)
                 .font(kit.ty.ui_medium)
                 .color(ink())
                 .min_w(0.)
                 .shrink()
                 .truncate()
-                .help_when_truncated(item.name.clone()),
+                .help_when_truncated(label.clone()),
         )
         .child(el().grow(1.))
         .children((!state.manager.hide_addresses && !compact).then(|| {

@@ -30,21 +30,30 @@ impl State {
     }
 
     pub(super) fn terminal_metrics(&self, scale: f32) -> TerminalMetrics {
+        self.metrics_for(self.selected.as_deref().unwrap_or_default(), scale)
+    }
+
+    pub(super) fn metrics_for(&self, tab: &str, scale: f32) -> TerminalMetrics {
         TerminalMetrics::new(
             scale,
-            self.terminal_font_size().into(),
+            self.zoom
+                .override_of(tab)
+                .unwrap_or_else(|| self.zoom.base())
+                .into(),
             self.store.borrow().terminal_line_spacing(),
         )
     }
 
     pub(super) fn zoom_terminal(&mut self, delta: i32, tx: &mut Tx) {
-        let Some(id) = self
-            .selected
-            .as_deref()
-            .filter(|id| self.term_buffers.contains_key(*id))
-        else {
+        if let Some(tab) = self.selected.clone() {
+            self.zoom_tab(&tab, delta, tx);
+        }
+    }
+
+    pub(super) fn zoom_tab(&mut self, id: &str, delta: i32, tx: &mut Tx) {
+        if !self.term_buffers.contains_key(id) {
             return;
-        };
+        }
         if delta == 0 {
             self.zoom.take_override(id);
         } else {
@@ -56,11 +65,34 @@ impl State {
     }
 
     pub(super) fn terminal_shortcut(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        if e.key == Key::Tab && e.mods.ctrl && !e.mods.alt && self.open_tabs.len() > 1 {
+            self.cycle_tab(e.mods.shift, tx);
+            return true;
+        }
         let primary = chord(e);
         let shift_insert = matches!(e.key, Key::Insert)
             && e.mods.shift
             && !(e.mods.alt || e.mods.ctrl || e.mods.cmd);
         match primary {
+            // Ctrl+W alone is the shell's erase-word key.
+            Some('w') if e.mods.shift => {
+                if let Some(id) = self.selected.clone() {
+                    self.close_and_refocus(id, tx);
+                }
+            }
+            Some('2' | '3')
+                if !e.mods.shift
+                    && self
+                        .selected_session()
+                        .is_some_and(|s| split::supports(s.kind)) =>
+            {
+                let axis = if primary == Some('2') {
+                    panes::Axis::Right
+                } else {
+                    panes::Axis::Down
+                };
+                self.split_terminal(axis, tx);
+            }
             Some('=' | '+') => self.zoom_terminal(1, tx),
             Some('-') => self.zoom_terminal(-1, tx),
             Some('0') => self.zoom_terminal(0, tx),

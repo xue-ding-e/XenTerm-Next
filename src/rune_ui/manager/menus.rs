@@ -10,6 +10,7 @@ mod export_tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::rune_ui) enum Popup {
     Terminals,
+    Pane,
     NewTab,
     ToolsRail,
     Commands,
@@ -28,6 +29,7 @@ pub(in crate::rune_ui) enum Popup {
 impl Popup {
     fn label(&self) -> &'static str {
         match self {
+            Self::Pane => t("终端操作", "Terminal actions"),
             Self::Terminals => t("控制台", "Console"),
             Self::NewTab => t("新建标签页", "New tab"),
             Self::Tabs => t("标签页", "Tabs"),
@@ -91,26 +93,20 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
         menu = menu.at(x, y);
     }
     match popup {
+        Popup::Pane => split::menu(state, menu),
         Popup::Terminals | Popup::NewTab | Popup::Tabs => {
             for id in &state.open_tabs {
-                let Some(item) = state
-                    .groups
-                    .iter()
-                    .flat_map(|g| &g.sessions)
-                    .find(|r| r.id == *id)
-                else {
-                    continue;
-                };
                 let current = id.clone();
                 menu = menu.item(
-                    MenuItem::new(item.name.clone()).on_select_tx(move |s:&mut State,tx| {
-                        s.manager.popup=None;
-                        s.select(current.clone());
-                        s.show_terminal();
-                        tx.focus("terminal-surface",false);
-                        tx.instant();
-                    })
-                    .checked(state.selected.as_ref() == Some(id)),
+                    MenuItem::new(state.tab_label(id))
+                        .on_select_tx(move |s: &mut State, tx| {
+                            s.manager.popup = None;
+                            s.select(current.clone());
+                            s.show_terminal();
+                            tx.focus("terminal-surface", false);
+                            tx.instant();
+                        })
+                        .checked(state.selected.as_ref() == Some(id)),
                 );
             }
             if !state.open_tabs.is_empty() {

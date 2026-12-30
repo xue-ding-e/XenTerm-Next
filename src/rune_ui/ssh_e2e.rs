@@ -511,6 +511,7 @@ fn real_ssh_pty_cursor_and_resize() {
         "ssh-e2e-reconnected",
         PROMPT.len() + 3,
     );
+    check_split_terminals(&mut rt, &gpu, &mut renderer, &out);
     click(&mut rt, "close-current-terminal");
     until(&mut rt, "return to manager", |s| {
         s.workspace == Workspace::Manager && s.open_tabs.is_empty()
@@ -518,6 +519,130 @@ fn real_ssh_pty_cursor_and_resize() {
     eprintln!("SSH reconnect and close: OK");
     #[cfg(windows)]
     check_local_console(&mut rt);
+}
+
+fn check_split_terminals(
+    rt: &mut Runtime<State>,
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    out: &std::path::Path,
+) {
+    rt.set_viewport((1600., 910.), 1.25);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+        rt.settle_all();
+    }
+    let before = rt.state.terminal_sizes[ID];
+    let generation = rt.state.session_aux[ID].generation;
+    click(rt, "split-right");
+    let right = rt.state.selected.clone().expect("right pane selected");
+    assert_ne!(right, ID);
+    until(rt, "new independent SSH pane", |s| {
+        s.handles.contains_key(&right) && s.terminal_sizes[ID].0 < before.0 && line_is(s, "")
+    });
+    assert!(rt.state.layout.terminal_focus, "focus new split");
+    assert_eq!(rt.state.selected_session().unwrap().id, ID);
+    assert_eq!(rt.state.store.borrow().sessions().len(), 2);
+    assert!(rt
+        .state
+        .store
+        .borrow()
+        .session_recent()
+        .iter()
+        .all(|id| !id.starts_with("pane-")));
+    assert_ne!(rt.state.session_aux[&right].generation, generation);
+    type_keys(rt, "right-only");
+    until(rt, "right input", |s| line_is(s, "right-only"));
+    assert!(!rt.state.visible_terminal_text(ID).contains("right-only"));
+    screenshot(
+        rt,
+        gpu,
+        renderer,
+        out,
+        "ssh-e2e-split-right",
+        PROMPT.len() + 10,
+    );
+    let prior = rt.state.terminal_sizes[ID].0;
+    let (x, y) = rt.find("split-divider-1").expect("resizable split divider");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 80., y);
+    rt.frame(1. / 60.);
+    rt.pointer_up(x + 80., y);
+    until(rt, "divider resizes both PTYs", |s| {
+        s.terminal_sizes[ID].0 > prior && s.terminal_sizes[&right].0 < prior
+    });
+    click(rt, &format!("inactive-{ID}"));
+    assert_eq!(rt.state.selected.as_deref(), Some(ID));
+    assert!(line_is(&rt.state, "pwd"));
+    assert!(rt.state.layout.terminal_focus);
+    enter(rt);
+    until(rt, "left independent execution", |s| line_is(s, ""));
+    type_keys(rt, "size");
+    enter(rt);
+    let (cols, rows) = rt.state.terminal_sizes[ID];
+    let size = format!("PTY {cols}x{rows}");
+    until(rt, "server resized left pane", |s| {
+        s.visible_terminal_text(ID).contains(&size) && line_is(s, "")
+    });
+    click(rt, &format!("t-{right}"));
+    assert!(line_is(&rt.state, "right-only"));
+    chord(rt, '3', false);
+    let bottom = rt.state.selected.clone().unwrap();
+    assert_ne!(bottom, right);
+    until(rt, "down pane and SFTP", |s| {
+        line_is(s, "")
+            && s.sftp_handles.contains_key(&right)
+            && s.sftp_handles.contains_key(&bottom)
+            && s.terminal_sizes[&right].1 < s.terminal_sizes[ID].1
+    });
+    type_keys(rt, "third");
+    until(rt, "third independent PTY", |s| line_is(s, "third"));
+    assert_eq!(rt.state.open_tabs.len(), 3);
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some("terminal-caret"))
+            .count(),
+        1
+    );
+    screenshot(
+        rt,
+        gpu,
+        renderer,
+        out,
+        "ssh-e2e-split-down",
+        PROMPT.len() + 5,
+    );
+    click(rt, &format!("close-pane-{ID}"));
+    assert_eq!(rt.state.selected.as_deref(), Some(bottom.as_str()));
+    assert!(rt.state.profile_is_open(ID));
+    assert!(!rt.state.handles.contains_key(ID));
+    assert_eq!(rt.state.selected_session().unwrap().id, ID);
+    click(rt, "close-current-terminal");
+    assert_eq!(rt.state.selected.as_deref(), Some(right.as_str()));
+    assert!(rt.state.panes.layout(&right).is_none());
+    assert_eq!(rt.state.open_tabs, [right.clone()]);
+    assert!(line_is(&rt.state, "right-only"));
+    click(rt, "show-manager");
+    click(rt, &format!("connect-{ID}"));
+    assert_eq!(rt.state.open_tabs, [right.clone()]);
+    assert!(rt.state.layout.terminal_focus);
+    assert!(line_is(&rt.state, "right-only"));
+    enter(rt);
+    until(rt, "survivor ready", |s| line_is(s, ""));
+    type_keys(rt, "exit");
+    enter(rt);
+    until(rt, "split disconnect", |s| {
+        s.layout.disconnected.contains_key(&right)
+    });
+    click(rt, "reconnect-terminal");
+    until(rt, "orphan split reconnect", |s| {
+        s.handles.contains_key(&right) && line_is(s, "")
+    });
+    assert_eq!(rt.state.selected_session().unwrap().id, ID);
+    assert!(rt.state.layout.terminal_focus);
+    eprintln!("Split SSH PTYs: input isolation, resize, close owner, refocus and reconnect: OK");
 }
 
 fn check_two_terminals(
@@ -811,6 +936,33 @@ fn check_local_console(rt: &mut Runtime<State>) {
     until(rt, "ConPTY echo", |s| {
         s.visible_terminal_text(id).contains("RUNE_LOCAL_OK")
     });
+    type_keys(rt, "set XT_CHILD_TEST_RUNE=primary");
+    enter(rt);
+    type_keys(rt, "if defined XT_CHILD_TEST_RUNE echo RUNE^_PRIMARY^_SET");
+    enter(rt);
+    until(rt, "original shell environment", |s| {
+        s.visible_terminal_text(id).contains("RUNE_PRIMARY_SET")
+    });
+    chord(rt, '2', false);
+    let extra = rt.state.selected.clone().unwrap();
+    assert_ne!(extra, id);
+    until(rt, "second ConPTY", |s| {
+        s.session_aux.get(&extra).is_some_and(|a| a.connected)
+            && s.visible_terminal_text(&extra).contains('>')
+    });
+    type_keys(rt, "if not defined XT_CHILD_TEST_RUNE echo RUNE^_SPLIT^_OK");
+    enter(rt);
+    until(rt, "independent CMD environment", |s| {
+        s.visible_terminal_text(&extra).contains("RUNE_SPLIT_OK")
+    });
+    assert!(!rt.state.visible_terminal_text(id).contains("RUNE_SPLIT_OK"));
+    type_keys(rt, "exit");
+    enter(rt);
+    until(rt, "split ConPTY exit", |s| !s.handles.contains_key(&extra));
+    click(rt, "close-current-terminal");
+    assert_eq!(rt.state.selected.as_deref(), Some(id));
+    assert!(rt.state.layout.terminal_focus);
+    eprintln!("Split Windows ConPTY environments and independent exit: OK");
     type_keys(rt, "exit");
     enter(rt);
     until(rt, "ConPTY exit", |s| !s.handles.contains_key(id));

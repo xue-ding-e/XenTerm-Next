@@ -56,7 +56,7 @@ impl Action {
         !self.supports(items)
             || match self {
                 Self::CopyAddresses | Self::CopyDetails => state.manager.hide_addresses,
-                Self::Remove => items.iter().any(|i| state.open_tabs.contains(&i.id)),
+                Self::Remove => items.iter().any(|i| state.profile_is_open(&i.id)),
                 _ => false,
             }
     }
@@ -209,7 +209,11 @@ impl State {
             .map(|i| i.id.as_str())
             .collect::<HashSet<_>>();
         if d.action == Action::Remove {
-            if self.open_tabs.iter().any(|id| ids.contains(id.as_str())) {
+            if self
+                .open_tabs
+                .iter()
+                .any(|id| ids.contains(self.panes.source(id)))
+            {
                 return Err(t(
                     "选择中包含已打开的会话，请先关闭对应标签。",
                     "Close the selected session tabs first.",

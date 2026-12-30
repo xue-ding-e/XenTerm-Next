@@ -10,6 +10,7 @@ fn probe(screen: &BuiltScreen, cx: &mut Cx<BuiltScreen>) -> El {
         &workbench_kit(),
         &[],
         terminal_grid::Viewport {
+            active: true,
             metrics: TerminalMetrics::new(cx.env().scale, 12., 1.),
             size: (256, 9),
             focused: true,

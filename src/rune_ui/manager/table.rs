@@ -394,7 +394,7 @@ fn cell(
     compact: bool,
     gutter: f32,
 ) -> Cell {
-    let aux = state.session_aux.get(&item.id);
+    let aux = state.session_aux.get(state.profile_tab(&item.id));
     let centered = || row().w_full().center();
     match id {
         "check" => {

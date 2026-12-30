@@ -339,7 +339,7 @@ impl State {
                 store.remove_group(name);
             }
             Target::Connection(id) => {
-                if self.open_tabs.contains(id)
+                if self.profile_is_open(id)
                     || store
                         .sessions()
                         .iter()
