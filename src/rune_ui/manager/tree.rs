@@ -314,7 +314,6 @@ fn disclosure(
 ) -> El {
     let compact = available < 168.;
     let active = highlight.folder(&scope);
-    let current_branch = highlight.branch == scope;
     let can_expand = !items.is_empty() || has_children;
     let open = !state.tree_folds().contains(&scope) && can_expand;
     let group = match &scope {
@@ -361,10 +360,18 @@ fn disclosure(
                 }
                 return;
             }
-            // Repeated presses only fold the tree. Keep the current table,
-            // search scope, selection and any nested folds intact.
-            if can_expand && current_branch && s.browse_scope == select {
-                s.manager.tree_origin = None;
+            // A group header is a navigation target. The first press selects
+            // its table scope and opens it. Pressing the already selected
+            // header again folds it. Read the live state here instead of the
+            // render-time `current_branch` snapshot so a pointer press cannot
+            // leave a stale open/selected combination behind.
+            let same_tree_branch = s
+                .manager
+                .tree_origin
+                .as_ref()
+                .is_none_or(|origin| origin.branch == select);
+            if can_expand && s.browse_scope == select && same_tree_branch {
+                s.clear_checks();
                 s.toggle_group(&select);
                 return;
             }
@@ -441,7 +448,16 @@ fn disclosure(
         )
         .side(20.)
         .skin_with(|s| s.fill(Color::BLACK))
-        .on_press(move |s: &mut State| s.toggle_group(&toggle))
+        .on_press(move |s: &mut State| {
+            if s.workspace == Workspace::Manager {
+                // The arrow changes visibility, so it also establishes the
+                // folder as the only navigation selection. This prevents a
+                // stale table range or batch selection from remaining lit
+                // alongside the collapsed folder.
+                s.clear_checks();
+            }
+            s.toggle_group(&toggle)
+        })
         .build(kit)
         .expanded(open)
         .key(format!("toggle-{kind}"));

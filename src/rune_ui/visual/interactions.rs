@@ -160,7 +160,12 @@ fn clicking_the_selected_folder_toggles_its_children_without_changing_the_list()
             click_at(&mut rt, x + offset, y + height / 2.);
             assert_eq!(rt.find(leaf).is_some(), visible, "folder at {size:?}");
             assert_eq!(rt.state.browse_scope, group);
-            assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+            assert_eq!(
+                rt.state.connection_table.cursor(),
+                None,
+                "folder navigation must clear the stale table cursor"
+            );
+            assert_eq!(rt.state.connection_table.selected_len(), 0);
             assert!(rt.find("connect-demo-0").is_some());
             assert!(rt.find("connect-demo-1").is_none());
             assert!(rt.state.open_tabs.is_empty());

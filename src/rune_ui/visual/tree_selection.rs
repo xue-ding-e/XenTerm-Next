@@ -135,8 +135,9 @@ fn hidden_leaf_moves_to_its_visible_ancestor_and_returns_after_expanding() {
     click(&mut rt, "toggle-group-Other");
     assert_only(&mut rt, "", "tree-folder-group-Lab");
     click(&mut rt, "toggle-group-Lab");
-    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
-    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+    assert!(rt.find("tree-item-demo-0").is_some());
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
+    assert_eq!(rt.state.connection_table.cursor(), None);
 }
 
 #[test]
@@ -276,11 +277,17 @@ fn right_hand_selection_and_batch_checks_do_not_light_every_alias() {
     assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
     click(&mut rt, "toggle-group-Lab");
     assert_only(&mut rt, "", "tree-folder-group-Lab");
-    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+    assert_eq!(rt.state.connection_table.cursor(), None);
+    assert_eq!(rt.state.connection_table.selected_len(), 0);
     click(&mut rt, "toggle-group-Lab");
-    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
     click(&mut rt, "table-check-all");
     assert!(rt.find("batch-toolbar").is_some());
+    click(&mut rt, "toggle-group-Lab");
+    assert!(rt.find("batch-toolbar").is_none());
+    assert_eq!(rt.state.connection_table.selected_len(), 0);
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
+    click(&mut rt, "toggle-group-Lab");
     assert_only(&mut rt, "", "tree-folder-group-Lab");
     pick(&mut rt, "group-Lab", "demo-1");
     assert!(rt.find("batch-toolbar").is_none());
