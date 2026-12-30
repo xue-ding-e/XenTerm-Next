@@ -1086,10 +1086,13 @@ impl State {
 // Desktop workers currently accept a direct endpoint only. Check before
 // asking for credentials and again when converting a login into a request.
 fn desktop_route_error(session: &Session) -> Option<&'static str> {
-    (matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp)
+    ((matches!(session.kind, SessionKind::Rdp)
         && (!session.proxy.trim().is_empty()
             || !session.jump_session_id.trim().is_empty()
             || !session.jump_session_ids.is_empty()))
+        || (session.kind == SessionKind::Vnc
+            && (!session.jump_session_id.trim().is_empty()
+                || !session.jump_session_ids.is_empty())))
         .then(|| t(
             "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。",
             "This desktop cannot use that proxy or jump route. Direct connection blocked.",

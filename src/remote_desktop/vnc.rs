@@ -90,11 +90,12 @@ pub fn spawn_vnc_with_options(
     password: Option<String>,
     options: VncOptions,
 ) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
-    spawn_vnc_with_auth(
+    spawn_vnc_with_auth_and_proxy(
         runtime,
         session_id,
         host,
         port,
+        String::new(),
         async move { password },
         options,
     )
@@ -110,6 +111,18 @@ pub(crate) fn spawn_vnc_with_auth(
     auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
     options: VncOptions,
 ) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
+    spawn_vnc_with_auth_and_proxy(runtime, session_id, host, port, String::new(), auth, options)
+}
+
+pub(crate) fn spawn_vnc_with_auth_and_proxy(
+    runtime: &Handle,
+    session_id: impl Into<SessionId>,
+    host: impl Into<String>,
+    port: u16,
+    proxy: String,
+    auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
+    options: VncOptions,
+) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
     let session_id = session_id.into();
     let (commands, command_rx) = unbounded_channel();
     let (outputs, output_rx) = unbounded_channel();
@@ -118,7 +131,7 @@ pub(crate) fn spawn_vnc_with_auth(
     let panic_outputs = outputs.clone();
     runtime.spawn(async move {
         let result = std::panic::AssertUnwindSafe(run_vnc(
-            worker_id, host, port, auth, options, command_rx, outputs,
+            worker_id, host, port, proxy, auth, options, command_rx, outputs,
         ))
         .catch_unwind()
         .await;
@@ -177,6 +190,7 @@ async fn run_vnc(
     session_id: SessionId,
     host: String,
     port: u16,
+    proxy: String,
     auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
     options: VncOptions,
     mut commands: UnboundedReceiver<VncCommand>,
@@ -184,10 +198,17 @@ async fn run_vnc(
 ) {
     let mut read_only = options.read_only;
     let handshake = async move {
-        let stream = tokio::time::timeout(
-            Duration::from_secs(15),
-            TcpStream::connect((host.as_str(), port)),
-        )
+        let stream = tokio::time::timeout(Duration::from_secs(15), async {
+            if proxy.trim().is_empty() {
+                TcpStream::connect((host.as_str(), port))
+                    .await
+                    .map_err(anyhow::Error::from)
+            } else {
+                let config = crate::ssh::proxy::resolve(proxy.trim())?
+                    .ok_or_else(|| anyhow::anyhow!("VNC proxy must be explicit"))?;
+                crate::ssh::proxy::connect(&config, &host, port).await
+            }
+        })
         .await
         .map_err(|_| RemoteDesktopError::Transport("VNC connection timed out".into()))?
         .map_err(|error| RemoteDesktopError::Transport(error.to_string()))?;

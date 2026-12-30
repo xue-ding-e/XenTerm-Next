@@ -4,7 +4,9 @@ use super::theme::*;
 use super::*;
 use crate::config::{DesktopEncoding, DisplayMode, RemoteDisplay};
 use crate::i18n::{is_en, t};
-use crate::remote_desktop::vnc::{spawn_vnc_with_auth, VncEncodingPreference, VncOptions};
+use crate::remote_desktop::vnc::{
+    spawn_vnc_with_auth_and_proxy, VncEncodingPreference, VncOptions,
+};
 use crate::remote_desktop::{
     DesktopFrame, KeyEvent as DesktopKey, KeyModifiers, PixelFormat, PointerButton, PointerEvent,
     RemoteDesktopInput as Input, RemoteDesktopOutput as Output,
@@ -70,7 +72,10 @@ mod tests {
             session.kind = kind;
             assert!(desktop_route_error(&session).is_none());
             session.proxy = "socks5://127.0.0.1:1080".into();
-            assert!(desktop_route_error(&session).is_some());
+            assert_eq!(
+                desktop_route_error(&session).is_some(),
+                kind == SessionKind::Rdp
+            );
             session.proxy.clear();
             session.jump_session_id = "single-hop".into();
             assert!(desktop_route_error(&session).is_some());
@@ -348,6 +353,20 @@ impl State {
     }
 
     fn connect_desktop(&mut self, session: Session) {
+        if session.kind == SessionKind::Vnc {
+            if let Err(error) = self.store.borrow().resolve_vnc_route(&session) {
+                self.status = format!("{} {error}", t("VNC 路由无效", "Invalid VNC route"));
+                return;
+            }
+            if !session.jump_session_id.trim().is_empty() || !session.jump_session_ids.is_empty() {
+                self.status = t(
+                    "VNC SSH 跳板传输尚未接入，已阻止直连。",
+                    "VNC SSH jump transport is not connected yet. Direct fallback blocked.",
+                )
+                .into();
+                return;
+            }
+        }
         if let Some(reason) = desktop_route_error(&session) {
             self.status = reason.into();
             return;
@@ -428,11 +447,13 @@ impl State {
                 let (_, secret, _) = answer.await.ok()??;
                 Some(secret)
             };
-            let (handle, outputs) = spawn_vnc_with_auth(
+            let proxy = session.proxy.clone();
+            let (handle, outputs) = spawn_vnc_with_auth_and_proxy(
                 self.runtime.handle(),
                 id.clone(),
                 session.host,
                 session.port,
+                proxy,
                 auth,
                 options,
             );
