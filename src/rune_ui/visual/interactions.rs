@@ -134,6 +134,77 @@ fn settings_switch_language_and_keep_control_identity() {
 }
 
 #[test]
+fn clicking_the_selected_folder_toggles_its_children_without_changing_the_list() {
+    for (size, scale) in [((1350., 850.), 1.25), ((700., 500.), 1.)] {
+        let mut s = fixture();
+        single_connection_group(&mut s);
+        let mut rt = layout(s, size, scale);
+        let row = "tree-folder-group-Lab";
+        let leaf = "tree-item-demo-0";
+        let group = BrowseScope::Group("Lab".into());
+
+        // The arrow controls visibility alone. Clicking the folder for the
+        // first time selects it and reveals its one saved connection.
+        click(&mut rt, "toggle-group-Lab");
+        assert_eq!(rt.state.browse_scope, BrowseScope::All);
+        assert!(rt.find(leaf).is_none());
+        click(&mut rt, row);
+        assert_eq!(rt.state.browse_scope, group);
+        assert!(rt.find(leaf).is_some());
+        click(&mut rt, leaf);
+        assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+        for visible in [false, true, false, true] {
+            click(&mut rt, row);
+            assert_eq!(rt.find(leaf).is_some(), visible, "folder at {size:?}");
+            assert_eq!(rt.state.browse_scope, group);
+            assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+            assert!(rt.find("connect-demo-0").is_some());
+            assert!(rt.find("connect-demo-1").is_none());
+            assert!(rt.state.open_tabs.is_empty());
+        }
+    }
+}
+
+#[test]
+fn folder_clicks_keep_child_folds_and_protocol_views_independent() {
+    let mut s = fixture();
+    s.preview_drop(false);
+    s.drag_over_group = None;
+    let mut rt = layout(s, (1350., 850.), 1.25);
+    let parent = "tree-folder-group-示例项目";
+    let child = "tree-folder-group-开发";
+    let has_leaf = |rt: &Runtime<State>| {
+        rt.elements().iter().any(|e| {
+            e.path.contains("branch-group-开发/") && e.key.as_deref() == Some("tree-item-demo-1")
+        })
+    };
+    click(&mut rt, child);
+    assert!(has_leaf(&rt));
+    click(&mut rt, child);
+    assert!(!has_leaf(&rt));
+    click(&mut rt, parent);
+    assert!(rt.find(child).is_some());
+    click(&mut rt, parent);
+    assert!(rt.find(child).is_none());
+    click(&mut rt, "protocol-VNC");
+    click(&mut rt, "protocol-SSH");
+    assert!(rt.find(child).is_none());
+    click(&mut rt, parent);
+    assert!(rt.find(child).is_some());
+    assert!(!has_leaf(&rt));
+    click(&mut rt, "toggle-group-开发");
+    assert!(has_leaf(&rt));
+    assert_eq!(rt.state.browse_scope, BrowseScope::Group("示例项目".into()));
+    click(&mut rt, "tree-folder-recent");
+    let recent_height = bounds(&rt, "branch-recent")[3];
+    click(&mut rt, "tree-folder-recent");
+    assert!(bounds(&rt, "branch-recent")[3] < recent_height);
+    assert_eq!(rt.state.browse_scope, BrowseScope::Recent);
+    click(&mut rt, "tree-folder-recent");
+    assert_eq!(bounds(&rt, "branch-recent")[3], recent_height);
+}
+
+#[test]
 fn long_press_drags_a_real_tree_item_into_another_group() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = isolated_fixture(dir.path());

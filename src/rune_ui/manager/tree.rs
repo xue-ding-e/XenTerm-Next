@@ -275,6 +275,14 @@ fn leaf(
     r
 }
 
+impl Manager {
+    fn toggle_group(&mut self, scope: &BrowseScope) {
+        if !self.collapsed_groups.remove(scope) {
+            self.collapsed_groups.insert(scope.clone());
+        }
+    }
+}
+
 fn disclosure(
     state: &State,
     kit: &Kit,
@@ -323,6 +331,12 @@ fn disclosure(
         .focus_ring(1., -1., accent())
         .hover(Color::WHITE.alpha(0.13))
         .on_press(move |s: &mut State| {
+            // Repeated presses only fold the tree. Keep the current table,
+            // search scope, selection and any nested folds intact.
+            if can_expand && s.browse_scope == select {
+                s.manager.toggle_group(&select);
+                return;
+            }
             s.set_scope(select.clone());
             s.manager.collapsed_groups.remove(&select);
         })
@@ -336,6 +350,9 @@ fn disclosure(
                 .shrink()
                 .min_w(0.),
         );
+    if can_expand {
+        folder = folder.expanded(open);
+    }
     if active {
         folder = folder.fill(selected()).border(HAIRLINE, green());
     }
@@ -377,12 +394,9 @@ fn disclosure(
         )
         .side(20.)
         .skin_with(|s| s.fill(Color::BLACK))
-        .on_press(move |s: &mut State| {
-            if !s.manager.collapsed_groups.insert(toggle.clone()) {
-                s.manager.collapsed_groups.remove(&toggle);
-            }
-        })
+        .on_press(move |s: &mut State| s.manager.toggle_group(&toggle))
         .build(kit)
+        .expanded(open)
         .key(format!("toggle-{kind}"));
         head = head
             .child(el().w(5.6))

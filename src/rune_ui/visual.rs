@@ -84,6 +84,17 @@ fn layout(state: State, size: (f32, f32), scale: f32) -> Runtime<State> {
     rt
 }
 
+fn single_connection_group(state: &mut State) {
+    {
+        let mut store = state.store.borrow_mut();
+        store.cache.session_recent.clear();
+        store.cache.groups.push("Lab".into());
+        store.cache.sessions[0].group = "Lab".into();
+    }
+    state.refresh();
+    state.set_scope(BrowseScope::All);
+}
+
 fn demo_terminal(state: &mut State) {
     use crate::session::protocol::SystemDetails;
     let id = "demo-0".to_string();
@@ -1149,6 +1160,9 @@ fn render_connection_center() {
         (674, 612, 1.25, "tunnel-narrow"),
         (1650, 970, 1.25, "tunnels"),
         (1440, 900, 1.25, "subgroups"),
+        (1440, 900, 1.25, "group-open"),
+        (1440, 900, 1.25, "group-folded"),
+        (1440, 900, 1.25, "group-reopened"),
         (1540, 945, 1.25, "drop-group"),
         (1720, 970, 1.25, "group-search"),
         (662, 705, 1.25, "group-search-small"),
@@ -1277,6 +1291,7 @@ fn render_connection_center() {
             "vnc-fit" | "vnc-crop" => viewer::test_pattern(&mut state, name == "vnc-crop"),
             "group" => state.open_group_editor(),
             "subgroups" => state.preview_subgroups(),
+            "group-open" | "group-folded" | "group-reopened" => single_connection_group(&mut state),
             "drop-group" => state.preview_drop(false),
             "group-search" | "group-search-small" => state.preview_drop(true),
             "tunnel-editor" | "tunnel-narrow" | "tunnels" => {
@@ -1305,7 +1320,19 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
-        if name == "minimum-collapsed" {
+        if matches!(name, "group-open" | "group-folded" | "group-reopened") {
+            interactions::click(&mut rt, "toggle-group-Lab");
+            interactions::click(&mut rt, "tree-folder-group-Lab");
+            if name != "group-open" {
+                interactions::click(&mut rt, "tree-folder-group-Lab");
+            }
+            if name == "group-reopened" {
+                interactions::click(&mut rt, "tree-folder-group-Lab");
+            }
+            assert_eq!(rt.find("tree-item-demo-0").is_some(), name != "group-folded");
+            assert!(rt.find("connect-demo-0").is_some());
+            assert!(rt.find("connect-demo-1").is_none());
+        } else if name == "minimum-collapsed" {
             interactions::click(&mut rt, "collapse-tree");
         } else if name == "minimum-scrolled" {
             minimum::scroll_data_columns(&mut rt);
