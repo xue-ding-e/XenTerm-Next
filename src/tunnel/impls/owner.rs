@@ -113,10 +113,22 @@ struct RouteHop<'a> {
     private_key_path: &'a str,
     private_key_inline: &'a crate::config::Secret,
     proxy: &'a str,
+    // Only typed transport settings enter the private digest, never TERM
+    // or an entire options object. Preserve the legacy default encoding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connect_timeout_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keepalive_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disable_proxy: Option<bool>,
 }
 
 pub(super) fn route_fingerprint(session: &Session, jumps: &[Session], index: usize) -> Result<[u8; 32]> {
     let rule = session.forwards.get(index).ok_or_else(|| anyhow!("saved forward rule not found"))?;
+    for hop in jumps.iter().chain(std::iter::once(session)) {
+        hop.validate_ssh_options()?;
+    }
+    let tcp_index = jumps.len().saturating_sub(1);
     let route: Vec<_> = jumps.iter().chain(std::iter::once(session)).enumerate().map(|(i, hop)| RouteHop {
         id: &hop.id, host: &hop.host, port: hop.port, user: &hop.user, auth: hop.auth,
         password: &hop.password, private_key_path: &hop.private_key_path,
@@ -124,7 +136,10 @@ pub(super) fn route_fingerprint(session: &Session, jumps: &[Session], index: usi
         // Jump chains are immediate-first: the last jump opens TCP/proxy.
         // Without jumps, the target at index zero opens TCP. All other
         // hops use direct-tcpip channels and do not consume saved proxies.
-        proxy: if i == jumps.len().saturating_sub(1) { &hop.proxy } else { "" },
+        proxy: if i == tcp_index { &hop.proxy } else { "" },
+        connect_timeout_ms: hop.ssh_options.connect_timeout_ms,
+        keepalive_ms: hop.ssh_options.keepalive_ms,
+        disable_proxy: (i == tcp_index && hop.ssh_options.disable_proxy).then_some(true),
     }).collect();
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&(route, loopback_bind(rule)?))?);
     Ok(Sha256::digest(bytes.as_slice()).into())
@@ -309,6 +324,21 @@ mod tests {
         assert_ne!(route_fingerprint(&session, &jumps, 0).unwrap(), original);
         jumps[0].password = crate::config::Secret::default();
         jumps[0].host = "different-jump.invalid".into();
+        assert_ne!(route_fingerprint(&session, &jumps, 0).unwrap(), original);
+    }
+
+    #[test]
+    fn reuse_tracks_transport_options_but_not_term_or_inner_proxy_policy() {
+        let mut session = fixture_session(1080);
+        let mut jumps = [Session::new_empty()];
+        let original = route_fingerprint(&session, &jumps, 0).unwrap();
+        session.ssh_options.term = "linux".into();
+        session.ssh_options.disable_proxy = true;
+        assert_eq!(route_fingerprint(&session, &jumps, 0).unwrap(), original);
+        jumps[0].ssh_options.disable_proxy = true;
+        assert_ne!(route_fingerprint(&session, &jumps, 0).unwrap(), original);
+        jumps[0].ssh_options.disable_proxy = false;
+        session.ssh_options.keepalive_ms = Some(5000);
         assert_ne!(route_fingerprint(&session, &jumps, 0).unwrap(), original);
     }
 

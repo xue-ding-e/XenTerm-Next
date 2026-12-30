@@ -327,24 +327,9 @@ async fn run_sftp(
         t("SFTP 连接中...", "SFTP connecting...").into(),
     ));
 
-    // Open a dedicated SSH connection for SFTP.
-    let config = Arc::new(client::Config {
-        // Keep the idle SFTP connection alive (#160). Without a keepalive, an idle
-        // SFTP connection (no file ops for a while) gets silently dropped by
-        // NAT / firewall / server idle timeouts; afterwards every operation fails
-        // ("folder read failed"). Send a keepalive every 30 s so traffic never
-        // goes quiet; keepalive_max (default 3) still closes a genuinely dead
-        // connection after ~90 s of unanswered keepalives.
-        keepalive_interval: Some(std::time::Duration::from_secs(30)),
-        // Match the shell connection's algorithm set so SFTP reaches the same
-        // legacy servers (#172) instead of failing with "No common algorithm".
-        preferred: russh::Preferred {
-            kex: std::borrow::Cow::Borrowed(crate::ssh::COMPAT_KEX),
-            cipher: std::borrow::Cow::Borrowed(crate::ssh::COMPAT_CIPHER),
-            ..russh::Preferred::DEFAULT
-        },
-        ..<_>::default()
-    });
+    // Dedicated idle SFTP connections need the shell's keepalive (#160)
+    // and the same legacy server negotiation fallbacks (#172).
+    let config = crate::ssh::ssh_client_config(&session);
 
     let addr = format!("{}:{}", session.host, session.port);
     // Isolate external-editor files by connection and keep the server in the
@@ -368,8 +353,7 @@ async fn run_sftp(
         j if !j.is_empty() => {
             let (h, jh) = crate::ssh::connect_target_via_jump(
                 j,
-                &session.host,
-                session.port,
+                &session,
                 config.clone(),
                 sftp_handler(&session, &events),
                 &events,
@@ -419,8 +403,7 @@ async fn run_sftp(
                     j if !j.is_empty() => {
                         let (h, jh) = crate::ssh::connect_target_via_jump(
                             j,
-                            &session.host,
-                            session.port,
+                            &session,
                             config.clone(),
                             sftp_handler(&session, &events),
                             &events,

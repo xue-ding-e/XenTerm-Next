@@ -155,9 +155,21 @@ where
     E: Into<anyhow::Error>,
     F: Future<Output = std::result::Result<T, E>>,
 {
-    tokio::time::timeout(SSH_NETWORK_TIMEOUT, future)
+    network_stage_with_timeout(SSH_NETWORK_TIMEOUT, label, future).await
+}
+
+pub(crate) async fn network_stage_with_timeout<T, E, F>(
+    budget: Duration,
+    label: &str,
+    future: F,
+) -> Result<T>
+where
+    E: Into<anyhow::Error>,
+    F: Future<Output = std::result::Result<T, E>>,
+{
+    tokio::time::timeout(budget, future)
         .await
-        .map_err(|_| stage_timeout(label))?
+        .map_err(|_| stage_timeout(label, budget))?
         .map_err(Into::into)
         .with_context(|| label.to_owned())
 }
@@ -174,10 +186,10 @@ pub(crate) async fn disconnect_ssh<H: Handler>(handle: &Handle<H>, reason: &str)
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0} timed out after {1} seconds")]
-pub(crate) struct NetworkStageTimeout(String, u64);
+pub(crate) struct NetworkStageTimeout(String, f64);
 
-fn stage_timeout(label: &str) -> anyhow::Error {
-    NetworkStageTimeout(label.to_owned(), SSH_NETWORK_TIMEOUT.as_secs()).into()
+fn stage_timeout(label: &str, budget: Duration) -> anyhow::Error {
+    NetworkStageTimeout(label.to_owned(), budget.as_secs_f64()).into()
 }
 
 #[derive(Clone)]
@@ -248,6 +260,7 @@ pub(crate) async fn connect_ssh_stream<H, S>(
     stream: S,
     handler: H,
     label: &str,
+    budget: Duration,
 ) -> Result<Handle<H>>
 where
     H: HandshakeHandler + Send + 'static,
@@ -257,12 +270,12 @@ where
     let waiting = handler.host_key_wait().0.subscribe();
     let (stream, mut cancel) = CancelStream::new(stream);
     let result = prompt_aware_timeout(
-        SSH_NETWORK_TIMEOUT,
+        budget,
         waiting,
         client::connect_stream(config, stream, handler),
     )
     .await
-    .map_err(|_| stage_timeout(label))?
+    .map_err(|_| stage_timeout(label, budget))?
     .with_context(|| label.to_owned())?;
     cancel.0 = None;
     Ok(result)
@@ -445,6 +458,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_handshake_uses_millisecond_budget_and_timeout_classification() {
+        let (stream, _silent_peer) = tokio::io::duplex(65536);
+        let handshake = connect_ssh_stream(
+            Arc::new(client::Config::default()),
+            stream,
+            TestHandler(HostKeyWait::default()),
+            "fixture KEX",
+            Duration::from_millis(125),
+        );
+        let error = tokio::time::timeout(Duration::from_secs(2), handshake)
+            .await
+            .expect("handshake ignored session timeout")
+            .err()
+            .expect("silent peer completed handshake");
+        assert!(error.is::<NetworkStageTimeout>());
+        assert!(error.to_string().contains("0.125 seconds"));
+    }
+
+    #[tokio::test]
     async fn dropping_inflight_handshake_closes_russh_kex_task() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let (stream, peer) = tokio::io::duplex(65536);
@@ -453,6 +485,7 @@ mod tests {
             stream,
             TestHandler(HostKeyWait::default()),
             "fixture KEX",
+            SSH_NETWORK_TIMEOUT,
         ));
         let mut peer = BufReader::new(peer);
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -680,7 +713,7 @@ impl<H: Handler<Error = russh::Error> + Send + 'static> ManagedSshConnection<H> 
         self.channel_open_with_budget(host, port, origin, origin_port, SSH_NETWORK_TIMEOUT).await
     }
 
-    async fn channel_open_with_budget(&self, host: &str, port: u16,
+    pub(crate) async fn channel_open_with_budget(&self, host: &str, port: u16,
         origin: &str, origin_port: u16, budget: Duration)
         -> std::result::Result<ManagedOpenedChannel, russh::Error> {
         let deadline = tokio::time::Instant::now() + budget;
@@ -884,14 +917,14 @@ impl DrainingTransportScope {
     /// New explicit API; existing callers returning raw Handle stay unchanged.
     /// Broker adapters must adopt this owned type before claiming joinable
     /// cancellation. A timeout drops PendingManagedConnection, not raw Handle.
-    pub(crate) async fn connect_owned<H, S>(&self, config: Arc<client::Config>, stream: S, handler: H)
+    pub(crate) async fn connect_owned<H, S>(&self, config: Arc<client::Config>, stream: S, handler: H, budget: Duration)
         -> Result<ManagedSshConnection<H>>
     where
         H: HandshakeHandler + Handler<Error = russh::Error> + Send + 'static,
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let pending = self.begin_connection(config, stream, handler).await?;
-        tokio::time::timeout(SSH_NETWORK_TIMEOUT, pending.receive()).await
+        tokio::time::timeout(budget, pending.receive()).await
             .map_err(|_| anyhow!("controlled SSH handshake timed out"))?
     }
 }
@@ -1058,7 +1091,7 @@ mod managed_connection_tests {
                 }), server_stream, handler).await?.await
             });
             let managed = Arc::new(scope.connect_owned(Arc::new(client::Config::default()), client,
-                FixtureClient { wait: HostKeyWait::default(), key: expected, panic_on_key: false }).await.unwrap());
+                FixtureClient { wait: HostKeyWait::default(), key: expected, panic_on_key: false }, SSH_NETWORK_TIMEOUT).await.unwrap());
             assert!(managed.authenticate_password("fixture", "fixture-password").await.unwrap().success());
             let mut existing = managed.channel_open_direct_tcpip("echo.invalid", 23, "127.0.0.1", 1)
                 .await.unwrap().into_stream().unwrap();

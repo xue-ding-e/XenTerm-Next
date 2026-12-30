@@ -30,12 +30,12 @@ pub(crate) enum ResolvedProxy {
 }
 
 impl ResolvedProxy {
-    pub(crate) fn capture(session_proxy: &str) -> Result<Self> {
-        Self::capture_with_env(session_proxy, |name| std::env::var(name).ok())
+    pub(crate) fn capture(session: &crate::config::Session) -> Result<Self> {
+        Self::capture_with_env(session, |name| std::env::var(name).ok())
     }
 
-    pub(crate) fn capture_with_env(session_proxy: &str, env: impl FnMut(&str) -> Option<String>) -> Result<Self> {
-        Ok(match resolve_with_env(session_proxy, env)? {
+    fn capture_with_env(session: &crate::config::Session, env: impl FnMut(&str) -> Option<String>) -> Result<Self> {
+        Ok(match select_for_connection(session, None, env)? {
             Some(config) => Self::Via(config),
             None => Self::ExplicitDirect,
         })
@@ -62,15 +62,17 @@ impl ResolvedProxy {
 
 /// The actual connection path uses this selector. A captured direct/proxy
 /// choice bypasses both the current session string and environment lookup.
-pub(crate) fn for_connection(session_proxy: &str) -> Result<Option<ProxyConfig>> {
-    select_for_connection(session_proxy, crate::ssh::frozen_auth::proxy(), |name| std::env::var(name).ok())
+pub(crate) fn for_connection(session: &crate::config::Session) -> Result<Option<ProxyConfig>> {
+    select_for_connection(session, crate::ssh::frozen_auth::proxy(), |name| std::env::var(name).ok())
 }
 
-fn select_for_connection(session_proxy: &str, frozen: Option<ResolvedProxy>,
+fn select_for_connection(session: &crate::config::Session, frozen: Option<ResolvedProxy>,
     env: impl FnMut(&str) -> Option<String>) -> Result<Option<ProxyConfig>> {
+    session.validate_ssh_options()?;
     match frozen {
         Some(resolved) => Ok(resolved.into_config()),
-        None => resolve_with_env(session_proxy, env),
+        None if session.ssh_options.disable_proxy => Ok(None),
+        None => resolve_with_env(&session.proxy, env),
     }
 }
 
@@ -333,23 +335,41 @@ mod frozen_proxy_tests {
     use super::*;
 
     #[test]
+    fn disabled_proxy_skips_environment_and_rejects_explicit_settings() {
+        let mut session = crate::config::Session::new_empty();
+        session.ssh_options.disable_proxy = true;
+        let direct = ResolvedProxy::capture_with_env(&session, |_| panic!("environment read")).unwrap();
+        assert!(matches!(direct, ResolvedProxy::ExplicitDirect));
+        session.proxy = "invalid-proxy".into();
+        assert!(for_connection(&session).is_err());
+        session.proxy = "http://proxy.invalid:8080".into();
+        assert!(for_connection(&session).is_err());
+        session.proxy.clear();
+        session.kind = crate::config::SessionKind::Telnet;
+        assert!(for_connection(&session).is_err());
+    }
+
+    #[test]
     fn explicit_direct_never_falls_back_to_new_environment() {
-        let direct = ResolvedProxy::capture_with_env("", |_| None).unwrap();
-        assert!(select_for_connection("invalid-new-setting", Some(direct), |_| {
+        let direct = ResolvedProxy::capture_with_env(&crate::config::Session::new_empty(), |_| None).unwrap();
+        assert!(select_for_connection(&crate::config::Session {
+            proxy: "invalid-new-setting".into(),
+            ..crate::config::Session::new_empty()
+        }, Some(direct), |_| {
             panic!("a frozen direct connection read environment")
         }).unwrap().is_none());
     }
 
     #[test]
     fn effective_proxy_identity_and_connection_use_same_captured_value() {
-        let before = ResolvedProxy::capture_with_env("", |name| {
+        let before = ResolvedProxy::capture_with_env(&crate::config::Session::new_empty(), |name| {
             (name == "ALL_PROXY").then(|| "socks5://fixture-user:fixture-pass@proxy-a.invalid:1080".into())
         }).unwrap();
-        let after = ResolvedProxy::capture_with_env("", |name| {
+        let after = ResolvedProxy::capture_with_env(&crate::config::Session::new_empty(), |name| {
             (name == "ALL_PROXY").then(|| "socks5://proxy-b.invalid:1081".into())
         }).unwrap();
         assert_ne!(before.fingerprint().unwrap(), after.fingerprint().unwrap());
-        let used = select_for_connection("", Some(before), |_| {
+        let used = select_for_connection(&crate::config::Session::new_empty(), Some(before), |_| {
             panic!("a frozen proxy connection read environment")
         }).unwrap().unwrap();
         assert_eq!(used.host, "proxy-a.invalid");

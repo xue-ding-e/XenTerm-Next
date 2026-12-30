@@ -62,6 +62,7 @@ pub struct SessionDraft {
     /// Permit an explicit, local GUI action to reveal saved credentials.
     pub allow_secret_reveal: bool,
     pub proxy: String,
+    pub ssh_options: crate::config::SshOptions,
     /// The folder this session belongs to; empty is the default group.
     pub group: String,
     pub serial_port: String,
@@ -169,6 +170,7 @@ impl SessionDraft {
             private_key_inline_mode: !session.private_key_inline.is_empty(),
             allow_secret_reveal: session.allow_secret_reveal,
             proxy: session.proxy.clone(),
+            ssh_options: session.ssh_options.clone(),
             group: session.group.clone(),
             serial_port: session.serial_port.clone(),
             baud_rate: session.baud_rate.to_string(),
@@ -353,6 +355,11 @@ impl SessionDraft {
             private_key_inline,
             allow_secret_reveal: self.allow_secret_reveal,
             proxy: self.proxy.clone(),
+            ssh_options: if kind == SessionKind::Ssh {
+                self.ssh_options.clone()
+            } else {
+                Default::default()
+            },
             last_used: existing.and_then(|session| session.last_used.clone()),
             group: self.group.clone(),
             kind,
@@ -390,6 +397,18 @@ impl SessionDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_options_survive_edits_and_are_cleared_on_transport_change() {
+        let mut session = Session::new_empty();
+        session.ssh_options.term = "tmux-256color".into();
+        session.ssh_options.disable_proxy = true;
+        let mut draft = SessionDraft::from_session(&session);
+        draft.name = "renamed".into();
+        assert_eq!(draft.to_session(Some(&session)).ssh_options, session.ssh_options);
+        draft.kind = "telnet".into();
+        assert_eq!(draft.to_session(Some(&session)).ssh_options, crate::config::SshOptions::default());
+    }
 
     #[test]
     fn network_validation_requires_only_a_local_address_and_valid_port() {

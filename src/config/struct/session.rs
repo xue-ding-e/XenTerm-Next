@@ -150,6 +150,88 @@ impl RemoteDisplay {
     fn is_default(&self) -> bool { *self == Self::default() }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshOptions {
+    pub connect_timeout_ms: Option<u32>,
+    pub keepalive_ms: Option<u32>,
+    pub term: String,
+    pub disable_proxy: bool,
+}
+
+impl SshOptions {
+    pub(crate) const CONNECT_RANGE: std::ops::RangeInclusive<u32> = 100..=300_000;
+    pub(crate) const KEEPALIVE_RANGE: std::ops::RangeInclusive<u32> = 1_000..=3_600_000;
+    pub(crate) const TERMINALS: &'static [&'static str] = &[
+        "xterm-256color", "xterm", "screen", "screen-256color", "tmux-256color", "vt100", "linux",
+    ];
+
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(ms) = self.connect_timeout_ms {
+            anyhow::ensure!(Self::CONNECT_RANGE.contains(&ms), "SSH connection timeout must be 100..=300000 ms");
+        }
+        if let Some(ms) = self.keepalive_ms {
+            anyhow::ensure!(Self::KEEPALIVE_RANGE.contains(&ms), "SSH keepalive must be 1000..=3600000 ms");
+        }
+        anyhow::ensure!(
+            self.term.is_empty() || Self::TERMINALS.contains(&self.term.as_str()),
+            "unsupported SSH terminal type"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn terminal_type(&self) -> &str {
+        if self.term.is_empty() { "xterm-256color" } else { &self.term }
+    }
+}
+
+#[cfg(test)]
+mod ssh_options_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_sessions_omit_defaults_and_partial_options_round_trip() {
+        let mut json = serde_json::to_value(Session::new_empty()).unwrap();
+        assert!(json.get("ssh_options").is_none());
+        let legacy: Session = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(legacy.ssh_options.terminal_type(), "xterm-256color");
+        json["ssh_options"] = serde_json::json!({"disable_proxy": true});
+        let loaded: Session = serde_json::from_value(json).unwrap();
+        assert!(loaded.ssh_options.disable_proxy);
+        assert_eq!(loaded.ssh_options.connect_timeout_ms, None);
+        let saved = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(serde_json::from_value::<Session>(saved).unwrap(), loaded);
+    }
+
+    #[test]
+    fn validate_inclusive_limits_and_exact_terminal_names() {
+        let mut options = SshOptions::default();
+        for ms in [99, 100, 300_000, 300_001] {
+            options.connect_timeout_ms = Some(ms);
+            assert_eq!(options.validate().is_ok(), matches!(ms, 100 | 300_000));
+        }
+        options.connect_timeout_ms = None;
+        for ms in [999, 1_000, 3_600_000, 3_600_001] {
+            options.keepalive_ms = Some(ms);
+            assert_eq!(options.validate().is_ok(), matches!(ms, 1_000 | 3_600_000));
+        }
+        options.keepalive_ms = None;
+        for term in ["", "xterm-256color", "xterm", "screen", "screen-256color",
+                     "tmux-256color", "vt100", "linux"] {
+            options.term = term.into();
+            options.validate().unwrap();
+        }
+        for term in [" ", "xterm ", "vt100\n", "linux\0", "xterm;id", "unknown"] {
+            options.term = term.into();
+            assert!(options.validate().is_err());
+        }
+    }
+}
+
 /// A single saved connection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -171,8 +253,11 @@ pub struct Session {
     pub allow_secret_reveal: bool,
     /// Optional outbound proxy, e.g. "socks5://127.0.0.1:1080" or
     /// "http://user:pass@host:8080". Empty = use $ALL_PROXY, else direct.
+    /// SSH sessions can explicitly skip environment lookup with disable_proxy.
     #[serde(default)]
     pub proxy: String,
+    #[serde(default, skip_serializing_if = "SshOptions::is_default")]
+    pub ssh_options: SshOptions,
     /// Optional SSH jump host (bastion): the id of another saved SSH session to
     /// tunnel this connection through, like OpenSSH's ProxyJump. Empty = direct.
     /// Legacy route link; used only when `jump_session_ids` is empty.
@@ -291,6 +376,15 @@ fn default_true() -> bool {
 }
 
 impl Session {
+    pub fn validate_ssh_options(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.kind == SessionKind::Ssh || self.ssh_options.is_default(),
+            "SSH options require an SSH session");
+        self.ssh_options.validate()?;
+        anyhow::ensure!(!self.ssh_options.disable_proxy || self.proxy.trim().is_empty(),
+            "cannot disable proxy with an explicit SSH proxy");
+        Ok(())
+    }
+
     pub fn new_empty() -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
@@ -304,6 +398,7 @@ impl Session {
             private_key_inline: Secret::default(),
             allow_secret_reveal: false,
             proxy: String::new(),
+            ssh_options: SshOptions::default(),
             jump_session_id: String::new(),
             jump_session_ids: Vec::new(),
             last_used: None,

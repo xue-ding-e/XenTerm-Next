@@ -54,6 +54,7 @@ fn compatibility_warnings(value: &serde_json::Value) -> Result<Vec<ImportWarning
         .cloned()
         .collect();
     supported.insert("jump_session_ids".into()); // Omitted when empty in v1 exports.
+    supported.insert("ssh_options".into());
     supported.insert("remote_display".into()); // Defaults are omitted for older profiles.
     let mut warnings = Vec::new();
     let ignored_settings = value.as_object().map_or(0, |object| {
@@ -133,6 +134,9 @@ fn compatibility_warnings(value: &serde_json::Value) -> Result<Vec<ImportWarning
 
 /// Both session-import modes validate portable references without opening them.
 pub(super) fn validate_session_fields(session: &Session, index: usize) -> Result<()> {
+    session.validate_ssh_options().map_err(|error| {
+        anyhow::anyhow!("import entry {} has invalid SSH options: {error}", index + 1)
+    })?;
     if !ConfigStore::is_safe_session_id(&session.id) {
         bail!(
             "import entry {} has an invalid or reserved session ID",

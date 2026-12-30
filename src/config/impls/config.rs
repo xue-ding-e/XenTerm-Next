@@ -1057,6 +1057,7 @@ impl ConfigStore {
     /// database write fails. A failed save must not become visible to another
     /// view, or be persisted later by an unrelated settings change.
     pub fn upsert_and_save(&mut self, mut session: Session) -> Result<()> {
+        session.validate_ssh_options()?;
         // Include credential snapshot and compensation in the same ordering
         // boundary as the database write; no background save may slip between.
         let _ordered = Self::save_lock()

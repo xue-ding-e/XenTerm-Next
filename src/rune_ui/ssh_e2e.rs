@@ -877,6 +877,14 @@ fn linux_openssh_bash_and_monitor() {
             .any(|entry| entry.name == "fixture.txt")
     });
     assert!(rt.state.layout.terminal_focus);
+    type_keys(&mut rt, "echo $TERM");
+    enter(&mut rt);
+    until(&mut rt, "Bash received the requested PTY type", |s| {
+        line_is(s, "")
+            && s.visible_terminal_text(ID)
+                .lines()
+                .any(|l| l.trim() == "screen-256color")
+    });
     type_keys(&mut rt, "ls --color=always");
     enter(&mut rt);
     until(&mut rt, "Bash ls output", |s| {

@@ -235,6 +235,28 @@ def check(binary, directory):
         fixture.env["ALL_PROXY"] = "unsupported://fixture.invalid:1"
         command()
         print("PASS: environment fallback and saved-session precedence work without a GUI")
+        # An intentionally direct connection ignores the invalid inherited
+        # proxy. A neighbouring session keeps its own route policy.
+        outer.update(host="127.0.0.1", port=fixture.nodes[0].port, proxy="",
+                     ssh_options={"disable_proxy": True, "connect_timeout_ms": 6000,
+                                  "keepalive_ms": 3000, "term": "screen-256color"})
+        fixture.save()
+        fixture.trust()
+        before = len(proxy.requests)
+        fixture.command("outer")
+        result = fixture.mcp("list_remote_files", session_id="outer", path=".", timeout_seconds=8)
+        assert not result.get("isError") and "fixture.txt" in json.dumps(result), result
+        run = subprocess.run([str(fixture.exe), "--data-dir", str(fixture.config),
+                              "cli", "exec", "outer", "--json", "--", "fixture"],
+                             env=fixture.env, text=True, capture_output=True, timeout=30)
+        assert run.returncode == 0 and json.loads(run.stdout)["stdout"] == "multi-hop-command:outer\n"
+        assert len(proxy.requests) == before
+        outer["ssh_options"]["disable_proxy"] = False
+        fixture.save()
+        attempts = len(fixture.nodes[0].auth_attempts)
+        rejected()
+        assert len(fixture.nodes[0].auth_attempts) == attempts
+        print("PASS: per-session proxy disablement applies to SSH, SFTP and CLI without enabling fallback")
     finally:
         proxy.close()
         for node in fixture.nodes:

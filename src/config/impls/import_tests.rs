@@ -186,6 +186,16 @@ fn portable_roundtrip_preserves_every_supported_session_field_across_keys_and_di
             last_used: Some("2026-01-02T03:04:05Z".into()),
             group: format!("Synthetic 分组 {id}"),
             kind,
+            ssh_options: if kind == SessionKind::Ssh {
+                crate::config::SshOptions {
+                    connect_timeout_ms: Some(1234),
+                    keepalive_ms: Some(4567),
+                    term: "screen".into(),
+                    disable_proxy: false,
+                }
+            } else {
+                Default::default()
+            },
             remote_display: crate::config::RemoteDisplay::default(),
             local_distribution: format!("Synthetic-{id}"),
             local_working_dir: format!("/synthetic/{id}/workspace"),

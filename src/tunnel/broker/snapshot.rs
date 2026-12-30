@@ -31,7 +31,7 @@ impl ResolvedRouteSnapshot {
     pub fn from_open_files(profile: File, session: Session, jumps: Vec<Session>,
         index: usize, key_files: HashMap<String, File>, trust_file: File,
         permission_generation: u64) -> Result<Self> {
-        let effective_proxy = crate::ssh::proxy::ResolvedProxy::capture(&jumps.last().unwrap_or(&session).proxy)?;
+        let effective_proxy = crate::ssh::proxy::ResolvedProxy::capture(jumps.last().unwrap_or(&session))?;
         Self::from_resolved_inputs(profile, session, jumps, index, key_files, trust_file,
             permission_generation, effective_proxy)
     }

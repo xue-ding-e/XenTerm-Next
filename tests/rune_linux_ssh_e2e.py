@@ -147,7 +147,9 @@ def main():
                                                  encoding="utf-8")
             session = dict(id=ID, name="OpenSSH · Alpine Linux", kind="ssh", auth="key",
                            host="127.0.0.1", port=int(address.split(":")[1]), user="demo",
-                           private_key_path=str(identity), group="lab", encoding="UTF-8")
+                           private_key_path=str(identity), group="lab", encoding="UTF-8",
+                           ssh_options=dict(term="screen-256color", keepalive_ms=5000,
+                                            connect_timeout_ms=8000, disable_proxy=True))
             (profile / "sessions.json").write_text(json.dumps(dict(
                 sessions=[session], defaults_rev=999, mcp_enabled=True, mcp_access_mode="restricted",
                 mcp_use_saved_credentials=True, mcp_allow_commands=True, mcp_allow_file_transfers=False,

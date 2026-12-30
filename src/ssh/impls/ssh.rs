@@ -5,7 +5,8 @@
 //! output lines are pushed back via an `UnboundedSender<SessionEvent>`.
 
 use crate::ssh::connection::{
-    connect_ssh_stream, disconnect_ssh, network_stage, HandshakeHandler, HostKeyWait,
+    connect_ssh_stream, disconnect_ssh, network_stage, network_stage_with_timeout,
+    HandshakeHandler, HostKeyWait, SSH_NETWORK_TIMEOUT,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -1206,7 +1207,7 @@ async fn connect_ssh(
             addr
         )));
         let (handle, jump_handle) =
-            connect_target_via_jump(jump, &session.host, session.port, config, handler, events)
+            connect_target_via_jump(jump, session, config, handler, events)
                 .await
                 .with_context(|| format!("connect {} via jump failed", addr))?;
         return Ok((handle, jump_handle));
@@ -1230,13 +1231,14 @@ where
     let stream = open_direct_stream(session, events).await?;
     let stage = format!("SSH handshake to {}:{}", session.host, session.port);
     let _ = events.send(SessionEvent::Status(stage.clone()));
-    connect_ssh_stream(config, stream, handler, &stage).await
+    connect_ssh_stream(config, stream, handler, &stage, connect_timeout(session)).await
 }
 
 async fn open_direct_stream(session: &Session, events: &UnboundedSender<SessionEvent>)
     -> Result<tokio::net::TcpStream> {
     let addr = format!("{}:{}", session.host, session.port);
-    let stream = match crate::ssh::proxy::for_connection(&session.proxy)? {
+    let budget = connect_timeout(session);
+    let stream = match crate::ssh::proxy::for_connection(session)? {
         Some(p) => {
             let _ = events.send(SessionEvent::Status(format!(
                 "{} {} → {}",
@@ -1244,14 +1246,16 @@ async fn open_direct_stream(session: &Session, events: &UnboundedSender<SessionE
                 crate::ssh::proxy::describe(&p),
                 addr
             )));
-            network_stage(
+            network_stage_with_timeout(
+                budget,
                 &format!("proxy connect to {addr}"),
                 crate::ssh::proxy::connect(&p, &session.host, session.port),
             )
             .await?
         }
         None => {
-            network_stage(
+            network_stage_with_timeout(
+                budget,
                 &format!("TCP connect to {addr}"),
                 tokio::net::TcpStream::connect((session.host.as_str(), session.port)),
             )
@@ -1357,8 +1361,7 @@ pub(crate) async fn authenticate_session(
 /// every ancestor alive until the target session closes; close in reverse order.
 pub(crate) async fn connect_target_via_jump<H>(
     chain: &[Session],
-    target_host: &str,
-    target_port: u16,
+    target: &Session,
     config: Arc<client::Config>,
     handler: H,
     events: &UnboundedSender<SessionEvent>,
@@ -1367,15 +1370,18 @@ where
     H: HandshakeHandler + Send + 'static,
     H::Error: std::error::Error + Send + Sync + 'static,
 {
+    target.validate_ssh_options()?;
+    let (target_host, target_port) = (&target.host, target.port);
+    let budget = connect_timeout(target);
     let (channel, ancestors_alive) =
-        open_jump_channel(chain, target_host, target_port, config.clone(), events).await?;
+        open_jump_channel(chain, target_host, target_port, budget, events).await?;
     let jump = &chain[0]; // open_jump_channel rejects an empty route.
     let stage = format!(
         "SSH handshake to {target_host}:{target_port} via jump {}:{}",
         jump.host, jump.port
     );
     let _ = events.send(SessionEvent::Status(stage.clone()));
-    let handle = connect_ssh_stream(config, channel.into_stream(), handler, &stage).await?;
+    let handle = connect_ssh_stream(config, channel.into_stream(), handler, &stage, budget).await?;
     Ok((handle, ancestors_alive))
 }
 
@@ -1384,10 +1390,11 @@ async fn open_jump_channel(
     chain: &[Session],
     target_host: &str,
     target_port: u16,
-    config: Arc<client::Config>,
+    budget: std::time::Duration,
     events: &UnboundedSender<SessionEvent>,
 ) -> Result<(Channel<Msg>, Vec<Handle<ClientHandler>>)> {
     let (jump, ancestors) = chain.split_first().context("empty SSH jump chain")?;
+    let config = ssh_client_config(jump);
     // Connect to this hop through its ancestors. Keep every transport alive,
     // including replacement transports created by keyboard-interactive fallback.
     // `Box::pin` breaks the async recursion (connect_ssh → jump → connect_ssh).
@@ -1421,7 +1428,8 @@ async fn open_jump_channel(
         jump.host, jump.port
     );
     let _ = events.send(SessionEvent::Status(stage.clone()));
-    let channel = network_stage(
+    let channel = network_stage_with_timeout(
+        budget,
         &stage,
         jhandle.channel_open_direct_tcpip(
             target_host.to_string(),
@@ -1466,7 +1474,7 @@ pub(crate) async fn open_vnc_jump(
             &route,
             host,
             port,
-            ssh_client_config(),
+            SSH_NETWORK_TIMEOUT,
             events,
         )))
         .await?;
@@ -1518,13 +1526,34 @@ pub(crate) const COMPAT_CIPHER: &[russh::cipher::Name] = &[
     // negotiation instead of being reachable with a broken cipher.
 ];
 
-fn ssh_client_config() -> Arc<client::Config> {
+#[test]
+fn ssh_transport_defaults_and_millisecond_overrides_are_per_session() {
+    use std::time::Duration;
+    let mut target = Session::new_empty();
+    let hop = Session::new_empty();
+    target.ssh_options.connect_timeout_ms = Some(125);
+    target.ssh_options.keepalive_ms = Some(1501);
+    assert_eq!(connect_timeout(&target), Duration::from_millis(125));
+    assert_eq!(connect_timeout(&hop), Duration::from_secs(15));
+    assert_eq!(ssh_client_config(&target).keepalive_interval, Some(Duration::from_millis(1501)));
+    assert_eq!(ssh_client_config(&hop).keepalive_interval, Some(Duration::from_secs(30)));
+}
+
+fn connect_timeout(session: &Session) -> std::time::Duration {
+    session.ssh_options.connect_timeout_ms
+        .map(|ms| std::time::Duration::from_millis(ms.into()))
+        .unwrap_or(SSH_NETWORK_TIMEOUT)
+}
+
+pub(crate) fn ssh_client_config(session: &Session) -> Arc<client::Config> {
     Arc::new(client::Config {
         // Keep idle connections alive (#160). The terminal usually has the
         // resource-monitor channel streaming every 2 s, but with shell
         // integration disabled (#140) it can go idle and be dropped by
         // NAT / firewall / server timeouts.
-        keepalive_interval: Some(std::time::Duration::from_secs(30)),
+        keepalive_interval: Some(std::time::Duration::from_millis(
+            session.ssh_options.keepalive_ms.unwrap_or(30_000).into(),
+        )),
         // Match the normal terminal connection exactly, including compatibility
         // fallbacks for older servers and network equipment (#172).
         preferred: russh::Preferred {
@@ -1562,7 +1591,7 @@ pub(crate) async fn test_ssh_login(
     };
     crate::ssh::connection::with_automation_cancellation(async {
         let (target, route) = shell_free_route(session, jump);
-        let config = ssh_client_config();
+        let config = ssh_client_config(&target);
         let (mut handle, mut hops) = connect_ssh(&target, &route, config.clone(), events)
             .await
             .map_err(|error| classify(error, LoginTestError::Connect))?;
@@ -1678,7 +1707,7 @@ pub(crate) async fn open_forward_connection(
 ) -> Result<(Handle<ClientHandler>, Vec<Handle<ClientHandler>>)> {
     let (events, event_rx) = mpsc::unbounded_channel();
     drop(event_rx); // Unattended unknown keys/missing credentials fail closed.
-    let config = ssh_client_config();
+    let config = ssh_client_config(session);
     // This owner activates only the selected local SOCKS rule. Do not install
     // mappings for unrelated saved remote forwards in the server-open handler.
     let (transport_session, transport_jumps) = shell_free_route(session, jump);
@@ -1707,20 +1736,24 @@ pub(crate) async fn open_managed_forward_connection(session: &Session, jumps: &[
     anyhow::ensure!(crate::ssh::frozen_auth::trust().is_some(), "managed route requires frozen authentication");
     let (events, receiver) = mpsc::unbounded_channel(); drop(receiver);
     let (target, jumps) = shell_free_route(session, jumps);
-    let config = ssh_client_config();
     let mut connected: Vec<Arc<crate::ssh::connection::ManagedSshConnection<ClientHandler>>> = Vec::new();
     // Saved chains are immediate-first; actual transport creation is outermost
     // bastion to innermost, then target. Only the first hop resolves TCP/proxy.
+    for hop in jumps.iter().chain(std::iter::once(&target)) {
+        hop.validate_ssh_options()?;
+    }
     for hop in jumps.iter().rev().chain(std::iter::once(&target)) {
+        let config = ssh_client_config(hop);
+        let budget = connect_timeout(hop);
         let connect = || async {
             let handler = client_handler(hop, &events);
             if let Some(previous) = connected.last() {
-                let channel = network_stage("managed jump channel",
-                    previous.channel_open_direct_tcpip(&hop.host, hop.port, "127.0.0.1", 0)).await?;
-                scope.connect_owned(config.clone(), channel.into_stream()?, handler).await
+                let channel = network_stage_with_timeout(budget, "managed jump channel",
+                    previous.channel_open_with_budget(&hop.host, hop.port, "127.0.0.1", 0, budget)).await?;
+                scope.connect_owned(config.clone(), channel.into_stream()?, handler, budget).await
             } else {
                 let stream = open_direct_stream(hop, &events).await?;
-                scope.connect_owned(config.clone(), stream, handler).await
+                scope.connect_owned(config.clone(), stream, handler, budget).await
             }
         };
         let mut guard = connect().await?;
@@ -1752,7 +1785,7 @@ async fn execute_command_inner(
 )> {
     let (events, event_rx) = mpsc::unbounded_channel();
     drop(event_rx);
-    let config = ssh_client_config();
+    let config = ssh_client_config(&session);
     let (mut handle, mut jump_handle) =
         connect_ssh(&session, &jump, config.clone(), &events).await?;
 
@@ -2018,7 +2051,7 @@ async fn run_session(
         session.port
     )));
 
-    let config = ssh_client_config();
+    let config = ssh_client_config(&session);
 
     let (mut handle, mut jump_handle) =
         connect_ssh(&session, &jump, config.clone(), &events).await?;
@@ -2092,7 +2125,7 @@ async fn run_session(
     channel
         .request_pty(
             true,
-            "xterm-256color",
+            session.ssh_options.terminal_type(),
             initial_cols,
             initial_rows,
             0,
