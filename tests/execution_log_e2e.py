@@ -12,7 +12,7 @@ import threading
 import paramiko
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from access_policy_e2e import create_profile, payload, profile_settings
+from access_policy_e2e import create_profile, payload, profile_settings, tool_failed
 
 
 def settings(profile, **values):
@@ -129,7 +129,7 @@ async def verify(executable):
                         result = await asyncio.wait_for(client.call_tool('run_command', {
                             'session_id': 'fixture', 'command': command,
                             'timeout_seconds': 5}), timeout=8)
-                        assert not result.is_error, payload(result)
+                        assert not tool_failed(result), payload(result)
                         return json.loads(payload(result))
 
                     policy = json.loads(payload(await client.call_tool('get_access_policy', {})))
@@ -157,7 +157,7 @@ async def verify(executable):
                     upload = await asyncio.wait_for(client.call_tool('upload_file', {
                         'session_id': 'fixture', 'local_path': missing_file,
                         'remote_directory': '/fixture-upload-target'}), timeout=8)
-                    assert upload.is_error, 'missing local upload unexpectedly succeeded'
+                    assert tool_failed(upload), 'missing local upload unexpectedly succeeded'
                     saved = records(profile)
                     assert len(saved) == 2 and saved[-1]['operation'] == 'upload_file'
                     assert saved[-1]['command'] == f'{missing_file} → /fixture-upload-target'

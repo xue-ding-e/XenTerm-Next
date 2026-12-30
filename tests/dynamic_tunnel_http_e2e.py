@@ -175,12 +175,20 @@ def check(binary, directory):
         active = socks(expiring_tunnel['proxy_url'])
         # Do not send another HTTP request: expiry must close the lease on its
         # own, not as a side effect of status polling or session cleanup.
-        assert_closed(expiring_tunnel['proxy_url'])
+        # Check expiry on the existing stream within the original five seconds.
+        # A second TCP connect started at expiry can take another two seconds
+        # on Windows to report an explicit refusal. It must never succeed.
+        active.settimeout(5)
         try:
             assert active.recv(1) == b'', 'token expiry left an established SOCKS client alive'
         except ConnectionResetError:
             pass
         active.close()
+        try:
+            with socket.create_connection(('127.0.0.1', bind_port), timeout=5):
+                raise AssertionError('expired tunnel still accepts connections')
+        except ConnectionRefusedError:
+            pass
         assert http.call(alice, expires_owner, 'dynamic_tunnel_status',
                          dict(handle=expiring_tunnel['handle']))['state'] == 'authorization_expired'
         http.call(alice, expires_owner, 'release_dynamic_tunnel', dict(handle=expiring_tunnel['handle']))

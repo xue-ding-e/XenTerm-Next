@@ -10,7 +10,15 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.shared.exceptions import MCPError
+try:
+    from mcp.shared.exceptions import MCPError
+except ImportError:
+    from mcp.shared.exceptions import McpError as MCPError  # Python SDK 1.x
+
+
+def tool_failed(result):
+    # The wire field is isError. Python SDKs expose either spelling.
+    return result.is_error if hasattr(result, 'is_error') else result.isError
 
 
 def profile_settings(profile):
@@ -73,7 +81,7 @@ async def verify(executable):
                 discovered = await client.list_tools()
                 assert 'get_access_policy' in {tool.name for tool in discovered.tools}
                 policy = await client.call_tool('get_access_policy', {})
-                assert not policy.is_error and json.loads(payload(policy))['mode'] == 'full'
+                assert not tool_failed(policy) and json.loads(payload(policy))['mode'] == 'full'
                 # Corrupt only the disposable profile. A live process must fail
                 # closed without claiming the switch was disabled or leaking data.
                 with closing(sqlite3.connect(profile / 'sessions.db')) as db:
@@ -107,14 +115,14 @@ async def verify(executable):
                 finally:
                     set_settings(original)
                 recovered = await client.call_tool('get_access_policy', {})
-                assert not recovered.is_error and json.loads(payload(recovered))['mcp_enabled'] is True
+                assert not tool_failed(recovered) and json.loads(payload(recovered))['mcp_enabled'] is True
                 assert (await client.list_tools()).tools, 'same-process recovery failed'
                 sessions = await client.call_tool('list_sessions', {})
-                assert not sessions.is_error and 'Policy fixture' in payload(sessions)
+                assert not tool_failed(sessions) and 'Policy fixture' in payload(sessions)
                 result = await asyncio.wait_for(client.call_tool('run_command', {
                     'session_id': 'fixture', 'command': 'printf /root', 'timeout_seconds': 1}), timeout=6)
                 command_result = payload(result)
-                if not result.is_error:
+                if not tool_failed(result):
                     outcome = json.loads(command_result)
                     assert outcome.get('exit_code') != 0, outcome
                 assert 'risk-approval' not in command_result
@@ -126,9 +134,9 @@ async def verify(executable):
                 policy = await client.call_tool('get_access_policy', {})
                 assert json.loads(payload(policy))['mode'] == 'restricted', 'running MCP did not reload policy'
                 blocked = await client.call_tool('list_sessions', {})
-                assert blocked.is_error and 'disabled' in payload(blocked)
+                assert tool_failed(blocked) and 'disabled' in payload(blocked)
                 mutation = await client.call_tool('get_access_policy', {'mode': 'full'})
-                assert mutation.is_error
+                assert tool_failed(mutation)
                 assert profile_settings(profile)['mcp_access_mode'] == 'restricted'
         disabled = Path(temporary) / 'disabled'
         create_profile(disabled, enabled=False)
