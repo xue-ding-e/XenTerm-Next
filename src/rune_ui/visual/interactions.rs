@@ -259,6 +259,42 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
 }
 
 #[test]
+fn editing_the_group_reveals_the_connection_even_behind_a_collapsed_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = isolated_fixture(dir.path());
+    {
+        let mut store = s.store.borrow_mut();
+        store.cache.groups = vec!["Lab".into(), "Other".into(), "Child".into()];
+        store.cache.sessions[0].group = "Lab".into();
+        store.cache.group_display.insert(
+            "Child".into(),
+            crate::config::GroupDisplay {
+                parent: "Other".into(),
+                color: None,
+            },
+        );
+        store.cache.session_recent.clear();
+        store.save().unwrap();
+    }
+    s.refresh();
+    let mut rt = layout(s, (1360., 860.), 1.25);
+    click(&mut rt, "tree-folder-group-Lab");
+    click(&mut rt, "toggle-group-Other");
+    click(&mut rt, "edit-demo-0");
+    click(&mut rt, "choose-group-trigger");
+    click_label(&mut rt, "choose-group", "Child");
+    click(&mut rt, "editor-save");
+    assert!(!rt.state.editor.open);
+    assert_eq!(
+        rt.state.store.borrow().get("demo-0").unwrap().group,
+        "Child"
+    );
+    assert!(rt.find("connect-demo-0").is_some());
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+    super::tree_selection::assert_only(&mut rt, "/branch-group-Child/", "tree-item-demo-0");
+}
+
+#[test]
 fn explicit_ssh_proxy_cannot_be_cleared_by_toggling_direct() {
     let dir = tempfile::tempdir().unwrap();
     let state = isolated_fixture(dir.path());

@@ -295,6 +295,8 @@ impl State {
     fn refresh(&mut self) {
         let store = self.store.borrow();
         self.groups = grouped_sessions(&store);
+        drop(store);
+        self.reconcile_rows();
         if self.selected.as_ref().is_some_and(|selected| {
             !self
                 .groups
@@ -316,6 +318,9 @@ impl State {
 
     fn toggle_favorite(&mut self, id: String) {
         let result = self.store.borrow_mut().toggle_session_favorite(&id);
+        if self.browse_scope == BrowseScope::Favorites {
+            self.reconcile_rows();
+        }
         self.status = match result {
             Ok(()) => t("收藏状态已更新", "Favorites updated").to_string(),
             Err(error) => format!("{} {error}", t("收藏保存失败", "Could not save favorites")),

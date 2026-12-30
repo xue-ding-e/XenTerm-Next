@@ -101,6 +101,35 @@ impl<'a> Highlight<'a> {
 }
 
 impl State {
+    /// Saving can move a connection out of the current group, or change
+    /// the fields that matched a search. Never select an invisible row.
+    pub(in crate::rune_ui) fn reveal_saved_connection(&mut self, id: String, tx: &mut Tx) {
+        let Some(group) = self
+            .store
+            .borrow()
+            .get(&id)
+            .map(|session| display_group(session).to_owned())
+        else {
+            return;
+        };
+        self.clear_checks();
+        let shown = |s: &State| scope_items(s).iter().any(|row| row.id == id);
+        if !shown(self) {
+            self.set_scope(if group == "default" {
+                BrowseScope::All
+            } else {
+                BrowseScope::Group(group.clone())
+            });
+            if !shown(self) {
+                self.session_search.replace_text("");
+            }
+        }
+        if group != "default" {
+            self.reveal_group(&group);
+        }
+        self.connection_table.reveal(id, tx);
+    }
+
     /// Rune calls on_select before on_open for the second pointer press.
     /// Capture the cursor from the preceding render so that an intervening
     /// Escape, filter change or clear cannot be mistaken for a double click.
@@ -118,6 +147,32 @@ impl State {
         !self.manager.checked.is_empty()
             || self.connection_table.selected_len() != 0
             || self.connection_table.cursor().is_some()
+            || self.connection_table.anchor().is_some()
+    }
+
+    // Kit retains its cursor and range anchor when the underlying rows
+    // change. Do not leave an invisible keyboard target after a refresh,
+    // removing a favorite or returning to a page edited from another tab.
+    pub(in crate::rune_ui) fn reconcile_rows(&mut self) {
+        if !self.has_row_selection() {
+            return;
+        }
+        let visible: HashSet<String> = if self.protocol_page == ProtocolPage::Forward {
+            tunnels::visible_ids(self)
+        } else {
+            scope_items(self).into_iter().map(|row| row.id).collect()
+        };
+        self.manager.checked.retain(|id| visible.contains(id));
+        let table = &self.connection_table;
+        let stale = table
+            .selected()
+            .chain(table.cursor())
+            .chain(table.anchor())
+            .any(|id| !visible.contains(id));
+        if stale {
+            self.manager.tree_origin = None;
+            self.connection_table.reset_selection();
+        }
     }
 
     pub(super) fn clear_checks(&mut self) {

@@ -525,7 +525,7 @@ impl State {
         self.editor = Editor::default();
     }
 
-    fn save_connection(&mut self) {
+    fn save_connection(&mut self, tx: &mut Tx) {
         if self.editor.probe.is_some() {
             return;
         }
@@ -555,6 +555,6 @@ impl State {
         if new && !matches!(self.browse_scope, BrowseScope::Group(_)) {
             self.set_scope(BrowseScope::All);
         }
-        self.connection_table.select(id);
+        self.reveal_saved_connection(id, tx);
     }
 }

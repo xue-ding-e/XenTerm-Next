@@ -143,6 +143,9 @@ impl State {
         self.refresh();
         self.reveal_group(&destination);
         if self.workspace == Workspace::Manager {
+            // A drop is a single navigation action even if its destination
+            // is already the active group and set_scope keeps that table.
+            self.clear_checks();
             self.set_scope(if destination.is_empty() {
                 BrowseScope::All
             } else {
@@ -173,6 +176,11 @@ impl State {
 
     pub(super) fn set_protocol(&mut self, page: ProtocolPage) {
         if self.protocol_page != page {
+            // Checkboxes and Shift ranges are temporary. Preserve a single
+            // focused row, never a range without the matching batch actions.
+            if !self.manager.checked.is_empty() || self.connection_table.selected_len() > 1 {
+                self.clear_checks();
+            }
             let next = self
                 .manager
                 .pages
@@ -204,7 +212,7 @@ impl State {
                 },
             );
             self.protocol_page = page;
-            self.manager.checked.clear();
+            self.reconcile_rows();
         }
         self.workspace = Workspace::Manager;
         self.manager.drawer = false;

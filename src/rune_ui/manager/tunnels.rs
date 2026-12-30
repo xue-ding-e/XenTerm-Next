@@ -64,6 +64,10 @@ fn label(kind: &str) -> &'static str {
     }
 }
 
+pub(super) fn visible_ids(s: &State) -> HashSet<String> {
+    rows(s, None).iter().map(Rule::id).collect()
+}
+
 fn rows(s: &State, server: Option<&str>) -> Vec<Rule> {
     let q = if server.is_none() {
         s.session_search.text.trim().to_lowercase()
@@ -249,6 +253,8 @@ impl State {
             ));
             return;
         }
+        // Rule keys include the index. Deleting one renumbers its siblings.
+        self.clear_checks();
         self.refresh();
     }
 }

@@ -155,6 +155,67 @@ fn removed_favorite_has_no_ghost_selection() {
     path_click(&mut rt, "/rows/demo-0/", "/favorite");
     assert!(rt.find("connect-demo-0").is_none());
     assert_only(&mut rt, "", "tree-folder-favorites");
+    assert_eq!(rt.state.connection_table.cursor(), None);
+    assert_eq!(rt.state.connection_table.selected_len(), 0);
+    assert_eq!(rt.state.connection_table.anchor(), None);
+    rt.key(KeyEvent::from(Key::Enter));
+    frames(&mut rt);
+    assert!(rt.state.open_tabs.is_empty());
+}
+
+#[test]
+fn returning_to_a_protocol_does_not_restore_rows_without_the_batch_controls() {
+    use rune::{Mods, PhysicalInput};
+    let mut rt = layout(duplicates(), (1650., 1050.), 1.25);
+    path_click(&mut rt, "/rows/demo-0/", "/name");
+    rt.physical_input(PhysicalInput::Modifiers(Mods {
+        shift: true,
+        ..Mods::default()
+    }));
+    path_click(&mut rt, "/rows/demo-1/", "/name");
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    frames(&mut rt);
+    assert_eq!(rt.state.connection_table.selected_len(), 2);
+    assert!(rt.find("batch-toolbar").is_some());
+    click(&mut rt, "protocol-VNC");
+    click(&mut rt, "protocol-SSH");
+    assert!(rt.find("batch-toolbar").is_none());
+    assert_eq!(rt.state.connection_table.selected_len(), 0);
+    assert_eq!(rt.state.connection_table.cursor(), None);
+    assert_eq!(rt.state.connection_table.anchor(), None);
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
+}
+
+#[test]
+fn drop_into_the_current_group_exits_batch_mode_and_reveals_the_moved_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = duplicates();
+    {
+        let mut store = state.store.borrow_mut();
+        store.path = dir.path().join("sessions.db");
+        store.saved_state = Mutex::new(SavedState::default()).into();
+        store.save().unwrap();
+    }
+    let mut rt = layout(state, (1650., 1050.), 1.25);
+    click(&mut rt, "table-check-all");
+    assert!(rt.find("batch-toolbar").is_some());
+    let (x, y) = rt.find("tree-item-demo-2").unwrap();
+    let (dx, dy) = rt.find("tree-folder-group-Lab").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    for _ in 0..32 {
+        rt.frame(1. / 60.);
+    }
+    rt.pointer_move(x + 12., y);
+    rt.pointer_move(dx, dy);
+    frames(&mut rt);
+    assert!(rt.is_app_dragging());
+    rt.pointer_up(dx, dy);
+    frames(&mut rt);
+    assert_eq!(rt.state.store.borrow().get("demo-2").unwrap().group, "Lab");
+    assert!(rt.find("batch-toolbar").is_none());
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-2"));
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-2");
 }
 
 pub(super) fn pick(rt: &mut Runtime<State>, branch: &str, id: &str) {
