@@ -219,15 +219,18 @@ record what was not done.
 
 ### Feature-specific Rust support
 
-Follow the [toolchain support policy](README.md#rust-toolchain-support): Rust 1.88
-is verified for Linux headless only. The locked default Linux GUI graph requires
-at least Rust 1.92 by declaration, but its actual 1.92 check fails on
-`slice::as_array` in `gpui-pre-util`. That API stabilized in Rust 1.93; 1.93
-also fails on `std::hint::cold_path` (stable since Rust 1.95). Same-source Linux
-desktop CI passed on Rust 1.99.1; the minimum version remains unproven. Windows and
-macOS desktop are verified on stable, not at a fixed minimum. Report the exact
-compiler, target, features and lockfile separately; do not extrapolate a headless
-pass to desktop, or a dependency minimum to a successful build.
+Follow the [toolchain support policy](README.md#rust-toolchain-support): the
+declared minimum is Rust 1.96, set by the `ghostty-vt` (libghostty-vt) bindings
+(the terminal core). The Linux headless MSRV job runs Rust 1.96; the earlier
+Rust 1.88 headless evidence predates the libghostty-vt switch. The locked
+default Linux GUI graph requires at least Rust 1.92 by declaration, but its
+actual 1.92 check fails on `slice::as_array` in `gpui-pre-util`. That API
+stabilized in Rust 1.93; 1.93 also fails on `std::hint::cold_path` (stable since
+Rust 1.95). Same-source Linux desktop CI passed on Rust 1.99.1; the minimum
+version remains unproven. Windows and macOS desktop are verified on stable, not
+at a fixed minimum. Report the exact compiler, target, features and lockfile
+separately; do not extrapolate a headless pass to desktop, or a dependency
+minimum to a successful build.
 
 ### Verify what you actually changed
 

@@ -43,7 +43,7 @@ impl TermBuffer {
             let native = self.parser.row_at_abs(current)?;
             for column in 0..cols {
                 let cell = native.cell(column)?;
-                // Rio uses both a wide-glyph trailing spacer and a leading
+                // libghostty uses both a wide-glyph trailing spacer and a leading
                 // spacer at a wrap boundary. Neither contributes URL bytes.
                 if cell.is_wide_continuation() {
                     continue;
@@ -211,7 +211,7 @@ mod tests {
         let mut buffer = TermBuffer::new(5, 12);
         buffer.ingest("https://a/x路".as_bytes());
         let expected = url::Url::parse("https://a/x路").unwrap().to_string();
-        // Rio wraps the wide glyph rather than splitting it over the row edge.
+        // libghostty wraps the wide glyph rather than splitting it over the row edge.
         assert_eq!(buffer.link_at(1, 0).unwrap().url, expected);
         assert_eq!(buffer.link_at(1, 1).unwrap().url, expected);
         assert!(buffer.link_at(0, 11).is_none(), "wrap padding is not a link cell");

@@ -221,9 +221,10 @@ jobs:
           retention-days: 14
 
   msrv-headless:
-    name: Rust 1.88 Linux headless regression
+    name: Rust 1.96 Linux headless regression
     # Keep the declared minimum compiler honest without replacing stable coverage.
     # This gate covers Linux headless, not GUI or other target MSRV support.
+    # The floor moved from 1.88 to 1.96 with the libghostty-vt bindings.
     needs: headless-e2e
     # Preserve the original headless-success gate, not unrelated ancestor gates.
     if: ${{ !cancelled() && needs.headless-e2e.result == 'success' }}
@@ -233,12 +234,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: 1.88.0
+          toolchain: 1.96.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          key: msrv-1.88-headless
+          key: msrv-1.96-headless
       - name: Test locked headless source on the declared minimum Rust version
-        run: env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy cargo +1.88.0 test --locked --no-default-features --features headless --jobs 2
+        run: env -u ALL_PROXY -u all_proxy -u HTTP_PROXY -u http_proxy -u HTTPS_PROXY -u https_proxy cargo +1.96.0 test --locked --no-default-features --features headless --jobs 2
 
   windows-ssh:
     name: Windows SSH command stack

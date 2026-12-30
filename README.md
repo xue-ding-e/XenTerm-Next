@@ -317,10 +317,14 @@ overwriting a running installation; see [Configuration and data](#configuration-
 Evidence: [Rust 1.99.1 Linux desktop CI](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39570649230/job/119123663957), [1.88 failure](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39698435848), [1.92 failure](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39709879675), [1.93 failure](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39711092025).
 
 
-The package's Rust 1.88 declaration is a feature-specific baseline, not a promise
-that every feature and platform supports Rust 1.88:
+The package's Rust 1.96 declaration is a feature-specific baseline, not a promise
+that every feature and platform supports only Rust 1.96:
 
-- Linux headless: Rust 1.88 is verified with `--locked --no-default-features --features headless`.
+- Linux headless: the declared minimum is Rust 1.96, set by the `ghostty-vt`
+  (libghostty-vt) bindings, whose release declares `rust-version = 1.96`. The
+  Linux headless MSRV job runs `--locked --no-default-features --features headless`
+  on Rust 1.96. The earlier Rust 1.88 headless evidence predates the switch to
+  libghostty-vt and no longer describes this tree.
 - Default Linux desktop: the current locked GUI dependencies declare a minimum of
   at least Rust 1.92. Actual checks reject Rust 1.88 and fail on Rust 1.92 because
   `gpui-pre-util` uses `slice::as_array`, stabilized in Rust 1.93. Rust 1.93 is
@@ -621,7 +625,7 @@ overwritten. Diagnostics go to a separate `log/` directory beside the config, wi
 | UI | [GPUI](https://gpui.rs) via `gpui-kit` — GPU-rendered Rust UI, compiled in |
 | Async runtime | [`tokio`](https://tokio.rs) |
 | SSH / SFTP | [`russh`](https://crates.io/crates/russh) + [`russh-sftp`](https://crates.io/crates/russh-sftp) — pure Rust, no libssh |
-| Terminal emulation | [`rio-vt`](https://crates.io/crates/rio-vt) native grid, scrollback and reflow |
+| Terminal emulation | [`libghostty-vt`](https://crates.io/crates/ghostty-vt) (Ghostty's VT core) — native grid, scrollback and reflow |
 | Local PTY | [`portable-pty`](https://crates.io/crates/portable-pty) |
 | Serial ports | [`serialport`](https://crates.io/crates/serialport) |
 | System metrics | [`sysinfo`](https://crates.io/crates/sysinfo) |

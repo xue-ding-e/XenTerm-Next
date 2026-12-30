@@ -8,8 +8,10 @@ license = "MIT"
 repository = "https://github.com/ixbaicn/XenTerm"
 readme = "README.md"
 # Base MSRV: verified for Linux headless only; desktop has higher requirements.
+# The terminal core is libghostty-vt via `ghostty-vt`, whose release bindings
+# declare Rust 1.96, so 1.96 is the floor for every feature (headless included).
 # See README.md#rust-toolchain-support for the feature-specific support policy.
-rust-version = "1.88"
+rust-version = "1.96"
 
 [features]
 # Rune is the default desktop shell on this rewrite branch. Servers can exclude
@@ -46,7 +48,9 @@ thiserror = "1"
 directories = "5"
 chrono = { version = "0.4", features = ["serde"] }
 sysinfo = "0.33"
-# uuid 1.28 requires Rust 1.89; preserve the verified Rust 1.88 headless path.
+# Pinned back when the headless MSRV was Rust 1.88 (uuid 1.28 needs 1.89).
+# The MSRV is now 1.96 because of the libghostty-vt bindings; this pin can be
+# revisited on its own.
 uuid = { version = "=1.23.1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "net", "time", "fs", "signal"] }
 vnc-rs = { version = "=0.6.1", optional = true }
@@ -61,7 +65,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.8"
 async-trait = "0.1"
 futures = "0.3"
-rio-vt = { version = "=0.5.28", default-features = false }
+# VT state machine: libghostty-vt (the terminal emulator core extracted from
+# Ghostty), via the official-release Rust bindings. The C ABI is stable from
+# libghostty-vt 1.0; the -sys crate links the pinned release (prebuilt
+# XCFramework on Apple, prebuilt zip on Windows GNU, Zig build elsewhere).
+ghostty-vt = "=0.9.0+ghostty-vt.1.0.1"
 portable-pty = "0.8"
 # Rendering, selection and find share the terminal engine's grapheme-width
 # table so their columns agree with the native grid (#132).

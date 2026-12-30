@@ -216,7 +216,16 @@ pub(crate) fn text_cell_width(text: &str) -> i32 {
     let codepoints = if count <= small.len() { &small[..count] } else { large.as_slice() };
     let (mut index, mut width) = (0, 0);
     while index < codepoints.len() {
-        let (consumed, cells) = rio_vt::grapheme_lut::cluster_width(&codepoints[index..]);
+        // Grapheme-cluster width from the same table the terminal core lays
+        // its grid out with.
+        let mut cells: u8 = 0;
+        let consumed = unsafe {
+            ghostty_vt::ffi::ghostty_unicode_grapheme_width(
+                codepoints[index..].as_ptr(),
+                codepoints.len() - index,
+                &raw mut cells,
+            )
+        };
         index += consumed.max(1);
         width += cells as i32;
     }
