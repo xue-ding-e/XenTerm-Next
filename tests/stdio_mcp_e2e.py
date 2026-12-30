@@ -1,6 +1,7 @@
 """Stdio framing and detached-worker timeout regression, using loopback only.
 
-Run against a --no-default-features --features headless build.
+Run against a --no-default-features --features headless build, or provide
+--desktop-binary to avoid invoking the native desktop entry point.
 No real profile, credentials, SSH host trust or external server is used.
 """
 import argparse
@@ -20,6 +21,8 @@ import time
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', required=True, type=Path)
+    parser.add_argument('--desktop-binary', action='store_true',
+                        help='exercise explicit CLI/MCP commands only, without starting a GUI')
     args = parser.parse_args()
     env = {k: v for k, v in os.environ.items()
            if k.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')
@@ -29,14 +32,20 @@ def main():
         untouched = root / 'must-remain-absent'
         isolated_env = dict(env, HOME=str(untouched), XDG_CONFIG_HOME=str(untouched / 'config'),
                             XDG_DATA_HOME=str(untouched / 'data'))
-        for command in [['cli', 'sessions'], ['mcp', 'serve'], ['--config-info'], []]:
+        commands = [['cli', 'sessions'], ['mcp', 'serve'], ['--config-info']]
+        # The headless contract includes the no-argument entry point. The
+        # desktop's corresponding safety check runs in the Rust test binary
+        # with piped input, so a regression cannot launch a user-facing GUI.
+        if not args.desktop_binary:
+            commands.append([])
+        for command in commands:
             result = subprocess.run([str(args.exe.resolve()), *command], env=isolated_env,
                                     input='', capture_output=True, text=True, timeout=5)
             assert result.returncode != 0 and '--data-dir' in result.stderr
             assert not untouched.exists(), 'headless startup touched an implicit desktop profile'
         assert subprocess.run([str(args.exe.resolve()), '--version'], env=isolated_env,
                               capture_output=True, timeout=5).returncode == 0
-        print('PASS: all headless profile operations require an explicit profile before touching defaults')
+        print('PASS: unattended profile operations require an explicit profile before touching defaults')
         profile = root / 'profile' 
         profile.mkdir(mode=0o700)
         session = dict(id='fixture', name='Fixture', host='127.0.0.1', port=1,

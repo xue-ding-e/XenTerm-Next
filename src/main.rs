@@ -75,15 +75,54 @@ fn bare_rune_window(args: &[String]) -> bool {
     matches!(args, [_]) || matches!(args, [_, name] if name == "gpui")
 }
 
+/// Unattended callers sometimes omit their subcommand. In particular a
+/// process spawned with JSON on stdin must never inherit the desktop profile.
+/// A GUI shortcut on Windows normally has no input handle at all.
+#[cfg(all(feature = "rune-ui", windows))]
+fn redirected_input() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{GetFileType, FILE_TYPE_DISK, FILE_TYPE_PIPE},
+    };
+    let input = std::io::stdin();
+    // SAFETY: stdin owns the borrowed handle through this call. GetFileType
+    // also accepts a null/invalid handle and reports FILE_TYPE_UNKNOWN.
+    let kind = unsafe { GetFileType(HANDLE(input.as_raw_handle())) };
+    kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK
+}
+
+#[cfg(all(feature = "rune-ui", unix))]
+fn redirected_input() -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    // A graphical launcher can supply /dev/null. Keep character devices.
+    std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|fd| std::fs::File::from(fd).metadata())
+        .is_ok_and(|info| !info.file_type().is_char_device())
+}
+
+#[cfg(all(feature = "rune-ui", not(any(unix, windows))))]
+fn redirected_input() -> bool {
+    false
+}
+
 #[cfg(feature = "rune-ui")]
 fn pin_rune_window_profile(args: &mut Vec<String>) -> anyhow::Result<()> {
     if config::has_explicit_data_dir() || !bare_rune_window(args) {
         return Ok(());
     }
+    anyhow::ensure!(
+        !redirected_input(),
+        "redirected input requires --data-dir and an explicit CLI or MCP command"
+    );
     let base = directories::BaseDirs::new()
         .ok_or_else(|| anyhow::anyhow!("missing local data directory, use --data-dir"))?;
     let profile = base.data_local_dir().join("XenTerm").join("RunePreview");
-    let path = profile.to_str()
+    let path = profile
+        .to_str()
         .ok_or_else(|| anyhow::anyhow!("invalid local data directory, use --data-dir"))?;
     args.splice(1..1, ["--data-dir".to_owned(), path.to_owned()]);
     config::configure_profile(args)?;
@@ -204,14 +243,52 @@ mod tests {
 
     #[cfg(feature = "rune-ui")]
     #[test]
+    fn piped_launch_cannot_touch_an_implicit_desktop_profile() {
+        const CHILD: &str = "XT_TEST_RUNE_PIPE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let mut args = vec!["xenterm".to_owned()];
+            assert!(redirected_input());
+            assert!(pin_rune_window_profile(&mut args)
+                .unwrap_err()
+                .to_string()
+                .contains("--data-dir"));
+            assert!(!config::has_explicit_data_dir());
+            return;
+        }
+        // Exercise the real platform handles in a unit-test child. This
+        // cannot fall through to application startup or open a native window.
+        let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::piped_launch_cannot_touch_an_implicit_desktop_profile",
+            ])
+            .env(CHILD, "true")
+            .stdin(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(
+            outcome.status.success()
+                && String::from_utf8_lossy(&outcome.stdout).contains("1 passed; 0 failed"),
+            "pipe test failed: {} {}",
+            String::from_utf8_lossy(&outcome.stdout),
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+    }
+
+    #[cfg(feature = "rune-ui")]
+    #[test]
     fn only_window_launch_can_choose_a_default_rune_profile() {
         let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         for launch in ["xenterm", "xenterm gpui"] {
             assert!(bare_rune_window(&args(launch)));
         }
         for request in [
-            "xenterm cli help", "xenterm mcp serve", "xenterm mcp serve --http-config demo",
-            "xenterm --config-info", "xenterm --version", "xenterm --unknown",
+            "xenterm cli help",
+            "xenterm mcp serve",
+            "xenterm mcp serve --http-config demo",
+            "xenterm --config-info",
+            "xenterm --version",
+            "xenterm --unknown",
             "xenterm gpui --config-info",
         ] {
             assert!(!bare_rune_window(&args(request)), "{request}");

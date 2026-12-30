@@ -209,7 +209,10 @@ def run_checks(args, output, data):
             ROOT / "tests" / (name + "_e2e.py"), "--exe", binary, *extra])
 
     for name in SUITES:
-        suite(name)
+        if name == "stdio_mcp":
+            suite(name, "", "--desktop-binary")
+        else:
+            suite(name)
     suite("ssh_jump_chain", "-stage-timeouts", "--stage-timeouts")
     suite("remote_mcp", "-november", "--protocol-version", "2025-11-25")
     require(files == {name: digest(BIN / name) for name in files}, "Preview changed during tests")
