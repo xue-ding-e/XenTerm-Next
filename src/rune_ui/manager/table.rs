@@ -87,6 +87,7 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
                 count > 0 && !all,
                 move |s| {
                     s.connection_table.reset_selection();
+                    s.manager.tree_origin = None;
                     for entry in entries.iter() {
                         if all {
                             s.manager.checked.remove(&entry.id);
@@ -406,6 +407,7 @@ fn cell(
                 false,
                 move |s| {
                     s.connection_table.reset_selection();
+                    s.manager.tree_origin = None;
                     if !s.manager.checked.remove(&key) {
                         s.manager.checked.insert(key.clone());
                     }
@@ -641,7 +643,7 @@ pub(super) fn connections(
         header_font: kit.ty.ui_medium,
         header_text: kit.c.text_muted,
         rule: line(),
-        selected: selected(),
+        selected: focused_row(),
         // With zebra disabled, Kit only uses this tint to mix the hover color.
         stripe: Color::srgb(0x10161b),
         ..TableStyle::from_kit(kit)
@@ -667,8 +669,9 @@ pub(super) fn connections(
             let id = context[i].id.clone();
             row.child(rule())
                 .on_secondary_press(move |s: &mut State, p, _| {
-                    if !s.connection_table.is_selected(&id) {
+                    if s.manager.checked.is_empty() && !s.connection_table.is_selected(&id) {
                         s.connection_table.select(id.clone());
+                        s.manager.tree_origin = None;
                     }
                     s.table_menu(Popup::Session(id.clone()), p.x, p.y);
                 })
@@ -710,6 +713,7 @@ pub(super) fn connections(
                 .fill(boundary())
                 .a11y_hidden(),
         );
+    frame = frame.children(table_background(state, count, HEADER + HAIRLINE, height));
     if count == 0 {
         let message = if state.address_draft().is_some() {
             t(

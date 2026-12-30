@@ -16,6 +16,7 @@ mod menus;
 mod platform;
 mod preferences;
 mod search;
+mod selection;
 mod table;
 mod tunnels;
 pub(super) use tunnels::dock as tunnel_dock;
@@ -62,6 +63,10 @@ pub(super) struct Manager {
     force_tree: bool,
     pages: HashMap<ProtocolPage, PageState>,
     collapsed_groups: HashSet<BrowseScope>,
+    // A saved session can occur in several branches. Keep the clicked
+    // occurrence separate from the list filter and batch checkboxes.
+    tree_origin: Option<selection::Origin>,
+    terminal_origin: Option<selection::Origin>,
     search_all_groups: bool,
     pub(super) hide_addresses: bool,
     expanded_details: bool,
@@ -77,6 +82,7 @@ pub(super) struct Manager {
 
 struct PageState {
     scope: BrowseScope,
+    tree_origin: Option<selection::Origin>,
     search: TextEdit,
     table: TableState,
     collapsed: HashSet<BrowseScope>,
@@ -156,6 +162,7 @@ impl State {
     pub(super) fn set_scope(&mut self, scope: BrowseScope) {
         self.manager.popup = None;
         self.manager.drawer = false;
+        self.manager.tree_origin = None;
         if self.browse_scope != scope {
             self.browse_scope = scope;
             self.manager.search_all_groups = false;
@@ -172,6 +179,7 @@ impl State {
                 .remove(&page)
                 .unwrap_or_else(|| PageState {
                     scope: BrowseScope::All,
+                    tree_origin: None,
                     search: TextEdit::default(),
                     table: self.restored_table(page),
                     collapsed: HashSet::new(),
@@ -182,6 +190,7 @@ impl State {
                 self.protocol_page,
                 PageState {
                     scope: std::mem::replace(&mut self.browse_scope, next.scope),
+                    tree_origin: std::mem::replace(&mut self.manager.tree_origin, next.tree_origin),
                     table: std::mem::replace(&mut self.connection_table, next.table),
                     search_all_groups: std::mem::replace(
                         &mut self.manager.search_all_groups,
@@ -365,6 +374,7 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
         .clear_button()
         .on_change(|s: &mut State, _| {
             s.connection_table.reset_selection();
+            s.manager.tree_origin = None;
             s.manager.checked.clear();
         })
         .on_edit(|s: &mut State| &mut s.session_search)
@@ -482,6 +492,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
         let all = state.manager.search_all_groups;
         let select = |s: &mut State, value: bool, tx: &mut Tx| {
             s.manager.search_all_groups = value;
+            s.manager.tree_origin = None;
             s.connection_table.reset_selection();
             s.manager.checked.clear();
             tx.focus_in("manager-search", "input", true);
@@ -647,6 +658,26 @@ fn close_drawer(s: &mut State) {
     s.manager.drawer = false;
 }
 
+/// A scroll viewport owns bare pointer hits, so an outer panel handler
+/// cannot clear a selection. Expose just the unused rows and leave the
+/// horizontal scrollbar and the last data row entirely to the table.
+fn table_background(state: &State, count: usize, header: f32, height: f32) -> Option<El> {
+    let top = header + count as f32 * ROW;
+    (count > 0 && state.has_row_selection() && top + 12. < height).then(|| {
+        el().key("unselect-table-background")
+            .pin(Some(1.), Some(top), Some(1.), Some(12.))
+            .on_background_press(State::clear_checks)
+            .on_wheel(|_: &mut State, event, tx| {
+                if event.cancelled || event.dx == 0. {
+                    return false;
+                }
+                tx.scroll_by_f64("viewport", Some(-f64::from(event.dx)), None);
+                true
+            })
+            .a11y_hidden()
+    })
+}
+
 const MIN_TREE: f32 = 140.;
 const MAX_TREE: f32 = 540.;
 
@@ -690,7 +721,7 @@ pub(super) fn workspace(state: &State, kit: &Kit, (width, height): (f32, f32)) -
         .px(3.2)
         .child(toolbar(state, kit, width - left - 6.4, !show_tree, &rows))
         .child(if state.protocol_page == ProtocolPage::Forward {
-            tunnels::table(state, kit)
+            tunnels::table(state, kit, height - TITLEBAR - PROTOCOL - TOOLBAR)
         } else {
             table::connections(
                 state,

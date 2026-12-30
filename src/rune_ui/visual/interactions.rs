@@ -235,6 +235,11 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
     rt.pointer_move(dx, dy);
     frames(&mut rt);
     assert_eq!(rt.state.drag_over_group.as_deref(), Some("开发"));
+    assert_ne!(
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tree-folder-group-开发")).unwrap().fill,
+        theme::selected(),
+        "a drop cue cannot look like a second navigation selection",
+    );
     rt.pointer_up(dx, dy);
     frames(&mut rt);
     assert!(!rt.is_app_dragging());

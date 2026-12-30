@@ -104,24 +104,6 @@ fn copy_name(names: &mut HashSet<String>, item: &SessionItem) -> String {
 }
 
 impl State {
-    fn clear_checks(&mut self) {
-        self.manager.checked.clear();
-        self.connection_table.reset_selection();
-        self.manager.popup = None;
-    }
-
-    pub(super) fn sync_selection(&mut self) {
-        if self.connection_table.selected_len() > 1 {
-            self.manager.checked = self
-                .connection_table
-                .selected()
-                .map(str::to_owned)
-                .collect();
-        } else {
-            self.manager.checked.clear();
-        }
-    }
-
     pub(super) fn run_checked(&mut self, action: Action, tx: &mut Tx) {
         if self.protocol_page == ProtocolPage::Forward {
             return;

@@ -376,7 +376,7 @@ fn render_cell(s: &State, kit: &Kit, rule: &Rule, col: &str) -> Cell {
     }
 }
 
-pub(super) fn table(state: &State, kit: &Kit) -> El {
+pub(super) fn table(state: &State, kit: &Kit, height: f32) -> El {
     let entries = Rc::new(rows(state, None));
     let count = entries.len();
     let keys = entries.clone();
@@ -401,6 +401,7 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
     .scroll_wide(true)
     .scroll_bar_styled(scroll_style(kit).width(7.).hover_width(9.))
     .frozen_trailing_columns(1)
+    .on_select(|s, _, _| s.manager.tree_origin = None)
     .on_reorder(|s, _, _, _| s.persist_columns())
     .on_header_secondary_press(|s, _, p, _| s.table_menu(Popup::Columns, p.x, p.y))
     .on_sort(move |s, column, dir, _| {
@@ -456,7 +457,7 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
         row_height: ROW,
         header_height: HEADER,
         rule: line(),
-        selected: selected(),
+        selected: focused_row(),
         cell_pad: 12.,
         ..TableStyle::from_kit(kit)
     })
@@ -472,6 +473,7 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
         .border(1., boundary())
         .clip_rounded(6.)
         .child(table)
+        .children(table_background(state, count, HEADER, height))
         .children((count == 0).then(|| {
             col()
                 .pin(Some(0.), Some(HEADER), Some(0.), Some(0.))

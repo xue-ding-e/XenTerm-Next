@@ -39,6 +39,12 @@ pub(super) fn accent() -> Color {
 pub(super) fn selected() -> Color {
     Color::srgb(0x204730)
 }
+/// The green navigation marker identifies the current entry. The table
+/// uses a neutral background for the corresponding row, with separate
+/// checkboxes for bulk operations.
+pub(super) fn focused_row() -> Color {
+    Color::srgb(0x1c2228)
+}
 pub(super) fn line() -> Color {
     Color::srgb(0x323438)
 }

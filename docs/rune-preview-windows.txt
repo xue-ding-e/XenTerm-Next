@@ -9,6 +9,8 @@ XenTerm Rune · Windows x64 内部测试版
 选择设置中的简体中文或 English 可切换界面语言。
 窗口下限为 700 × 500 逻辑点，125% 缩放下客户区约为 875 × 625 像素。
 最窄时可拖动表格底部滑块查看其他列，左右两端保留选择框和操作按钮。
+一条连接可出现在多个分组，左侧只高亮当前入口。点击列表空白处或按 Esc 可清除选中。
+再次点击当前分组可收起，拖拽时蓝色标记表示目标分组。
 在 SSH 表单中点击左侧项目可定位到对应设置，滚动时底部按钮保持可见。
 使用测试 SSH 主机检查长行、中文输入、切换标签和缩放后的光标。
 Ctrl+=、Ctrl+- 和 Ctrl+0 调整或还原单个标签的终端字号。Ctrl+F 在当前终端查找。
@@ -35,6 +37,8 @@ Run Start-Rune-Preview.cmd for a separate, initially empty test profile.
 Choose Settings → English. This unsigned debug build has no automatic updates.
 The smallest window is 700 by 500 logical points. Scroll the centre of the
 table horizontally to see more columns. The selection and actions stay pinned.
+Only the current tree entry is highlighted. Click empty space below the rows
+or press Esc to clear the selection. A blue outline marks a drop destination.
 VNC supports an explicit SOCKS5, SOCKS5H or HTTP CONNECT proxy or up to 16
 SSH jump hosts. RDP requires a trusted certificate and a direct connection.
 Use only test endpoints and files. Include the version and display scaling in

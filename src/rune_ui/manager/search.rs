@@ -434,6 +434,19 @@ impl State {
     }
 
     pub(in crate::rune_ui) fn global_keys(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
+        // Let text fields, menus, dialogs and active drags handle Escape first.
+        if self.workspace == Workspace::Manager
+            && e.key == Key::Escape
+            && self.manager.popup.is_none()
+            && self.manager.resize_origin.is_none()
+            && self.drag_over_group.is_none()
+            && !(self.session_search.focused && !self.session_search.text.is_empty())
+            && self.has_row_selection()
+        {
+            self.clear_checks();
+            tx.instant();
+            return true;
+        }
         let hotkey = terminal_shortcuts::chord(e);
         if self.workspace == Workspace::Manager && !e.mods.shift && hotkey == Some('f') {
             super::focus_search(self, tx);

@@ -1,4 +1,5 @@
 use super::groups::{Target, TreeDrag};
+use super::selection::{Highlight, Origin};
 use super::*;
 use rune::ScrollSpec;
 use rune_kit::ScrollBar;
@@ -149,8 +150,9 @@ fn drop_target(state: &State, element: El, group: &str) -> El {
             }
         });
     if active {
-        e.fill(selected())
-            .border(1., accent())
+        // A transient drop destination must not look like a second selection.
+        e.fill(Color::srgb(0x163653))
+            .border(1., Color::srgb(0x6aace9))
             .radius(5.)
             .child(el().grow(1.))
             .child(
@@ -160,7 +162,7 @@ fn drop_target(state: &State, element: El, group: &str) -> El {
                     t("移入", "Move")
                 })
                 .font(ui(11., 450.))
-                .color(Color::srgb(0x91e5af))
+                .color(Color::srgb(0xb6dcff))
                 .pr(4.),
             )
     } else {
@@ -172,25 +174,17 @@ fn leaf(
     state: &State,
     item: &SessionItem,
     kit: &Kit,
-    nested: bool,
+    highlight: &Highlight<'_>,
+    branch_scope: &BrowseScope,
     last: bool,
     root_continues: bool,
 ) -> El {
+    let nested = branch_scope != &BrowseScope::All;
     let id = item.id.clone();
     let open = id.clone();
     let context = id.clone();
-    let chosen = if state.workspace == Workspace::Terminal {
-        state.selected.as_ref() == Some(&id)
-    } else {
-        if state.protocol_page == ProtocolPage::Forward {
-            state
-                .connection_table
-                .selected()
-                .any(|key| key.starts_with(&format!("{id}:forward:")))
-        } else {
-            state.connection_table.is_selected(&id)
-        }
-    };
+    let chosen = &highlight.branch == branch_scope && highlight.item == Some(id.as_str());
+    let source = branch_scope.clone();
     let mut link = SidebarRow::new(&item.name)
         .height(TOOL)
         .title_style(kit.ty.ui_medium)
@@ -199,24 +193,27 @@ fn leaf(
             if s.workspace == Workspace::Terminal {
                 if s.open_tabs.contains(&id) {
                     s.select(id.clone());
+                    s.manager.terminal_origin = Some(Origin {
+                        id: id.clone(),
+                        branch: source.clone(),
+                    });
                     tx.focus("terminal-surface", false);
                 }
             } else {
                 s.manager.drawer = false;
                 if !scope_items(s).iter().any(|entry| entry.id == id) {
-                    let group = s
-                        .groups
-                        .iter()
-                        .find(|g| g.sessions.iter().any(|entry| entry.id == id))
-                        .map(|g| g.name.clone());
-                    s.set_scope(
-                        group
-                            .filter(|name| !crate::config::is_reserved_session_group(name))
-                            .map(BrowseScope::Group)
-                            .unwrap_or(BrowseScope::All),
-                    );
-                    s.session_search.replace_text("");
+                    s.set_scope(source.clone());
+                    if !s.session_search.text.is_empty()
+                        && !scope_items(s).iter().any(|entry| entry.id == id)
+                    {
+                        s.session_search.replace_text("");
+                    }
                 }
+                s.manager.checked.clear();
+                s.manager.tree_origin = Some(Origin {
+                    id: id.clone(),
+                    branch: source.clone(),
+                });
                 let row_id = if s.protocol_page == ProtocolPage::Forward {
                     format!("{id}:forward:0")
                 } else {
@@ -225,7 +222,13 @@ fn leaf(
                 s.connection_table.reveal(row_id, tx);
             }
         })
-        .on_double_click(move |s: &mut State, tx| s.open_focused(&open, tx))
+        .on_double_click(move |s: &mut State, tx| {
+            // The platform can pair two presses across Escape. A press
+            // that re-selects a cleared row must not also open a connection.
+            if chosen || s.workspace == Workspace::Terminal {
+                s.open_focused(&open, tx);
+            }
+        })
         .build(kit)
         .key(format!("tree-item-{}", item.id))
         .hover(Color::WHITE.alpha(0.13))
@@ -239,7 +242,10 @@ fn leaf(
         link = link.help(item.detail.clone());
     }
     if chosen {
-        link = link.fill(selected()).border(HAIRLINE, green());
+        link = link
+            .fill(selected())
+            .border(HAIRLINE, green())
+            .current(rune::Current::Location);
     }
     if !item.id.starts_with("system:") {
         let payload = item.id.clone();
@@ -286,13 +292,15 @@ impl Manager {
 fn disclosure(
     state: &State,
     kit: &Kit,
+    highlight: &Highlight<'_>,
     scope: BrowseScope,
     title: &str,
     items: &[SessionItem],
     has_children: bool,
     last: bool,
 ) -> El {
-    let active = scope == state.browse_scope;
+    let active = highlight.folder(&scope);
+    let current_branch = highlight.branch == scope;
     let can_expand = !items.is_empty() || has_children;
     let open = !state.manager.collapsed_groups.contains(&scope) && can_expand;
     let group = match &scope {
@@ -333,9 +341,13 @@ fn disclosure(
         .on_press(move |s: &mut State| {
             // Repeated presses only fold the tree. Keep the current table,
             // search scope, selection and any nested folds intact.
-            if can_expand && s.browse_scope == select {
+            if can_expand && current_branch && s.browse_scope == select {
+                s.manager.tree_origin = None;
                 s.manager.toggle_group(&select);
                 return;
+            }
+            if !current_branch && s.browse_scope == select {
+                s.clear_checks();
             }
             s.set_scope(select.clone());
             s.manager.collapsed_groups.remove(&select);
@@ -354,7 +366,10 @@ fn disclosure(
         folder = folder.expanded(open);
     }
     if active {
-        folder = folder.fill(selected()).border(HAIRLINE, green());
+        folder = folder
+            .fill(selected())
+            .border(HAIRLINE, green())
+            .current(rune::Current::Location);
     }
     if let Some(name) = group.as_ref() {
         let context = name.clone();
@@ -415,7 +430,8 @@ fn disclosure(
                 state,
                 item,
                 kit,
-                true,
+                highlight,
+                &scope,
                 i + 1 == items.len() && !has_children,
                 !last,
             )
@@ -429,6 +445,7 @@ fn disclosure(
 fn named_branches(
     state: &State,
     kit: &Kit,
+    highlight: &Highlight<'_>,
     map: &HashMap<String, Vec<&GroupItem>>,
     width: f32,
     tail: bool,
@@ -460,7 +477,16 @@ fn named_branches(
         } else {
             group.name.as_str()
         };
-        let section = disclosure(state, kit, scope, name, &sessions, children.is_some(), last);
+        let section = disclosure(
+            state,
+            kit,
+            highlight,
+            scope,
+            name,
+            &sessions,
+            children.is_some(),
+            last,
+        );
         if depth == 0 {
             rows.push(section);
         } else {
@@ -493,15 +519,38 @@ fn named_branches(
 pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     let mut tree_kit = kit.clone();
     tree_kit.c.text_muted = ink();
+    let shortcuts = [
+        (
+            BrowseScope::Favorites,
+            t("收藏", "Favorites"),
+            saved_items(state, state.store.borrow().session_favorites()),
+        ),
+        (
+            BrowseScope::Recent,
+            t("最近", "Recent"),
+            recent_items(state),
+        ),
+        (
+            BrowseScope::Frequent,
+            t("常用", "Frequent"),
+            saved_items(state, &state.store.borrow().frequent_sessions()),
+        ),
+    ];
+    let highlight = Highlight::resolve(state, &shortcuts);
     let root = Button::new(t("全部", "All"))
         .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut State| s.set_scope(BrowseScope::All))
+        .on_press(|s: &mut State| {
+            s.set_scope(BrowseScope::All);
+            s.clear_checks();
+        })
         .build(kit)
         .key("tree-all")
         .px(0.)
         .w(36.);
-    let root = if state.browse_scope == BrowseScope::All {
-        root.fill(selected()).border(HAIRLINE, green())
+    let root = if highlight.folder(&BrowseScope::All) {
+        root.fill(selected())
+            .border(HAIRLINE, green())
+            .current(rune::Current::Location)
     } else {
         root
     };
@@ -533,23 +582,6 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
         .pr(8.8)
         .pb(6.)
         .child(title);
-    let shortcuts = [
-        (
-            BrowseScope::Favorites,
-            t("收藏", "Favorites"),
-            saved_items(state, state.store.borrow().session_favorites()),
-        ),
-        (
-            BrowseScope::Recent,
-            t("最近", "Recent"),
-            recent_items(state),
-        ),
-        (
-            BrowseScope::Frequent,
-            t("常用", "Frequent"),
-            saved_items(state, &state.store.borrow().frequent_sessions()),
-        ),
-    ];
     let mut map = HashMap::<String, Vec<&GroupItem>>::new();
     let mut ungrouped = Vec::new();
     for g in &state.groups {
@@ -571,12 +603,13 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     for (scope, label, entries) in shortcuts {
         let last = scope == BrowseScope::Frequent && map.is_empty() && ungrouped.is_empty();
         list = list.child(disclosure(
-            state, &tree_kit, scope, label, &entries, false, last,
+            state, &tree_kit, &highlight, scope, label, &entries, false, last,
         ));
     }
     list = list.children(named_branches(
         state,
         &tree_kit,
+        &highlight,
         &map,
         width,
         !ungrouped.is_empty(),
@@ -586,7 +619,8 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
             state,
             item,
             &tree_kit,
-            false,
+            &highlight,
+            &BrowseScope::All,
             i + 1 == ungrouped.len(),
             false,
         )

@@ -6,6 +6,7 @@ use rune::{Env, Runtime};
 mod caret;
 mod interactions;
 mod minimum;
+mod tree_selection;
 
 fn fixture() -> State {
     let mut cache = ConfigFile::default();
@@ -1166,6 +1167,12 @@ fn render_connection_center() {
         (1440, 900, 1.25, "group-open"),
         (1440, 900, 1.25, "group-folded"),
         (1440, 900, 1.25, "group-reopened"),
+        (1690, 1100, 1.25, "tree-selected-group"),
+        (1690, 1100, 1.25, "tree-selected-recent"),
+        (1690, 1100, 1.25, "tree-selected-row"),
+        (1690, 1100, 1.25, "tree-selected-folded"),
+        (1690, 1100, 1.25, "tree-selected-batch"),
+        (875, 625, 1.25, "tree-selected-minimum"),
         (1540, 945, 1.25, "drop-group"),
         (1720, 970, 1.25, "group-search"),
         (662, 705, 1.25, "group-search-small"),
@@ -1205,6 +1212,7 @@ fn render_connection_center() {
         });
         let mut state = fixture();
         match name {
+            scene if scene.starts_with("tree-selected-") => state = tree_selection::duplicates(),
             "minimum-editor" | "editor-native" | "editor-native-jumps" | "editor-native-proxy" => state.open_connection_editor(),
             "editor-transport" | "editor-direct" | "editor-options-english" => state.open_connection_editor(),
             "minimum-workspace" => demo_terminal(&mut state),
@@ -1324,6 +1332,9 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
+        if name.starts_with("tree-selected-") {
+            tree_selection::preview(&mut rt, name);
+        }
         if matches!(name, "group-open" | "group-folded" | "group-reopened") {
             interactions::click(&mut rt, "toggle-group-Lab");
             interactions::click(&mut rt, "tree-folder-group-Lab");
@@ -1408,6 +1419,9 @@ fn render_connection_center() {
         .unwrap();
         if name == "manager" {
             check_rendered_connection_center(&rgba, w as usize);
+        }
+        if name.starts_with("tree-selected-") {
+            tree_selection::assert_marker_pixels(&rt, &rgba, w as usize, scale);
         }
         if name.starts_with("manager-console-hover") {
             // A box-position check alone misses a left-aligned arrow inside
