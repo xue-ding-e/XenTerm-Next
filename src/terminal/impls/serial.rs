@@ -167,13 +167,16 @@ async fn run_serial(
     let reader_events = events.clone();
     let reader_handle = std::thread::spawn(move || {
         let mut port = port;
+        // Keep split UTF-8 characters intact without changing the serial
+        // line's raw outbound bytes or its configured hardware settings.
+        let mut decoder = crate::terminal::TerminalEncoding::new("UTF-8");
         let mut buf = [0u8; 4096];
         while reader_running.load(Ordering::Relaxed) {
             match port.read(&mut buf) {
                 Ok(0) => {}
                 Ok(n) => {
-                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                    if reader_events.send(SessionEvent::Output(text)).is_err() {
+                    let text = decoder.decode(&buf[..n]);
+                    if !text.is_empty() && reader_events.send(SessionEvent::Output(text)).is_err() {
                         break;
                     }
                 }

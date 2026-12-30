@@ -177,6 +177,9 @@ async fn run_telnet(
 
     let mut state = TnState::Data;
     let mut buf = [0u8; 4096];
+    // Strip the protocol bytes before character decoding. A multibyte
+    // character may be split around a negotiation or across TCP reads.
+    let mut codec = crate::terminal::TerminalEncoding::new(&session.encoding);
 
     loop {
         tokio::select! {
@@ -186,8 +189,9 @@ async fn run_telnet(
                         // Never log keystroke bytes — they can be passwords (#15).
                         tracing::debug!("telnet write len={} bytes", bytes.len());
                         // Escape IAC (0xFF) in user data per RFC 854.
-                        let mut out = Vec::with_capacity(bytes.len());
-                        for b in bytes {
+                        let encoded = codec.encode(&bytes);
+                        let mut out = Vec::with_capacity(encoded.len());
+                        for b in encoded {
                             out.push(b);
                             if b == IAC { out.push(IAC); }
                         }
@@ -226,8 +230,10 @@ async fn run_telnet(
                             let _ = wr.flush().await;
                         }
                         if !data.is_empty() {
-                            let text = String::from_utf8_lossy(&data).into_owned();
-                            let _ = events.send(SessionEvent::Output(text));
+                            let text = codec.decode(&data);
+                            if !text.is_empty() {
+                                let _ = events.send(SessionEvent::Output(text));
+                            }
                         }
                     }
                     Err(e) => {
@@ -342,6 +348,26 @@ mod tests {
         let (state, data) = drain(&input);
         assert!(matches!(state, TnState::Data));
         assert_eq!(data, b"x");
+    }
+
+    #[test]
+    fn telnet_keeps_characters_split_across_negotiation_and_reads() {
+        for label in ["GBK", "UTF-8"] {
+            let mut codec = crate::terminal::TerminalEncoding::new(label);
+            let encoded = codec.encode("中文".as_bytes());
+            let mut state = TnState::Data;
+            let mut replies = Vec::new();
+            let mut output = String::new();
+            for byte in [encoded[0], IAC, WILL, OPT_ECHO].into_iter()
+                .chain(encoded[1..].iter().copied())
+            {
+                let mut data = Vec::new();
+                process_incoming(&[byte], &mut state, &mut data, &mut replies);
+                output.push_str(&codec.decode(&data));
+            }
+            assert_eq!(output, "中文");
+            assert_eq!(replies, [IAC, DO, OPT_ECHO]);
+        }
     }
 
     #[test]

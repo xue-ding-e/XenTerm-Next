@@ -24,6 +24,8 @@ mod workspace;
 
 #[cfg(test)]
 mod ssh_e2e;
+#[cfg(test)]
+mod telnet_e2e;
 #[cfg(all(test, feature = "remote-desktop"))]
 mod vnc_e2e;
 #[cfg(test)]
