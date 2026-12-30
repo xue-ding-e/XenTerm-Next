@@ -10,9 +10,9 @@ name: CI
 
 on:
   push:
-    paths: ["AGENTS.md", "README.md", "README.zh.md", "CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md", "docs/**", "scripts/local-runtime.ps1", "scripts/clean-local.ps1", "tests/local_runtime_test.ps1", "tests/local_cleanup_test.ps1", "vendor/russh-0.61.2/**", "Cargo.toml", "Cargo.lock", "build.rs", "scripts/version.sh", "tests/version_metadata_test.py", "tests/version_build_test.py", "tests/sftp_interaction*.py", "src/**", "tests/*_e2e.py", "tests/tls_proxy_fixture.py", "assets/install-linux.sh", "tests/install_linux_test.py", "wix/**", "packaging/macos/**", "tests/windows_installer*", "tests/macos_installer*", "tests/release_workflow_test.py", ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/next-beta.yml", ".github/workflows/next-beta-build.yml", "scripts/next_beta*.py", "scripts/packaging_version.py", "tests/test_packaging_version.py", "tests/next_beta*.py", "scripts/*next_gpui_msi*", "scripts/install-wix.ps1", "scripts/gpui_msi_*", "scripts/initialize_gpui_test_profile.ps1", "tests/test_next_gpui_msi.py", "tests/test_gpui*", "tests/fixtures/gpui-heat-component-group.wxs"]
+    paths: ["AGENTS.md", "README.md", "README.zh.md", "CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md", "docs/**", "scripts/local-runtime.ps1", "scripts/clean-local.ps1", "tests/local_runtime_test.ps1", "tests/local_cleanup_test.ps1", "vendor/russh-0.61.2/**", "Cargo.toml", "Cargo.lock", "build.rs", "scripts/version.sh", "tests/version_metadata_test.py", "tests/version_build_test.py", "tests/sftp_interaction*.py", "src/**", "tools/rdp-client/**", "tests/rune_native*.py", "tests/rune_ssh_fixture.py", "tests/*_e2e.py", "tests/tls_proxy_fixture.py", "assets/install-linux.sh", "tests/install_linux_test.py", "wix/**", "packaging/macos/**", "tests/windows_installer*", "tests/macos_installer*", "tests/release_workflow_test.py", ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/next-beta.yml", ".github/workflows/next-beta-build.yml", "scripts/next_beta*.py", "scripts/packaging_version.py", "tests/test_packaging_version.py", "tests/next_beta*.py", "scripts/*next_gpui_msi*", "scripts/install-wix.ps1", "scripts/gpui_msi_*", "scripts/initialize_gpui_test_profile.ps1", "tests/test_next_gpui_msi.py", "tests/test_gpui*", "tests/fixtures/gpui-heat-component-group.wxs"]
   pull_request:
-    paths: ["AGENTS.md", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md", "docs/**", "scripts/local-runtime.ps1", "scripts/clean-local.ps1", "tests/local_runtime_test.ps1", "tests/local_cleanup_test.ps1", "vendor/russh-0.61.2/**", "Cargo.toml", "Cargo.lock", "build.rs", "scripts/version.sh", "tests/version_metadata_test.py", "tests/version_build_test.py", "tests/sftp_interaction*.py", "src/**", "tests/*_e2e.py", "tests/tls_proxy_fixture.py", "assets/install-linux.sh", "tests/install_linux_test.py", "wix/**", "packaging/macos/**", "tests/windows_installer*", "tests/macos_installer*", "tests/release_workflow_test.py", ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/next-beta.yml", ".github/workflows/next-beta-build.yml", "scripts/next_beta*.py", "scripts/packaging_version.py", "tests/test_packaging_version.py", "tests/next_beta*.py", "scripts/*next_gpui_msi*", "scripts/install-wix.ps1", "scripts/gpui_msi_*", "scripts/initialize_gpui_test_profile.ps1", "tests/test_next_gpui_msi.py", "tests/test_gpui*", "tests/fixtures/gpui-heat-component-group.wxs"]
+    paths: ["AGENTS.md", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md", "docs/**", "scripts/local-runtime.ps1", "scripts/clean-local.ps1", "tests/local_runtime_test.ps1", "tests/local_cleanup_test.ps1", "vendor/russh-0.61.2/**", "Cargo.toml", "Cargo.lock", "build.rs", "scripts/version.sh", "tests/version_metadata_test.py", "tests/version_build_test.py", "tests/sftp_interaction*.py", "src/**", "tools/rdp-client/**", "tests/rune_native*.py", "tests/rune_ssh_fixture.py", "tests/*_e2e.py", "tests/tls_proxy_fixture.py", "assets/install-linux.sh", "tests/install_linux_test.py", "wix/**", "packaging/macos/**", "tests/windows_installer*", "tests/macos_installer*", "tests/release_workflow_test.py", ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/next-beta.yml", ".github/workflows/next-beta-build.yml", "scripts/next_beta*.py", "scripts/packaging_version.py", "tests/test_packaging_version.py", "tests/next_beta*.py", "scripts/*next_gpui_msi*", "scripts/install-wix.ps1", "scripts/gpui_msi_*", "scripts/initialize_gpui_test_profile.ps1", "tests/test_next_gpui_msi.py", "tests/test_gpui*", "tests/fixtures/gpui-heat-component-group.wxs"]
   workflow_dispatch:
 
 permissions:
@@ -63,7 +63,7 @@ jobs:
             libfontconfig1-dev libfreetype6-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libgl1-mesa-dev libegl1-mesa-dev libgtk-3-dev libudev-dev
+            libgl1-mesa-dev libegl1-mesa-dev libgtk-3-dev libudev-dev libssl-dev
       # Pin the verified Linux GUI toolchain; this is not a minimum-version claim.
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
@@ -103,6 +103,17 @@ jobs:
           set -euo pipefail
           cargo test --locked --features rune-ui,remote-mcp --target ${{ matrix.target }} --jobs 2 --bin xenterm rune_ui::manager::menus::export_tests::gui_export_ -- --test-threads=1 2>&1 | tee rune-export-test.log
           grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored;' rune-export-test.log
+      # The helper has its own workspace and lockfile. A root cargo test or
+      # a successful pipe greeting cannot validate its IronRDP login config.
+      - name: Test IronRDP helper and strict login configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path tools/rdp-client/Cargo.toml \
+            --target ${{ matrix.target }} --target-dir target/rdp-worker --jobs 2 -- \
+            --test-threads=1 2>&1 | tee rune-rdp-test.log
+          grep -F 'test transport::tests::desktop_request_builds_a_real_strict_nla_config ...' rune-rdp-test.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' rune-rdp-test.log
       - name: Preserve Rune desktop evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -112,6 +123,7 @@ jobs:
             rune-ui-test.log
             rune-tree-test.log
             rune-export-test.log
+            rune-rdp-test.log
           if-no-files-found: ignore
           retention-days: 14
 
