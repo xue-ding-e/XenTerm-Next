@@ -180,21 +180,7 @@ impl State {
         }
     }
 
-    fn files_download(&mut self, path: &str) {
-        let local = local_download_dir(&self.store.borrow());
-        let Some(view) = self.active_sftp_view_mut() else {
-            return;
-        };
-        let job = view.browser.transfer_queue_mut().enqueue_download(
-            path,
-            &local,
-            DownloadConflict::KeepBoth,
-        );
-        if let Some(handle) = self.active_sftp_handle() {
-            handle.download(path.into(), local, DownloadConflict::KeepBoth);
-        }
-        self.status = format!("{} {job}", t("已加入下载队列", "Download queued"));
-    }
+
 }
 
 fn location(view: &SftpTabState, kit: &Kit, tab: &str, width: f32) -> El {
@@ -690,6 +676,8 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
         ));
     };
     let tab = state.selected.as_deref().unwrap_or_default();
+    let drop_owner = state.active_aux().map(|a| a.generation);
+    let drop_directory = view.path.clone();
     panel = panel
         .accepts_files({
             let ready = !view.path.is_empty();
@@ -706,7 +694,13 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
             }
             .into();
         })
-        .on_drop_files(|s: &mut State, files, _| s.upload_sftp_files(files))
+        .on_drop_files(move |s: &mut State, files, _| {
+            if drop_owner.is_some() && drop_owner == s.active_aux().map(|a| a.generation)
+                && s.active_sftp_view().is_some_and(|v| v.path == drop_directory)
+            {
+                s.upload_sftp_files(files);
+            }
+        })
         .child(location(view, kit, tab, inner))
         .child(toolbar::bar(view, kit, tab, inner));
     if view.ui.searching {
@@ -737,26 +731,8 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
     if !jobs.is_empty() {
         panel = panel.child(transfers::queue(view, kit, tab, jobs));
     }
-    let count = if jobs.is_empty() {
-        view.browser.transfer_queue().jobs().len()
-    } else {
-        0
-    };
-    if count > 0 || !view.status.is_empty() {
-        let status = if count == 0 {
-            view.status.clone()
-        } else {
-            let unit = if count == 1 {
-                t("个传输", "transfer")
-            } else {
-                t("个传输", "transfers")
-            };
-            if view.status.is_empty() {
-                format!("{count} {unit}")
-            } else {
-                format!("{count} {unit} · {}", view.status)
-            }
-        };
+    if !view.status.is_empty() {
+        let status = view.status.clone();
         panel = panel.child(
             row()
                 .key("sftp-status")

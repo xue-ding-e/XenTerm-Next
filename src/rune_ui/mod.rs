@@ -414,39 +414,6 @@ impl State {
         }
     }
 
-    fn upload_sftp_files(&mut self, files: &[std::path::PathBuf]) {
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
-        let Some(remote_dir) = self.sftp_views.get(&id).map(|view| view.path.clone()) else {
-            return;
-        };
-        if files.is_empty() || !self.sftp_handles.contains_key(&id) {
-            return;
-        }
-        let mut jobs = Vec::new();
-        if let Some(view) = self.sftp_views.get_mut(&id) {
-            for file in files {
-                jobs.push((
-                    file.clone(),
-                    view.browser
-                        .transfer_queue_mut()
-                        .enqueue_upload(file, &remote_dir),
-                ));
-            }
-            view.status = if is_en() {
-                format!("Uploads queued · {}", jobs.len())
-            } else {
-                format!("已加入 {} 个上传任务", jobs.len())
-            };
-        }
-        if let Some(handle) = self.sftp_handles.get(&id) {
-            for (file, _) in &jobs {
-                handle.upload(file.clone(), remote_dir.clone());
-            }
-        }
-    }
-
     fn resize_terminal_tab(&mut self, id: &str, width: f32, height: f32, metrics: TerminalMetrics) {
         if !self.term_buffers.contains_key(id) {
             return;
@@ -937,21 +904,16 @@ impl State {
                 state,
                 msg,
             } => {
-                self.sftp_views
-                    .entry(tab_id.to_string())
-                    .or_default()
-                    .transfers
-                    .insert(
-                        id,
-                        SftpTransferView {
-                            name,
-                            is_upload,
-                            transferred,
-                            total,
-                            state,
-                            msg,
-                        },
-                    );
+                if let Some(view) = self.sftp_views.get_mut(tab_id) {
+                    let refresh = view.receive_transfer(id, SftpTransferView {
+                        name, is_upload, transferred, total, state, msg,
+                    });
+                    if refresh {
+                        if let Some(handle) = self.sftp_handles.get(tab_id) {
+                            handle.list_dir(view.path.clone());
+                        }
+                    }
+                }
             }
             SessionEvent::TunnelUpdate(tunnels) => {
                 let aux = self.session_aux.entry(tab_id.to_string()).or_default();

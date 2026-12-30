@@ -305,6 +305,10 @@ fn real_ssh_pty_cursor_and_resize() {
     let (_peer, s) = start_peer(directory.path());
     let mut store = ConfigStore::load().unwrap();
     assert!(store.sessions().is_empty());
+    let downloads = directory.path().join("downloads");
+    std::fs::create_dir(&downloads).unwrap();
+    store.cache.download_dir = downloads.to_string_lossy().into_owned();
+    store.save().unwrap();
     let mut second = s.clone();
     second.id = SECOND.into();
     second.name = "SSH · Second PTY".into();
@@ -466,6 +470,19 @@ fn real_ssh_pty_cursor_and_resize() {
     }
     check_sftp_round_trip(&mut rt);
     check_two_terminals(&mut rt, &gpu, &mut renderer, &out);
+    check_sftp_files(&mut rt, directory.path(), &downloads);
+    let target = Offscreen::new(&gpu.device, 1920, 1113);
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    image::save_buffer(
+        out.join("sftp-e2e-queue.png"),
+        &target.read(&gpu.device),
+        1920,
+        1113,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
     click(&mut rt, "terminal-surface");
     assert!(rt.state.layout.terminal_focus);
     type_keys(&mut rt, "exit");
@@ -577,6 +594,99 @@ fn check_two_terminals(
     eprintln!("Two SSH PTYs: input, draft, search, caret, SFTP and foreground close: OK");
 }
 
+fn check_sftp_files(rt: &mut Runtime<State>, root: &std::path::Path, downloads: &std::path::Path) {
+    use crate::sftp::browser_state::TransferState;
+    use std::fs;
+    const NAME: &str = "验证数据.bin";
+    let original: Vec<u8> = (0..=u8::MAX).cycle().take(256 * 1025).collect();
+    let local = root.join(NAME);
+    let kept = downloads.join(NAME);
+    fs::write(&local, &original).unwrap();
+    fs::write(&kept, b"existing local file").unwrap();
+    assert_eq!(
+        std::path::Path::new(rt.state.store.borrow().download_dir()),
+        downloads
+    );
+
+    let drop = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find("sftp-panel").unwrap();
+        rt.drop_files(vec![local.clone()], Some((x, y)));
+        rt.frame(1. / 60.);
+    };
+    // The peer rejects only the first exclusive create. The retry button
+    // must dispatch the original request under a new attempt identifier.
+    drop(rt);
+    until_runtime(rt, "retryable SFTP upload", |r| {
+        r.find("sftp-retry-transfer-1").is_some()
+    });
+    click(rt, "sftp-retry-transfer-1");
+    until(rt, "exclusive upload and destination listing", |s| {
+        let v = &s.sftp_views[ID];
+        v.transfers
+            .get("transfer-1")
+            .is_some_and(|j| j.state == 1 && j.transferred == original.len() as u64)
+            && matches!(v.entries.as_slice(), [e] if e.name == NAME && e.size == original.len() as u64)
+    });
+    let queue = rt.state.sftp_views[ID].browser.transfer_queue();
+    assert_eq!(queue.jobs().len(), 1);
+    assert_eq!(queue.jobs()[0].attempts, 2);
+    assert_eq!(queue.jobs()[0].state, TransferState::Succeeded);
+    fs::write(&local, b"must not overwrite").unwrap();
+    drop(rt);
+    until(rt, "refuse duplicate upload", |s| {
+        s.sftp_views[ID]
+            .transfers
+            .get("transfer-2")
+            .is_some_and(|j| j.state == 2)
+    });
+    sftp_menu_action(rt, &format!("/{NAME}"), t("下载", "Download"));
+    until(rt, "download under a fresh local name", |s| {
+        s.sftp_views[ID]
+            .transfers
+            .get("transfer-3")
+            .is_some_and(|j| !j.is_upload && j.state == 1)
+    });
+    assert_eq!(
+        rt.state.sftp_views[ID].transfers["transfer-3"].name,
+        "验证数据 (1).bin"
+    );
+    sftp_menu_action(rt, &format!("/{NAME}"), t("下载", "Download"));
+    until_runtime(rt, "cancellable transfer", |r| {
+        r.find("sftp-cancel-transfer-4").is_some()
+    });
+    click(rt, "sftp-cancel-transfer-4");
+    until(rt, "worker acknowledged cancellation", |s| {
+        s.sftp_views[ID]
+            .browser
+            .transfer_queue()
+            .job("transfer-4")
+            .is_some_and(|job| job.state == TransferState::Cancelled)
+    });
+    let copies: Vec<_> = fs::read_dir(downloads)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|file| file != &kept)
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(fs::read(&kept).unwrap(), b"existing local file");
+    assert!(
+        fs::read(&copies[0]).unwrap() == original,
+        "downloaded bytes changed"
+    );
+    assert_eq!(
+        rt.state.sftp_views[ID]
+            .browser
+            .transfer_queue()
+            .pending()
+            .count(),
+        0
+    );
+    eprintln!(
+        "SFTP drop, retry, no overwrite, keep both, cancel, partial cleanup and compare {} bytes: OK",
+        original.len()
+    );
+}
+
 fn sftp_menu_action(rt: &mut Runtime<State>, path: &str, label: &str) {
     let menu = format!("sftp-actions-{ID}:{path}");
     click(rt, &format!("{menu}-trigger"));
@@ -597,7 +707,9 @@ fn sftp_menu_action(rt: &mut Runtime<State>, path: &str, label: &str) {
     rt.frame(1. / 60.);
     rt.settle_all();
     rt.frame(1. / 60.);
-    assert!(rt.find("file-action-submit").is_some());
+    if label != t("下载", "Download") {
+        assert!(rt.find("file-action-submit").is_some());
+    }
 }
 
 fn append_remote_text(rt: &mut Runtime<State>, path: &str, original: &str, suffix: &str) {

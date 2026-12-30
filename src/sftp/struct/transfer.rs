@@ -23,6 +23,9 @@ pub enum SftpCommand {
     ToggleTreeNode(String),
     /// Download a remote file to a local directory.
     Download {
+        /// Existing clients leave this unset. A queued file uses its own
+        /// per-attempt ID for progress updates and cancellation.
+        transfer_id: Option<String>,
         remote: String,
         local_dir: String,
         conflict: DownloadConflict,
@@ -47,6 +50,12 @@ pub enum SftpCommand {
     /// and editor paths, this never recurses, follows a local link or overwrites.
     UploadDropped {
         locals: Vec<PathBuf>,
+        remote_dir: String,
+    },
+    /// One item in a UI-owned queue. Always use the exclusive-create path.
+    UploadQueued {
+        transfer_id: String,
+        local: PathBuf,
         remote_dir: String,
     },
     /// Re-upload an externally edited temp file to its exact original path.

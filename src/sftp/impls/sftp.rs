@@ -36,6 +36,7 @@ use super::transfer::{DownloadConflict, SftpAutomationOperation, SftpCommand, Sf
 
 #[path = "drop_upload.rs"]
 mod drop_upload;
+pub(crate) use drop_upload::MAX_QUEUED_UPLOADS;
 
 impl SftpHandle {
     pub fn list_dir(&self, path: String) {
@@ -46,6 +47,7 @@ impl SftpHandle {
     }
     pub fn download(&self, remote: String, local_dir: String, conflict: DownloadConflict) {
         let _ = self.commands.send(SftpCommand::Download {
+            transfer_id: None,
             remote,
             local_dir,
             conflict,
@@ -162,6 +164,7 @@ pub(crate) fn start_download(
             };
             if commands
                 .send(SftpCommand::Download {
+                    transfer_id: None,
                     remote,
                     local_dir: dir.clone(),
                     conflict,
@@ -658,6 +661,7 @@ async fn run_sftp(
             }
 
             SftpCommand::Download {
+                transfer_id,
                 remote,
                 local_dir,
                 conflict,
@@ -669,7 +673,7 @@ async fn run_sftp(
                 let events = events.clone();
                 // Register a cancel flag up-front under the file id, so a
                 // CancelTransfer arriving mid-download can flip it (#100).
-                let file_id = Uuid::new_v4().to_string();
+                let file_id = transfer_id.unwrap_or_else(|| Uuid::new_v4().to_string());
                 let cancel = Arc::new(AtomicBool::new(false));
                 cancels
                     .lock()
@@ -727,11 +731,7 @@ async fn run_sftp(
                         // device name to write outside the chosen dir or hit a device.
                         let filename = sanitize_filename(&base_name(&remote));
                         let requested = download_target_path(&remote, &local_dir);
-                        let local_path = match conflict {
-                            DownloadConflict::Replace => requested,
-                            DownloadConflict::KeepBoth => available_download_path(&requested),
-                        };
-                        let local_path_text = local_path.to_string_lossy().to_string();
+                        let local_path_text = requested.to_string_lossy().to_string();
                         let id = file_id.clone();
                         let _ = events.send(SessionEvent::SftpStatus(format!(
                             "{} {}...",
@@ -742,6 +742,7 @@ async fn run_sftp(
                             &handle,
                             &remote,
                             &local_path_text,
+                            conflict,
                             &filename,
                             &id,
                             &events,
@@ -843,7 +844,7 @@ async fn run_sftp(
                         if st != 0 {
                             return Err(anyhow!(t("远端 tar 打包失败", "remote tar failed")));
                         }
-                        download_impl(&handle, &tmp, &local_path, &arc_name, &id, &events, &cancel)
+                        download_impl(&handle, &tmp, &local_path, DownloadConflict::Replace, &arc_name, &id, &events, &cancel)
                             .await
                     }
                     .await;
@@ -886,7 +887,17 @@ async fn run_sftp(
 
             SftpCommand::UploadDropped { locals, remote_dir } => {
                 dropped.enqueue(
-                    locals,
+                    locals.into_iter().map(|path| (Uuid::new_v4().to_string(), path)).collect(),
+                    remote_dir,
+                    handle.clone(),
+                    events.clone(),
+                    cancels.clone(),
+                );
+            }
+
+            SftpCommand::UploadQueued { transfer_id, local, remote_dir } => {
+                dropped.enqueue(
+                    vec![(transfer_id, local)],
                     remote_dir,
                     handle.clone(),
                     events.clone(),
@@ -1327,7 +1338,7 @@ async fn run_sftp(
                 let xid = Uuid::new_v4().to_string();
                 let no_cancel = Arc::new(AtomicBool::new(false));
                 match download_impl(
-                    &handle, &remote, &local_str, &filename, &xid, &events, &no_cancel,
+                    &handle, &remote, &local_str, DownloadConflict::Replace, &filename, &xid, &events, &no_cancel,
                 )
                 .await
                 {
@@ -1850,27 +1861,33 @@ pub(crate) fn choose_download_conflict(remote: &str, local_dir: &str) -> Option<
     }
 }
 
-fn available_download_path(requested: &Path) -> PathBuf {
-    if !requested.exists() {
-        return requested.to_path_buf();
+// KeepBoth claims the chosen name at creation. A preflight exists() check
+// followed by File::create would let two queued downloads truncate each other.
+async fn open_download_file(
+    requested: &Path,
+    conflict: DownloadConflict,
+) -> std::io::Result<(tokio::fs::File, PathBuf)> {
+    if conflict == DownloadConflict::Replace {
+        return Ok((tokio::fs::File::create(requested).await?, requested.to_owned()));
     }
     let parent = requested.parent().unwrap_or_else(|| Path::new(""));
-    let stem = requested
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("download");
-    let extension = requested.extension().and_then(|value| value.to_str());
-    for suffix in 1usize.. {
-        let name = match extension {
-            Some(extension) if !extension.is_empty() => format!("{stem} ({suffix}).{extension}"),
-            _ => format!("{stem} ({suffix})"),
-        };
-        let candidate = parent.join(name);
-        if !candidate.exists() {
-            return candidate;
+    let stem = requested.file_stem().and_then(|v| v.to_str()).unwrap_or("download");
+    let extension = requested.extension().and_then(|v| v.to_str());
+    let mut candidate = requested.to_owned();
+    for suffix in 1u64.. {
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&candidate).await {
+            Ok(file) => return Ok((file, candidate)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let next = match extension {
+                    Some(ext) if !ext.is_empty() => format!("{stem} ({suffix}).{ext}"),
+                    _ => format!("{stem} ({suffix})"),
+                };
+                candidate = parent.join(next);
+            }
+            Err(err) => return Err(err),
         }
     }
-    unreachable!("an unused download filename suffix must exist")
+    unreachable!("exhausted numbered download names")
 }
 
 /// Watch a downloaded temp file and re-upload it to the remote whenever it
@@ -1950,7 +1967,7 @@ async fn stage_remote_for_copy(
         }
     } else {
         let local = local_path.to_string_lossy().to_string();
-        download_impl(handle, remote, &local, &name, &id, events, &no_cancel).await?;
+        download_impl(handle, remote, &local, DownloadConflict::Replace, &name, &id, events, &no_cancel).await?;
     }
 
     Ok((local_path, cleanup_root))
@@ -2057,6 +2074,7 @@ async fn download_impl(
     handle: &client::Handle<SftpClientHandler>,
     remote: &str,
     local: &str,
+    conflict: DownloadConflict,
     name: &str,
     id: &str,
     events: &UnboundedSender<SessionEvent>,
@@ -2091,10 +2109,14 @@ async fn download_impl(
         .await
         .with_context(|| format!("open remote {remote}"))?
         .handle;
-    let mut local_file = tokio::fs::File::create(local)
+    let (mut local_file, local) = open_download_file(Path::new(local), conflict)
         .await
         .with_context(|| format!("create local {local}"))?;
-
+    let name = if conflict == DownloadConflict::KeepBoth {
+        local.file_name().and_then(|v| v.to_str()).unwrap_or(name)
+    } else {
+        name
+    };
     emit_transfer(events, id, name, false, 0, total, 0, "");
 
     let mut done: u64 = 0;
@@ -2200,12 +2222,12 @@ async fn download_impl(
 
     if let Some(e) = err {
         drop(local_file);
-        let _ = tokio::fs::remove_file(local).await;
+        let _ = tokio::fs::remove_file(&local).await;
         return Err(e);
     }
     if cancelled {
         drop(local_file);
-        let _ = tokio::fs::remove_file(local).await;
+        let _ = tokio::fs::remove_file(&local).await;
         emit_transfer(
             events,
             id,
@@ -2259,6 +2281,7 @@ async fn download_dir(
                     handle,
                     &entry.full_path,
                     &lpath,
+                    DownloadConflict::Replace,
                     &fname,
                     &id,
                     events,
@@ -2540,7 +2563,7 @@ const _: fn() = || {
 #[cfg(test)]
 mod sanitize_tests {
     use super::{
-        available_download_path, choose_download_conflict, download_target_path,
+        choose_download_conflict, download_target_path, open_download_file,
         external_edit_local_name, sanitize_filename, validate_editor_text, DownloadConflict,
         EditorTextRejection, MAX_BUILTIN_EDITOR_BYTES, MAX_BUILTIN_EDITOR_LINES,
         MAX_BUILTIN_EDITOR_LINE_BYTES,
@@ -2639,21 +2662,25 @@ mod sanitize_tests {
         );
     }
 
-    #[test]
-    fn keep_both_uses_the_first_available_numbered_name() {
-        let dir =
-            std::env::temp_dir().join(format!("xenterm-download-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let requested = download_target_path("/remote/report.txt", dir.to_str().unwrap());
+    #[tokio::test]
+    async fn keep_both_claims_distinct_numbered_files_for_simultaneous_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let requested = download_target_path("/remote/report.txt", dir.path().to_str().unwrap());
         std::fs::write(&requested, b"old").unwrap();
-        std::fs::write(dir.join("report (1).txt"), b"older").unwrap();
-
-        assert_eq!(
-            available_download_path(&requested),
-            dir.join("report (2).txt")
+        let previous = dir.path().join("report (1).txt");
+        std::fs::write(&previous, b"older").unwrap();
+        let (a, b) = tokio::join!(
+            open_download_file(&requested, DownloadConflict::KeepBoth),
+            open_download_file(&requested, DownloadConflict::KeepBoth),
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
+        let (a_file, a_path) = a.unwrap();
+        let (b_file, b_path) = b.unwrap();
+        let mut names = [a_path, b_path];
+        names.sort();
+        assert_eq!(names, [dir.path().join("report (2).txt"), dir.path().join("report (3).txt")]);
+        assert_eq!(std::fs::read(&requested).unwrap(), b"old");
+        assert_eq!(std::fs::read(&previous).unwrap(), b"older");
+        drop((a_file, b_file));
     }
 
     #[test]

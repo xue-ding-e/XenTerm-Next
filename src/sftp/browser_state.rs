@@ -88,6 +88,7 @@ impl TransferRequest {
                 local_dir,
                 conflict,
             } => SftpCommand::Download {
+                transfer_id: None,
                 remote: remote.clone(),
                 local_dir: local_dir.to_string_lossy().into_owned(),
                 conflict: *conflict,
@@ -121,6 +122,28 @@ pub struct TransferJob {
 }
 
 impl TransferJob {
+    /// A retry keeps the UI row but cannot consume an old worker's final
+    /// update, or have its cancellation token removed by the previous task.
+    pub fn attempt_id(&self) -> String {
+        format!("{}:{}", self.id, self.attempts)
+    }
+
+    pub fn queued_command(&self) -> SftpCommand {
+        match &self.request {
+            TransferRequest::Upload { local, remote_dir } => SftpCommand::UploadQueued {
+                transfer_id: self.attempt_id(),
+                local: local.clone(),
+                remote_dir: remote_dir.clone(),
+            },
+            TransferRequest::Download { remote, local_dir, conflict } => SftpCommand::Download {
+                transfer_id: Some(self.attempt_id()),
+                remote: remote.clone(),
+                local_dir: local_dir.to_string_lossy().into_owned(),
+                conflict: *conflict,
+            },
+        }
+    }
+
     pub fn can_retry(&self) -> bool {
         self.state == TransferState::Failed
     }
@@ -268,6 +291,10 @@ impl TransferQueue {
         self.jobs
             .iter()
             .filter(|job| matches!(job.state, TransferState::Queued | TransferState::Running))
+    }
+
+    pub fn clear_finished(&mut self) {
+        self.jobs.retain(|job| !job.is_finished());
     }
 
     fn find_mut(&mut self, id: &str) -> Result<&mut TransferJob, TransferTransitionError> {
@@ -582,6 +609,7 @@ mod tests {
             TransferRequest::download("/tmp/../var/a", "C:\\downloads", DownloadConflict::Replace);
         match download.to_worker_command() {
             SftpCommand::Download {
+                transfer_id: None,
                 remote,
                 local_dir,
                 conflict,

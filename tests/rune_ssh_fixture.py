@@ -25,6 +25,17 @@ BANNER = b"Welcome to the isolated Rune SSH fixture\r\n\r\n"
 
 ORIGINAL = "/fixture.txt"
 RENAMED = "/renamed.txt"
+BINARY = "/验证数据.bin"
+
+
+class Storage:
+    """One in-memory target per SSH transport, shared by transfer channels."""
+    def __init__(self):
+        self.path = ORIGINAL
+        self.content = b"fixture\n"
+        self.fail_open_once = True
+        self.downloads = 0
+        self.lock = threading.Lock()
 
 
 class FixtureWriter(paramiko.SFTPHandle):
@@ -33,7 +44,8 @@ class FixtureWriter(paramiko.SFTPHandle):
     def __init__(self, flags, files):
         super().__init__(flags)
         self.files = files
-        self.expected = b"fixture\nsaved" + (b"!" if files.path == RENAMED else b"")
+        self.expected = (bytes(range(256)) * 1025 if files.path == BINARY else
+                         b"fixture\nsaved" + (b"!" if files.path == RENAMED else b""))
         files.content = b""
 
     def write(self, offset, data):
@@ -43,21 +55,29 @@ class FixtureWriter(paramiko.SFTPHandle):
         return paramiko.SFTP_OK
 
 
+class PausedReader(paramiko.SFTPHandle):
+    """Give the client a deterministic opportunity to cancel the second copy."""
+
+    def read(self, offset, length):
+        if offset == 0:
+            time.sleep(0.7)
+        return super().read(offset, length)
+
+
 class Files(paramiko.SFTPServerInterface):
     def __init__(self, server):
         super().__init__(server)
-        self.path = ORIGINAL
-        self.content = b"fixture\n"
+        self.storage = server.storage
 
     def canonicalize(self, path):
         if path in ("", ".", "/"):
             return "/"
-        return path if path in (ORIGINAL, RENAMED) else "/invalid"
+        return path if path in (ORIGINAL, RENAMED, BINARY) else "/invalid"
 
     def list_folder(self, path):
         if path not in (".", "/"):
             return paramiko.SFTP_NO_SUCH_FILE
-        return [self.stat(self.path)] if self.path else []
+        return [self.stat(self.storage.path)] if self.storage.path else []
 
     def stat(self, path):
         item = paramiko.SFTPAttributes()
@@ -65,10 +85,10 @@ class Files(paramiko.SFTPServerInterface):
         item.st_atime = item.st_mtime = 1
         if path in (".", "/"):
             item.st_mode = stat.S_IFDIR | 0o700
-        elif self.path and path == self.path:
+        elif self.storage.path and path == self.storage.path:
             item.filename = path[1:]
             item.st_mode = stat.S_IFREG | 0o600
-            item.st_size = len(self.content)
+            item.st_size = len(self.storage.content)
         else:
             return paramiko.SFTP_NO_SUCH_FILE
         return item
@@ -76,31 +96,45 @@ class Files(paramiko.SFTPServerInterface):
     lstat = stat
 
     def open(self, path, flags, attr):
-        if not self.path or path != self.path:
+        if path == BINARY and flags & (os.O_WRONLY | os.O_RDWR):
+            with self.storage.lock:
+                if not (flags & os.O_CREAT and flags & os.O_EXCL) or flags & os.O_TRUNC:
+                    return paramiko.SFTP_PERMISSION_DENIED
+                if self.storage.fail_open_once:
+                    self.storage.fail_open_once = False
+                    return paramiko.SFTP_FAILURE
+                if self.storage.path is not None:
+                    return paramiko.SFTP_PERMISSION_DENIED
+                self.storage.path = BINARY
+                return FixtureWriter(flags, self.storage)
+        if not self.storage.path or path != self.storage.path:
             return paramiko.SFTP_NO_SUCH_FILE
         if flags & (os.O_WRONLY | os.O_RDWR):
             if not flags & os.O_TRUNC or flags & os.O_APPEND:
                 return paramiko.SFTP_PERMISSION_DENIED
-            return FixtureWriter(flags, self)
-        handle = paramiko.SFTPHandle(flags)
-        handle.readfile = io.BytesIO(self.content)
+            return FixtureWriter(flags, self.storage)
+        if path == BINARY:
+            self.storage.downloads += 1
+        handle = (PausedReader(flags) if path == BINARY and self.storage.downloads == 2
+                  else paramiko.SFTPHandle(flags))
+        handle.readfile = io.BytesIO(self.storage.content)
         return handle
 
     def rename(self, oldpath, newpath):
-        if self.path != ORIGINAL or (oldpath, newpath) != (ORIGINAL, RENAMED):
+        if self.storage.path != ORIGINAL or (oldpath, newpath) != (ORIGINAL, RENAMED):
             return paramiko.SFTP_PERMISSION_DENIED
-        if self.content != b"fixture\nsaved":
+        if self.storage.content != b"fixture\nsaved":
             return paramiko.SFTP_FAILURE
-        self.path = RENAMED
+        self.storage.path = RENAMED
         return paramiko.SFTP_OK
 
     def remove(self, path):
-        if self.path != RENAMED or path != RENAMED:
+        if self.storage.path != RENAMED or path != RENAMED:
             return paramiko.SFTP_PERMISSION_DENIED
-        if self.content != b"fixture\nsaved!":
+        if self.storage.content != b"fixture\nsaved!":
             return paramiko.SFTP_FAILURE
-        self.path = None
-        self.content = b""
+        self.storage.path = None
+        self.storage.content = b""
         return paramiko.SFTP_OK
 
 
@@ -111,6 +145,7 @@ def width(text):
 
 class Server(paramiko.ServerInterface):
     def __init__(self, secret):
+        self.storage = Storage()
         self.secret = secret
         self.size = None
 

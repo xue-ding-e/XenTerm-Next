@@ -2,6 +2,8 @@ use super::super::SftpTransferView;
 use super::*;
 use std::collections::HashMap;
 
+mod lifecycle;
+
 type Jobs = HashMap<String, SftpTransferView>;
 
 #[cfg(test)]
@@ -55,8 +57,9 @@ fn bar(value: Option<f32>, kit: &Kit) -> El {
         .build(kit)
 }
 
-fn detail(job: &SftpTransferView, kit: &Kit) -> El {
+fn detail(job: &SftpTransferView, kit: &Kit, tab: &str, id: &str, tracked: bool) -> El {
     let phase = match (job.is_upload, job.state) {
+        (_, 4) => t("已取消", "Cancelled"),
         (true, 0) => t("上传中", "Uploading"),
         (true, 1) => t("上传已完成", "Uploaded"),
         (true, 2) => t("上传失败", "Upload failed"),
@@ -90,6 +93,26 @@ fn detail(job: &SftpTransferView, kit: &Kit) -> El {
             format_size(job.transferred)
         ),
     };
+    let control = (tracked && matches!(job.state, 0 | 2)).then(|| {
+        let retry = job.state == 2;
+        let (label, glyph, command) = if retry {
+            (t("重试", "Retry"), &icons::REFRESH, "retry")
+        } else {
+            (t("取消传输", "Cancel transfer"), &glyphs::CLOSE, "cancel")
+        };
+        let key = format!("sftp-{command}-{id}");
+        let (tab, id) = (tab.to_owned(), id.to_owned());
+        theme::icon_button(label, glyph)
+            .on_press(move |s: &mut State| {
+                if retry {
+                    s.dispatch_file_transfer(&tab, &id, true);
+                } else {
+                    s.cancel_file_transfer(&tab, &id);
+                }
+            })
+            .build(kit)
+            .key(key)
+    });
     let mut item = col()
         .w_full()
         .gap(4.)
@@ -121,7 +144,8 @@ fn detail(job: &SftpTransferView, kit: &Kit) -> El {
                         .shrink()
                         .truncate()
                         .help_when_truncated(bytes),
-                ),
+                )
+                .children(control),
         )
         .child(
             text(job.name.clone())
@@ -131,11 +155,12 @@ fn detail(job: &SftpTransferView, kit: &Kit) -> El {
                 .color(theme::ink()),
         );
     if job.state == 0 {
-        item = item.child(bar(progress.map(|v| v as f32), kit));
+        item = item.child(bar(progress.map(|v| v as f32), kit).key("progress"));
     }
     if !job.msg.is_empty() {
         item = item.child(
             text(job.msg.clone())
+                .key("message")
                 .w_full()
                 .wrap_anywhere()
                 .font(theme::ui(11., 400.))
@@ -151,6 +176,7 @@ pub(super) fn queue(view: &SftpTabState, kit: &Kit, tab: &str, jobs: &Jobs) -> E
     let failed = jobs.values().filter(|job| job.state == 2).count();
     let summary = format!("{} ({})", t("传输队列", "Transfers"), jobs.len());
     let mut header = row()
+        .key("sftp-transfers-toggle")
         .w_full()
         .h(TREE_ROW)
         .gap(6.)
@@ -222,7 +248,24 @@ pub(super) fn queue(view: &SftpTabState, kit: &Kit, tab: &str, jobs: &Jobs) -> E
         });
         let mut body = col().w_full().gap(4.).py(4.).pr(8.);
         for (id, job) in ordered {
-            body = body.child(detail(job, kit).key(format!("sftp-transfer-{id}")));
+            let tracked = view.browser.transfer_queue().job(id).is_some();
+            body =
+                body.child(detail(job, kit, tab, id, tracked).key(format!("sftp-transfer-{id}")));
+        }
+        if view.transfers.values().any(|j| matches!(j.state, 1 | 4)) {
+            body = body.child(
+                rune_kit::Button::new(t("清除已结束任务", "Clear finished"))
+                    .variant(rune_kit::ButtonVariant::Ghost)
+                    .on_press(|s: &mut State| {
+                        if let Some(view) = s.active_sftp_view_mut() {
+                            view.browser.transfer_queue_mut().clear_finished();
+                            view.transfers.retain(|_, j| !matches!(j.state, 1 | 4));
+                        }
+                    })
+                    .build(kit)
+                    .key("sftp-transfers-clear")
+                    .h(26.),
+            );
         }
         panel = panel.child(
             col()

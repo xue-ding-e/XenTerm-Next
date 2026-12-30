@@ -7,6 +7,8 @@ use tokio::sync::{Notify, Semaphore};
 mod policy;
 use policy::{destination, Reservations, MAX_DROPPED};
 
+pub(crate) const MAX_QUEUED_UPLOADS: usize = MAX_DROPPED;
+
 type Cancels = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
 type Notifications = Arc<Mutex<HashMap<String, (Arc<Notify>, Arc<AtomicBool>)>>>;
 
@@ -63,7 +65,7 @@ impl DropQueue {
 
     pub(super) fn enqueue(
         &self,
-        locals: Vec<PathBuf>,
+        locals: Vec<(String, PathBuf)>,
         remote_dir: String,
         handle: Arc<client::Handle<SftpClientHandler>>,
         events: UnboundedSender<SessionEvent>,
@@ -79,8 +81,7 @@ impl DropQueue {
             ));
             return;
         }
-        for local in locals {
-            let id = Uuid::new_v4().to_string();
+        for (id, local) in locals {
             let name = local
                 .file_name()
                 .unwrap_or_default()

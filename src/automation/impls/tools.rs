@@ -252,6 +252,7 @@ async fn download_file(arguments: &Value, frontend: Frontend) -> Result<Value> {
         session,
         jump,
         crate::sftp::SftpCommand::Download {
+            transfer_id: None,
             remote: remote_path.to_string(),
             local_dir: local_directory.to_string_lossy().into_owned(),
             conflict: crate::sftp::DownloadConflict::Replace,
