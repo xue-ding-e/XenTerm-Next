@@ -370,9 +370,9 @@ impl State {
         self.select(id.clone());
         self.workspace = Workspace::Terminal;
         self.status = if rdp {
-            "正在连接 RDP"
+            t("正在连接 RDP", "Connecting to RDP")
         } else {
-            "正在连接 VNC"
+            t("正在连接 VNC", "Connecting to VNC")
         }
         .into();
         let Some(app) = self.app_handle.clone() else {
@@ -422,7 +422,7 @@ impl State {
         match event {
             Output::Connected(_) => {
                 view.connected = true;
-                self.status = "远程桌面已连接".into();
+                self.status = t("远程桌面已连接", "Remote desktop connected").into();
             }
             Output::Frame(frame) => {
                 if let Some(pixels) = pixels(frame) {
@@ -444,7 +444,7 @@ impl State {
                     id.to_owned(),
                     view.last_error
                         .take()
-                        .unwrap_or_else(|| "远程桌面已断开".into()),
+                        .unwrap_or_else(|| t("远程桌面已断开", "Remote desktop disconnected").into()),
                 );
             }
             Output::Clipboard(text) => {
@@ -656,7 +656,7 @@ fn image_surface(view: &Desktop, frame: &rune::Pixels, width: f32, height: f32, 
     let mut image = el()
         .size(w, h)
         .key("terminal-surface")
-        .label("远程桌面画面")
+        .label(t("远程桌面画面", "Remote desktop display"))
         .pixels(frame)
         .focusable(true)
         .ime_cursor()
@@ -785,6 +785,7 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
             let (w, h) = frame.size();
             bar = bar.child(
                 text(format!("{w} × {h}"))
+                    .key("desktop-resolution")
                     .font(kit.ty.ui)
                     .color(quiet())
                     .min_w(0.)
@@ -805,8 +806,8 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
         t("切换为只读", "Switch to read-only")
     };
     bar = bar
-        .child(el().grow(1.))
-        .child(el().w(1.).h(20.).fill(boundary).a11y_hidden())
+        .child(el().key("desktop-spacer").grow(1.))
+        .child(el().key("desktop-divider").w(1.).h(20.).fill(boundary).a11y_hidden())
         .child(
             build_button(
                 tool(
@@ -823,6 +824,7 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
             .key("desktop-read-only"),
         );
     if width >= 555. && !view.rdp {
+        let generation = view.generation;
         bar = bar
             .child(
                 icon_tool(t("读取远端剪贴板", "Copy remote clipboard"), &glyphs::COPY)
@@ -837,7 +839,8 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
                             tx.copy(content.clone());
                         }
                     })
-                    .build(kit),
+                    .build(kit)
+                    .key("desktop-copy"),
             )
             .child(
                 icon_tool(
@@ -845,15 +848,21 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
                     &icons::SEND,
                 )
                 .disabled(read_only)
-                .on_press(|s: &mut State, tx: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     let id = s.selected.clone();
                     tx.read_clipboard(move |s: &mut State, data, _| {
-                        if s.selected == id && !data.text().is_empty() {
+                        // The tab ID can be reused during an async clipboard read.
+                        let current = s.selected.as_ref().and_then(|key| s.desktops.get(key));
+                        if s.selected == id
+                            && current.is_some_and(|d| d.generation == generation && d.connected)
+                            && !data.text().is_empty()
+                        {
                             s.send_desktop(Input::Clipboard(data.text().to_string()));
                         }
                     });
                 })
-                .build(kit),
+                .build(kit)
+                .key("desktop-send-clipboard"),
             );
     }
     if !view.rdp {
@@ -862,7 +871,8 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
                 .on_press(|s: &mut State| {
                     s.send_desktop(Input::Refresh);
                 })
-                .build(kit),
+                .build(kit)
+                .key("desktop-refresh"),
         );
     }
     bar.child(
@@ -875,7 +885,8 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
             &glyphs::FIT,
         )
         .on_press(move |_: &mut State, tx: &mut Tx| tx.set_full_screen(!full))
-        .build(kit),
+        .build(kit)
+        .key("desktop-fullscreen"),
     )
 }
 
@@ -916,7 +927,7 @@ pub(super) fn desktop_view(
                 .fill(Color::BLACK.alpha(0.7))
                 .child(text(reason).font(kit.ty.ui).color(ink()).wrap())
                 .child(
-                    action("重新连接")
+                    action(t("重新连接", "Reconnect"))
                         .on_press(State::connect_selected)
                         .build(kit),
                 ),
@@ -924,9 +935,9 @@ pub(super) fn desktop_view(
     } else if view.image.is_none() {
         surface = surface.center().child(
             text(if view.connected {
-                "正在等待远程画面…"
+                t("正在等待远程画面…", "Waiting for the remote screen…")
             } else {
-                "正在建立远程桌面连接…"
+                t("正在建立远程桌面连接…", "Connecting to the remote desktop…")
             })
             .font(kit.ty.ui)
             .color(quiet()),
