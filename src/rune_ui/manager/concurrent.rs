@@ -2,7 +2,7 @@
 //! and connecting to a target never write to a terminal.
 use super::*;
 use crate::session::protocol::SessionCommand;
-use rune::{icon, ScrollSpec};
+use rune::ScrollSpec;
 use rune_kit::{Dialog, ScrollBar, Select, SelectAppearance, SelectOption, TextArea};
 use uuid::Uuid;
 
@@ -17,6 +17,12 @@ pub(super) struct Console {
 struct Review {
     sessions: Vec<(String, Uuid)>,
     command: String,
+}
+
+impl Review {
+    fn matches(&self, input: &str, live: Option<&[(String, Uuid)]>) -> bool {
+        self.command == input && live == Some(self.sessions.as_slice())
+    }
 }
 
 pub(super) fn eligible(s: &SessionItem) -> bool {
@@ -75,8 +81,13 @@ impl State {
         self.selected = previous;
         self.show_manager();
         if let Some(d) = &mut self.manager.concurrent {
-            d.message = (!self.handles.contains_key(id))
-                .then(|| "连接未开始，请检查主机和跳板设置。".into());
+            d.message = (!self.handles.contains_key(id)).then(|| {
+                t(
+                    "连接未开始，请检查主机和跳板设置。",
+                    "Could not connect. Check host and jump host settings.",
+                )
+                .into()
+            });
         }
     }
 
@@ -109,10 +120,14 @@ impl State {
         };
         // Reconnection may have happened while the confirmation was on screen.
         // Never send to a replacement PTY or a different tab with the same name.
-        if review.command != d.input.text
-            || live_targets(self, &d).as_ref() != Some(&review.sessions)
-        {
-            d.message = Some("连接状态已变化，未发送命令。请重新核对目标。".into());
+        if !review.matches(&d.input.text, live_targets(self, &d).as_deref()) {
+            d.message = Some(
+                t(
+                    "连接状态已变化，未发送命令。请重新核对目标。",
+                    "Session changed. Nothing was sent. Review the targets again.",
+                )
+                .into(),
+            );
             self.manager.concurrent = Some(d);
             return;
         }
@@ -139,7 +154,13 @@ impl State {
         let count = review.sessions.len();
         self.manager.checked.clear();
         self.connection_table.reset_selection();
-        self.manager.show_notice(if count == delivered {
+        self.manager.show_notice(if is_en() {
+            if count == delivered {
+                format!("Input sent to all targets ({count}). Check each tab for output.")
+            } else {
+                format!("Sent to {delivered} of {count} terminals. Check each tab for disconnected sessions and output.")
+            }
+        } else if count == delivered {
             format!("已将输入提交到 {count} 个终端。请在各会话标签中查看输出。")
         } else {
             format!(
@@ -182,15 +203,15 @@ fn chooser(state: &State, d: &Console, kit: &Kit, popup: &mut Vec<El>) -> El {
         })
         .collect::<Vec<_>>();
     Select::options("concurrent-picker", &options)
-        .label("添加会话")
+        .label(t("添加会话", "Add session"))
         .placeholder(if options.is_empty() {
-            "没有其他可添加的连接"
+            t("没有其他可添加的连接", "No more sessions")
         } else {
-            "添加其他 SSH 或 Telnet 连接"
+            t("添加其他 SSH 或 Telnet 连接", "Add SSH or Telnet session")
         })
         .appearance(SelectAppearance::Field)
         .fill()
-        .open(d.chooser)
+        .open(d.chooser && !options.is_empty())
         .max_height(214.)
         .on_toggle(|s: &mut State| {
             if let Some(d) = s.manager.concurrent.as_mut() {
@@ -272,26 +293,26 @@ fn target(state: &State, item: &SessionItem, kit: &Kit, review: bool, compact: b
     if linked || pending || review {
         r = r.child(
             text(if linked {
-                "已连接"
+                t("已连接", "Connected")
             } else if pending {
-                "连接中"
+                t("连接中", "Connecting")
             } else {
-                "未连接"
+                t("未连接", "Offline")
             })
             .font(kit.ty.ui)
             .color(if linked { accent() } else { quiet() }),
         );
     } else {
         r = r.child(
-            Button::new("连接")
+            Button::new(t("连接", "Connect"))
                 .variant(ButtonVariant::Outline)
                 .on_press(move |s: &mut State| s.connect_target(&id))
                 .build(kit)
-                .size(52., 24.),
+                .size(if is_en() { 78. } else { 52. }, 24.),
         );
     }
     r.children((!review).then(|| {
-        icon_button("移除此目标", &glyphs::CLOSE)
+        icon_button(t("移除此目标", "Remove target"), &glyphs::CLOSE)
             .on_press(move |s: &mut State| {
                 if let Some(d) = s.manager.concurrent.as_mut().filter(|d| d.review.is_none()) {
                     d.targets.retain(|i| i.id != remove);
@@ -315,17 +336,18 @@ pub(super) fn overlay(
     let mut body = col().w_full().gap(12.);
     if review {
         body = body.child(crate::rune_ui::prompts::view::warning(
-            "确认后会向所列终端发送相同输入并回车。请先核对每个标签中的当前目录和前台程序。",
+            t("确认后会向所列终端发送相同输入并回车。请先核对每个标签中的当前目录和前台程序。", "Confirming sends the same input and Enter to every listed terminal. Check the working directory and foreground program in each tab first."),
             false,
             kit,
         ));
     } else {
         body = body.child(chooser(state, d, kit, &mut popup));
     }
+    let compact = width < if is_en() { 560. } else { 490. };
     let records = col().w_full().pr(5.).children(
         d.targets
             .iter()
-            .map(|item| target(state, item, kit, review, width < 490.)),
+            .map(|item| target(state, item, kit, review, compact)),
     );
     body = body.child(
         col()
@@ -350,8 +372,8 @@ pub(super) fn overlay(
         .plain()
         .rows(if height < 450. { 2 } else { 4 })
         .width(None)
-        .label("输入命令")
-        .placeholder("输入命令，回车换行")
+        .label(t("输入命令", "Command"))
+        .placeholder(t("输入命令，回车换行", "Command (Enter adds a line)"))
         .return_inserts_newline(true)
         .scroll_bar(true)
         .read_only(review)
@@ -369,7 +391,19 @@ pub(super) fn overlay(
             },
         );
     body = body.child(input);
-    if let Some(msg) = &d.message {
+    let stale = d
+        .review
+        .as_ref()
+        .is_some_and(|r| !r.matches(&d.input.text, live_targets(state, d).as_deref()));
+    let message = if stale {
+        Some(t(
+            "连接状态已变化，请返回重新核对。",
+            "Session changed. Go back and review targets again.",
+        ))
+    } else {
+        d.message.as_deref()
+    };
+    if let Some(msg) = message {
         body = body.child(
             text(msg)
                 .w_full()
@@ -389,36 +423,54 @@ pub(super) fn overlay(
         .items_center()
         .gap(6.)
         .child(
-            text(format!("{ready} / {} 已连接", d.targets.len()))
-                .font(kit.ty.ui)
-                .color(quiet())
-                .shrink()
-                .min_w(0.)
-                .truncate(),
+            text(if is_en() && width < 410. {
+                format!("{ready} / {}", d.targets.len())
+            } else {
+                format!("{ready} / {} {}", d.targets.len(), t("已连接", "connected"))
+            })
+            .font(kit.ty.ui)
+            .color(quiet())
+            .shrink()
+            .min_w(0.)
+            .truncate(),
         )
         .child(el().grow(1.))
         .child(
-            Button::new(if review { "返回" } else { "取消" })
-                .variant(ButtonVariant::Outline)
-                .on_press(move |s: &mut State| {
-                    if review {
-                        if let Some(d) = s.manager.concurrent.as_mut() {
-                            d.review = None;
-                        }
-                    } else {
-                        close(s);
+            Button::new(if review {
+                t("返回", "Back")
+            } else {
+                t("取消", "Cancel")
+            })
+            .variant(ButtonVariant::Outline)
+            .on_press(move |s: &mut State| {
+                if review {
+                    if let Some(d) = s.manager.concurrent.as_mut() {
+                        d.review = None;
                     }
-                })
-                .build(kit)
-                .size(60., 32.),
+                } else {
+                    close(s);
+                }
+            })
+            .build(kit)
+            .size(if is_en() { 76. } else { 60. }, 32.),
         )
         .child(
             action(if review {
-                "确认发送"
+                t(
+                    "确认发送",
+                    if width < 410. { "Send" } else { "Confirm send" },
+                )
             } else {
-                "核对命令"
+                t(
+                    "核对命令",
+                    if width < 410. {
+                        "Review"
+                    } else {
+                        "Review command"
+                    },
+                )
             })
-            .disabled(!sendable)
+            .disabled(stale || !sendable)
             .on_press(move |s: &mut State| {
                 if review {
                     s.submit_concurrent()
@@ -433,9 +485,9 @@ pub(super) fn overlay(
     Dialog::new(
         "concurrent-terminal",
         if review {
-            "确认发送"
+            t("确认发送", "Confirm send")
         } else {
-            "并发会话"
+            t("并发会话", "Concurrent sessions")
         },
     )
     .content_key("concurrent-dialog")
@@ -452,4 +504,22 @@ pub(super) fn overlay(
     .build(kit, layers);
     layers.extend(popup);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_requires_the_reviewed_input_targets_and_generations() {
+        let review = Review {
+            command: "pwd".into(),
+            sessions: vec![("a".into(), Uuid::from_u128(1))],
+        };
+        assert!(review.matches("pwd", Some(&review.sessions)));
+        assert!(!review.matches("pwd ", Some(&review.sessions)));
+        assert!(!review.matches("pwd", None));
+        assert!(!review.matches("pwd", Some(&[("a".into(), Uuid::from_u128(2))])));
+        assert!(!review.matches("pwd", Some(&[("b".into(), Uuid::from_u128(1))])));
+    }
 }

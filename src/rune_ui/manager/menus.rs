@@ -1,6 +1,7 @@
 //! Menus are mounted above the scrollable table, not inside a clipped cell.
 use super::concurrent;
 use super::*;
+use crate::i18n::{is_en, t};
 use rune_kit::{Menu, MenuItem};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +23,24 @@ pub(in crate::rune_ui) enum Popup {
 }
 
 impl Popup {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Terminals => t("控制台", "Console"),
+            Self::NewTab => t("新建标签页", "New tab"),
+            Self::Tabs => t("标签页", "Tabs"),
+            Self::Commands => t("快捷命令", "Quick commands"),
+            Self::Automation => t("自动化", "Automation"),
+            Self::Tools | Self::ToolsRail => t("工具", "Tools"),
+            Self::Profile => t("个人资料", "Profile"),
+            Self::Settings => t("设置", "Settings"),
+            Self::Tree => t("分组操作", "Group actions"),
+            Self::List => t("连接筛选", "Filter connections"),
+            Self::Columns => t("显示列", "Visible columns"),
+            Self::Batch => t("批量操作", "Batch actions"),
+            Self::Session(_) => t("会话操作", "Session actions"),
+        }
+    }
+
     fn key(&self) -> String {
         match self {
             Self::Session(id) => format!("session-actions-{id}"),
@@ -33,6 +52,7 @@ impl Popup {
 pub(in crate::rune_ui) fn trigger(state: &State, kit: &Kit, popup: Popup, button: El) -> El {
     let open = state.manager.popup.as_ref() == Some(&popup);
     Menu::new(popup.key())
+        .label(popup.label())
         .open(open)
         .trigger(button.on_press(move |s: &mut State| {
             s.manager.menu_position = None;
@@ -50,8 +70,9 @@ fn entry(label: impl Into<String>, f: impl Fn(&mut State) + 'static) -> MenuItem
 
 fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
     let mut menu = Menu::new(popup.key())
+        .label(popup.label())
         .open(true)
-        .min_width(154.)
+        .min_width(if is_en() { 228. } else { 176. })
         .padding(4.)
         .gutter(5.)
         .surface_fill(Color::srgb(0x1c1c1c))
@@ -73,9 +94,12 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                 };
                 let current = id.clone();
                 menu = menu.item(
-                    entry(item.name.clone(), move |s| {
+                    MenuItem::new(item.name.clone()).on_select_tx(move |s:&mut State,tx| {
+                        s.manager.popup=None;
                         s.select(current.clone());
                         s.show_terminal();
+                        tx.focus("terminal-surface",false);
+                        tx.instant();
                     })
                     .checked(state.selected.as_ref() == Some(id)),
                 );
@@ -83,12 +107,22 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
             if !state.open_tabs.is_empty() {
                 menu = menu.separator();
             }
+            if batch::Action::Concurrent.checked_enabled(state) {
+                menu=menu.item(MenuItem::new(t("并发会话","Concurrent sessions"))
+                    .icon(&icons::SPLIT)
+                    .on_select_tx(|s:&mut State,tx|s.run_checked(batch::Action::Concurrent,tx)));
+            }
             for item in builtin_local_sessions() {
-                menu = menu
-                    .item(entry(item.name, move |s| s.open_saved(&item.id)).icon(&icons::TERMINAL));
+                menu = menu.item(MenuItem::new(item.name)
+                    .key(format!("open-{}",item.id))
+                    .icon(&icons::TERMINAL)
+                    .on_select_tx(move |s:&mut State, tx| {
+                        s.manager.popup=None;
+                        s.open_focused(&item.id,tx);
+                    }));
             }
             menu.item(
-                entry("新建连接", |s| {
+                entry(t("新建连接", "New connection"), |s| {
                     s.show_manager();
                     s.open_connection_editor();
                 })
@@ -99,10 +133,12 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
             let store = state.store.borrow();
             let commands = store.quick_commands();
             if commands.is_empty() {
-                return menu.group_label("暂无已保存的快捷命令").item(
-                    entry("打开终端", State::show_terminal)
-                        .aria_disabled(state.open_tabs.is_empty()),
-                );
+                menu = menu
+                    .group_label(t("暂无已保存的快捷命令", "No saved quick commands"))
+                    .item(
+                        entry(t("打开终端", "Open terminal"), State::show_terminal)
+                            .aria_disabled(state.open_tabs.is_empty()),
+                    );
             }
             for (i, command) in commands.iter().enumerate() {
                 menu = menu.item(
@@ -118,17 +154,24 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                     .aria_disabled(state.open_tabs.is_empty()),
                 );
             }
-            menu
+            menu.separator().item(
+                entry(
+                    t("管理快捷命令", "Manage quick commands"),
+                    State::manage_commands,
+                )
+                .key("manage-quick-commands")
+                .icon(&icons::EDIT),
+            )
         }
         Popup::Automation => menu
-            .group_label("自动化")
+            .group_label(t("自动化", "Automation"))
             .group_label(if state.store.borrow().mcp_enabled() {
-                "MCP 已启用"
+                t("MCP 已启用", "MCP enabled")
             } else {
-                "MCP 已关闭"
+                t("MCP 已关闭", "MCP disabled")
             })
             .item(
-                MenuItem::new("复制 CLI 帮助命令")
+                MenuItem::new(t("复制 CLI 帮助命令", "Copy CLI help command"))
                     .icon(&glyphs::COPY)
                     .on_select_tx(|s: &mut State, tx| {
                         s.manager.popup = None;
@@ -136,18 +179,22 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                     }),
             ),
         Popup::List => menu
-            .item(entry("全部", |s| s.set_scope(BrowseScope::All)))
-            .item(entry("收藏", |s| s.set_scope(BrowseScope::Favorites)))
-            .item(entry("最近连接", |s| s.set_scope(BrowseScope::Recent)))
-            .item(entry("常用连接", |s| {
+            .item(entry(t("全部", "All"), |s| s.set_scope(BrowseScope::All)))
+            .item(entry(t("收藏", "Favorites"), |s| {
+                s.set_scope(BrowseScope::Favorites)
+            }))
+            .item(entry(t("最近连接", "Recent connections"), |s| {
+                s.set_scope(BrowseScope::Recent)
+            }))
+            .item(entry(t("常用连接", "Frequent connections"), |s| {
                 s.set_scope(BrowseScope::Frequent)
             })),
         Popup::Tree => menu
-            .item(entry("新建分组", State::open_group_editor))
-            .item(entry("展开全部", |s| {
+            .item(entry(t("新建分组", "New group"), State::open_group_editor))
+            .item(entry(t("展开全部", "Expand all"), |s| {
                 s.manager.collapsed_groups.clear()
             }))
-            .item(entry("折叠全部", |s| {
+            .item(entry(t("折叠全部", "Collapse all"), |s| {
                 s.manager.collapsed_groups = s
                     .groups
                     .iter()
@@ -160,21 +207,51 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                     .collect();
             })),
         Popup::Tools | Popup::ToolsRail | Popup::Profile => menu
-            .group_label("本地仓库")
-            .item(entry("导入配置", State::import_connections).icon(&icons::IMPORT))
-            .item(entry("导出连接配置", |s| s.manager.confirm_export = true).icon(&icons::EXPORT))
-            .item(entry("云端仓库", |s| s.manager.remote_storage = true).icon(&icons::CLOUD)),
+            .group_label(t("本地仓库", "Local storage"))
+            .item(
+                entry(t("导入配置", "Import settings"), State::import_connections)
+                    .icon(&icons::IMPORT),
+            )
+            .item(
+                entry(t("导出连接配置", "Export connections"), |s| {
+                    s.manager.confirm_export = true
+                })
+                .icon(&icons::EXPORT),
+            )
+            .item(
+                entry(t("云端仓库", "Cloud storage"), |s| {
+                    s.manager.remote_storage = true
+                })
+                .icon(&icons::CLOUD),
+            ),
         Popup::Columns => preferences::column_menu(state, kit, menu),
         Popup::Batch => batch::menu(state, menu),
         Popup::Settings => menu
             .group_label(format!("XenTerm  {}", crate::version::VERSION))
-            .item(entry("隐藏地址", State::toggle_addresses).checked(state.manager.hide_addresses))
             .item(
-                entry("显示详细信息", State::toggle_details)
+                entry(t("隐藏地址", "Hide addresses"), State::toggle_addresses)
+                    .checked(state.manager.hide_addresses),
+            )
+            .item(
+                entry(t("显示详细信息", "Show details"), State::toggle_details)
                     .checked(state.manager.expanded_details),
             )
             .separator()
-            .item(entry("版本与更新", |s| s.manager.updates = true)),
+            .group_label(t("语言", "Language"))
+            .item(
+                entry("简体中文", |s| change_language(s, "zh"))
+                    .key("settings-language-zh")
+                    .checked(!is_en()),
+            )
+            .item(
+                entry("English", |s| change_language(s, "en"))
+                    .key("settings-language-en")
+                    .checked(is_en()),
+            )
+            .separator()
+            .item(entry(t("版本与更新", "Version and updates"), |s| {
+                s.manager.updates = true
+            })),
         Popup::Session(id) => {
             let open = id.clone();
             let key = id.clone();
@@ -184,25 +261,27 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                 .item(
                     entry(
                         if state.session_open(id) {
-                            "打开会话"
+                            t("打开会话", "Open session")
                         } else {
-                            "连接"
+                            t("连接", "Connect")
                         },
                         move |s| s.open_saved(&open),
                     )
                     .icon(&icons::LINK),
                 )
                 .item(
-                    entry("编辑连接", move |s| s.edit_connection(edit.clone()))
-                        .icon(&icons::EDIT)
-                        .aria_disabled(id.starts_with("system:")),
+                    entry(t("编辑连接", "Edit connection"), move |s| {
+                        s.edit_connection(edit.clone())
+                    })
+                    .icon(&icons::EDIT)
+                    .aria_disabled(id.starts_with("system:")),
                 )
                 .item(
                     entry(
                         if state.store.borrow().is_session_favorite(id) {
-                            "取消收藏"
+                            t("取消收藏", "Remove from favorites")
                         } else {
-                            "添加收藏"
+                            t("添加收藏", "Add to favorites")
                         },
                         move |s| s.toggle_favorite(key.clone()),
                     )
@@ -210,7 +289,7 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                     .aria_disabled(id.starts_with("system:")),
                 )
                 .item(
-                    MenuItem::new("复制地址")
+                    MenuItem::new(t("复制地址", "Copy address"))
                         .icon(&glyphs::COPY)
                         .aria_disabled(state.manager.hide_addresses || id.starts_with("system:"))
                         .on_select_tx(move |s: &mut State, tx| {
@@ -221,38 +300,76 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                         }),
                 );
             if !id.starts_with("system:") {
+                if state
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.sessions)
+                    .any(|item| &item.id == id && concurrent::eligible(item))
+                {
+                    let id = id.clone();
+                    menu = menu.item(
+                        MenuItem::new(t("并发会话", "Concurrent sessions"))
+                            .key("session-concurrent")
+                            .icon(&icons::SPLIT)
+                            .on_select_tx(move |s: &mut State, tx| {
+                                s.single_action(batch::Action::Concurrent, &id, tx)
+                            }),
+                    );
+                }
                 let duplicate = id.clone();
                 let move_to = id.clone();
                 let delete = id.clone();
                 menu = menu
-                    .item(MenuItem::new("复制副本").icon(&glyphs::COPY).on_select_tx(
-                        move |s: &mut State, tx| {
-                            s.single_action(batch::Action::Duplicate, &duplicate, tx)
-                        },
-                    ))
                     .item(
-                        MenuItem::new("移动到分组")
+                        MenuItem::new(t("复制副本", "Duplicate"))
+                            .icon(&glyphs::COPY)
+                            .on_select_tx(move |s: &mut State, tx| {
+                                s.single_action(batch::Action::Duplicate, &duplicate, tx)
+                            }),
+                    )
+                    .item(
+                        MenuItem::new(t("移动到分组", "Move to group"))
                             .icon(&glyphs::FOLDER)
                             .on_select_tx(move |s: &mut State, tx| {
                                 s.single_action(batch::Action::Move, &move_to, tx)
                             }),
                     )
                     .separator()
-                    .item(MenuItem::new("删除连接").icon(&icons::TRASH).on_select_tx(
-                        move |s: &mut State, tx| {
-                            s.single_action(batch::Action::Remove, &delete, tx)
-                        },
-                    ));
+                    .item(
+                        MenuItem::new(t("删除连接", "Delete connection"))
+                            .icon(&icons::TRASH)
+                            .on_select_tx(move |s: &mut State, tx| {
+                                s.single_action(batch::Action::Remove, &delete, tx)
+                            }),
+                    );
             }
             menu
         }
     }
 }
 
+fn change_language(s: &mut State, code: &str) {
+    {
+        let mut store = s.store.borrow_mut();
+        let previous = store.language().to_owned();
+        store.set_language(code.to_owned());
+        if let Err(error) = store.save() {
+            store.set_language(previous);
+            s.manager.notice = Some(format!(
+                "{} {error}",
+                t("无法保存语言设置。", "Could not save the language setting.")
+            ));
+            return;
+        }
+    }
+    crate::i18n::set_language(code);
+    s.refresh();
+}
+
 impl State {
     pub(in crate::rune_ui) fn import_connections(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("连接配置", &["json"])
+            .add_filter(t("连接配置", "Connection settings"), &["json"])
             .pick_file()
         else {
             return;
@@ -261,7 +378,13 @@ impl State {
             Ok(preview) => {
                 self.manager.import_preview = Some((path, preview.added, preview.skipped))
             }
-            Err(error) => self.manager.notice = Some(format!("无法导入配置，{error}")),
+            Err(error) => {
+                self.manager.notice = Some(if is_en() {
+                    format!("Could not import settings. {error}")
+                } else {
+                    format!("无法导入配置，{error}")
+                })
+            }
         }
     }
 
@@ -274,24 +397,46 @@ impl State {
             Ok(report) => {
                 self.refresh();
                 self.set_scope(BrowseScope::All);
-                format!("已导入 {} 项，跳过 {} 项", report.added, report.skipped)
+                if is_en() {
+                    format!("Imported {}. Skipped {}.", report.added, report.skipped)
+                } else {
+                    format!("已导入 {} 项，跳过 {} 项", report.added, report.skipped)
+                }
             }
-            Err(error) => format!("导入失败，{error}"),
+            Err(error) => {
+                if is_en() {
+                    format!("Import failed. {error}")
+                } else {
+                    format!("导入失败，{error}")
+                }
+            }
         });
     }
 
     fn export_connections(&mut self) {
         self.manager.confirm_export = false;
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("连接配置", &["json"])
+            .add_filter(t("连接配置", "Connection settings"), &["json"])
             .set_file_name("connections.json")
             .save_file()
         else {
             return;
         };
         self.manager.notice = Some(match self.store.borrow().export_to_new(&path) {
-            Ok(n) => format!("已导出 {n} 项连接，请妥善保管文件。"),
-            Err(e) => format!("导出失败，{e}"),
+            Ok(n) => {
+                if is_en() {
+                    format!("Exported {n} connections. Keep the file secure.")
+                } else {
+                    format!("已导出 {n} 项连接，请妥善保管文件。")
+                }
+            }
+            Err(e) => {
+                if is_en() {
+                    format!("Export failed. {e}")
+                } else {
+                    format!("导出失败，{e}")
+                }
+            }
         });
     }
 }
@@ -304,7 +449,23 @@ fn dismiss(s: &mut State) {
     s.manager.notice = None;
 }
 
-fn sheet(kit: &Kit, title: &str, message: String, extra: Option<El>, actions: Vec<El>) -> El {
+fn stack_actions(width: f32, count: usize) -> bool {
+    count > 1 && (width < 480. || count > 2)
+}
+
+fn sheet(
+    kit: &Kit,
+    width: f32,
+    title: &str,
+    message: String,
+    extra: Option<El>,
+    actions: Vec<El>,
+) -> El {
+    let controls = if stack_actions(width, actions.len()) {
+        col()
+    } else {
+        row().items_center().child(el().grow(1.))
+    };
     el().pin(Some(0.), Some(TITLEBAR), Some(0.), Some(0.))
         .center()
         .fill(Color::BLACK.alpha(0.50))
@@ -315,7 +476,7 @@ fn sheet(kit: &Kit, title: &str, message: String, extra: Option<El>, actions: Ve
                 .label(title)
                 .modal(true, dismiss)
                 .w_full()
-                .max_w(438.)
+                .max_w((width - 24.).clamp(0., 438.))
                 .gap(16.)
                 .padding(18.)
                 .radius(8.)
@@ -331,16 +492,14 @@ fn sheet(kit: &Kit, title: &str, message: String, extra: Option<El>, actions: Ve
                 )
                 .children(extra)
                 .child(
-                    row()
+                    controls
                         .w_full()
                         .gap(8.)
-                        .items_center()
-                        .child(el().grow(1.))
                         .child(
                             Button::new(if actions.is_empty() {
-                                "关闭"
+                                t("关闭", "Close")
                             } else {
-                                "取消"
+                                t("取消", "Cancel")
                             })
                             .variant(ButtonVariant::Ghost)
                             .on_press(dismiss)
@@ -371,47 +530,82 @@ pub(in crate::rune_ui) fn overlays(
     }
     let m = &state.manager;
     if let Some(message) = m.notice.as_ref() {
-        layers.push(sheet(kit, "连接中心", message.clone(), None, vec![]));
-    } else if let Some((_, count, skipped)) = m.import_preview.as_ref() {
         layers.push(sheet(
             kit,
-            "导入配置",
-            format!("将新增 {count} 项连接，跳过 {skipped} 项。已保存的连接会保留。"),
+            size.0,
+            t("连接中心", "Connection manager"),
+            message.clone(),
             None,
-            vec![action("导入")
+            vec![],
+        ));
+    } else if let Some((_, count, skipped)) = m.import_preview.as_ref() {
+        let message = if is_en() {
+            format!(
+                "Add {count} connections and skip {skipped}. Existing connections will be kept."
+            )
+        } else {
+            format!("将新增 {count} 项连接，跳过 {skipped} 项。已保存的连接会保留。")
+        };
+        layers.push(sheet(
+            kit,
+            size.0,
+            t("导入配置", "Import settings"),
+            message,
+            None,
+            vec![action(t("导入", "Import"))
                 .disabled(*count == 0)
                 .on_press(State::apply_import)
                 .build(kit)],
         ));
     } else if m.confirm_export {
+        let warning = t(
+            "导出文件中包含可还原的保存凭据。请选择安全的位置，并使用新的文件名。",
+            "The export contains recoverable credentials. Choose a secure location and a new file name.",
+        );
         layers.push(sheet(
             kit,
-            "导出连接配置",
-            "导出文件中包含可还原的保存凭据。请选择安全的位置，并使用新的文件名。".into(),
+            size.0,
+            t("导出连接配置", "Export connections"),
+            warning.into(),
             None,
-            vec![action("选择保存位置")
+            vec![action(t("选择保存位置", "Choose location"))
                 .on_press(State::export_connections)
                 .build(kit)],
         ));
     } else if m.remote_storage {
         let msg = if state.store.borrow().webdav_enabled() {
-            "本地配置已启用 WebDAV 同步。"
+            t(
+                "本地配置已启用 WebDAV 同步。",
+                "WebDAV sync is enabled for local settings.",
+            )
         } else {
-            "当前使用本地仓库，尚未启用 WebDAV 同步。"
+            t(
+                "当前使用本地仓库，尚未启用 WebDAV 同步。",
+                "Using local storage. WebDAV sync is off.",
+            )
         };
-        layers.push(sheet(kit, "云端仓库", msg.into(), None, vec![]));
+        layers.push(sheet(
+            kit,
+            size.0,
+            t("云端仓库", "Cloud storage"),
+            msg.into(),
+            None,
+            vec![],
+        ));
     } else if m.updates {
-        let mut actions = vec![action("检查更新").on_press(State::check_updates).build(kit)];
+        let mut actions = vec![action(t("检查更新", "Check for updates"))
+            .on_press(State::check_updates)
+            .build(kit)];
         if state.update_offer.is_some() {
             actions.push(
-                action("下载更新")
+                action(t("下载更新", "Download update"))
                     .on_press(State::download_update)
                     .build(kit),
             );
         }
         if state.restart_ready {
             actions.push(
-                action("立即重启")
+                action(t("立即重启", "Restart now"))
                     .on_press(State::restart_after_update)
                     .build(kit),
             );
@@ -424,12 +618,41 @@ pub(in crate::rune_ui) fn overlays(
         });
         layers.push(sheet(
             kit,
+            size.0,
             &format!("XenTerm  {}", crate::version::VERSION),
             state.update_status.clone(),
             progress,
             actions,
         ));
     } else if let Some(popup) = m.popup.as_ref() {
-        actions(state, popup, kit).build_overlay(kit, layers);
+        let mut menu = actions(state, popup, kit);
+        if !matches!(popup, Popup::Columns) {
+            menu = menu.max_width((size.0 - 24.).clamp(0., 480.));
+        }
+        menu.build_overlay(kit, layers);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_actions_fit_narrow_and_wide_windows() {
+        for width in [360., 480., 640., 1280.] {
+            assert!(!stack_actions(width, 1));
+            assert_eq!(stack_actions(width, 2), width == 360.);
+            assert!(stack_actions(width, 3));
+        }
+    }
+
+    #[test]
+    fn menu_keys_are_independent_of_translations() {
+        assert_eq!(Popup::Settings.key(), "menu-settings");
+        assert_eq!(Popup::Commands.key(), "menu-commands");
+        assert_eq!(
+            Popup::Session("示例-A".into()).key(),
+            "session-actions-示例-A"
+        );
     }
 }

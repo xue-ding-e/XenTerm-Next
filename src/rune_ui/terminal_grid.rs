@@ -2,14 +2,15 @@
 
 use std::rc::Rc;
 
-use rune::{el, grid, Color, El, GridRow, Pixels, Span, TextStyle};
+use rune::{el, grid, text, Color, El, GridRow, Pixels, TextStyle};
 use rune_kit::Kit;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{TERMINAL_CELL_HEIGHT as H, TERMINAL_CELL_WIDTH as W};
+use super::theme::{accent, ink as foreground};
 use crate::config::ConfigStore;
 use crate::terminal::{
-    compile_output_rules, BuiltScreen, OutputHighlightPreset, Rgba, TermBuffer, TermMatch, TermSpan,
+    compile_output_rules, text_cell_width, BuiltScreen, OutputHighlightPreset, Rgba, TermBuffer,
+    TermMatch, TermSpan,
 };
 
 pub(super) fn new_buffer(store: &ConfigStore, rows: u16, cols: u16) -> TermBuffer {
@@ -32,27 +33,140 @@ fn ink(c: Rgba) -> Color {
     Color::srgba_u8(c.r, c.g, c.b, c.a)
 }
 
+/// All geometry is in logical points. Round once at the current monitor's
+/// scale, then share the pitch between the VT, the painter and pointer input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Metrics {
+    pub width: f32,
+    pub height: f32,
+    font_size: f32,
+}
+
+impl Metrics {
+    pub fn new(scale: f32, size: f32, line_spacing: f32) -> Self {
+        let scale = if scale.is_finite() && scale > 0. {
+            scale
+        } else {
+            1.
+        };
+        let font_size = size.clamp(8., 32.);
+        let snap = |n: f32| (n * scale).round().max(1.) / scale;
+        Self {
+            width: snap(font_size * 0.6),
+            height: snap((font_size + 2.) * line_spacing.clamp(0.8, 1.5)).max(snap(font_size)),
+            font_size,
+        }
+    }
+
+    pub fn for_store(store: &ConfigStore, scale: f32) -> Self {
+        let size = if store.cache.font_size == 0 {
+            12.
+        } else {
+            store.font_size() as f32
+        };
+        Self::new(scale, size, store.terminal_line_spacing())
+    }
+
+    pub fn viewport(self, width: f32, height: f32) -> (u16, u16) {
+        // Layout may quantize the last 1/64 point. A rounding error at a
+        // column boundary must not create or remove a complete terminal cell.
+        let count = |extent: f32, pitch: f32| ((extent.max(0.) + 0.008) / pitch).floor() as u16;
+        (
+            count(width, self.width).clamp(2, 1024),
+            count(height, self.height).clamp(1, 512),
+        )
+    }
+
+    pub fn point(self, x: f32, y: f32, (cols, rows): (u16, u16)) -> (u16, u16) {
+        let index = |offset: f32, pitch: f32, total: u16| {
+            ((offset.max(0.) / pitch).floor() as u16).min(total.saturating_sub(1))
+        };
+        (index(x, self.width, cols), index(y, self.height, rows))
+    }
+
+    fn style(self) -> TextStyle {
+        TextStyle::new(self.font_size, 400.)
+            .family(rune::Family::Named(
+                "Consolas, Menlo, DejaVu Sans Mono, monospace",
+            ))
+            .lh(self.height)
+    }
+}
+
+type Fill = (u16, u16, Color);
+
 #[derive(Default)]
 struct Row<'a> {
-    // Only ASCII goes into the shaped line, so byte offsets equal columns.
-    line: String,
-    styles: Vec<Span>,
-    pinned: Vec<&'a TermSpan>,
-    fills: Vec<(u16, u16, Color)>,
+    spans: Vec<&'a TermSpan>,
+    fills: Vec<Fill>,
+}
+
+struct CachedRow {
+    spans: Vec<TermSpan>,
+    fills: Vec<Fill>,
+    grid: Rc<GridRow>,
+}
+
+/// Cache the last painted page only. Reusing GridRow also reuses Rune's
+/// shaping and atlas data on a blinking cursor or a monitor-only refresh.
+#[derive(Default)]
+pub(super) struct GridCache {
+    metrics: Option<Metrics>,
+    rows: Vec<Option<CachedRow>>,
 }
 
 impl Row<'_> {
-    fn build(self, normal: TextStyle, bold: TextStyle) -> Rc<GridRow> {
-        let mut row = GridRow::new(self.line, self.styles, normal).byte_order(true);
-        for (start, end, color) in self.fills {
-            row = row.fill(start, end, color);
+    fn build(self, cache: &mut Option<CachedRow>, normal: TextStyle) -> Rc<GridRow> {
+        if let Some(existing) = cache.as_ref() {
+            if existing.fills == self.fills && existing.spans.iter().eq(self.spans.iter().copied())
+            {
+                return Rc::clone(&existing.grid);
+            }
         }
-        let mut points = Vec::new();
-        for span in self.pinned {
-            let style = if span.bold { bold } else { normal };
+        let end = self
+            .spans
+            .iter()
+            .map(|s| s.col + s.cells)
+            .max()
+            .unwrap_or(0)
+            .max(0) as usize;
+        // Never flow terminal text using the proportional UI font. Every
+        // non-space grapheme starts at its VT column, including bold ASCII,
+        // combining marks and fallback glyphs. A font substitution cannot
+        // change any subsequent caret, selection, search or background cell.
+        let mut grid = GridRow::new(" ".repeat(end), vec![], normal).byte_order(true);
+        for &(start, end, c) in &self.fills {
+            grid = grid.fill(start, end, c);
+        }
+        for span in &self.spans {
+            if span.emoji_image.is_some() {
+                continue;
+            }
+            let style = if span.bold {
+                TextStyle {
+                    weight: 700.,
+                    ..normal
+                }
+            } else {
+                normal
+            };
+            let fg = ink(span.fg);
             let mut col = span.col;
             let end = col + span.cells;
-            // Mirror render_term_span's cell budget, including the final cluster.
+            if span.text.is_ascii() && span.text.len() == span.cells as usize {
+                for (offset, b) in span.text.as_bytes().iter().enumerate() {
+                    if *b != b' ' {
+                        grid = grid.cell(
+                            (col as usize + offset) as u16,
+                            1,
+                            &span.text[offset..offset + 1],
+                            style,
+                            fg,
+                        );
+                    }
+                }
+                continue;
+            }
             let mut following = span.text.graphemes(true).count() as i32;
             for cluster in span.text.graphemes(true) {
                 if col >= end {
@@ -61,153 +175,153 @@ impl Row<'_> {
                 following -= 1;
                 let cells = if following == 0 {
                     end - col
-                } else if cluster.is_ascii() {
-                    1
                 } else {
-                    points.clear();
-                    points.extend(cluster.chars().map(u32::from));
-                    // Unicode segmentation and the VT width table can split
-                    // a grapheme differently. Account for every code point.
-                    let mut rest = points.as_slice();
-                    let mut width = 0;
-                    while !rest.is_empty() {
-                        let (used, cells) = rio_vt::grapheme_lut::cluster_width(rest);
-                        width += i32::from(cells);
-                        rest = &rest[used.max(1)..];
-                    }
-                    width.clamp(1, 2).min((end - col - following).max(1))
+                    text_cell_width(cluster)
+                        .clamp(1, 2)
+                        .min((end - col - following).max(1))
                 };
                 if cluster != " " {
-                    row = row.cell(col as u16, cells as u16, cluster, style, ink(span.fg));
+                    grid = grid.cell(col as u16, cells as u16, cluster, style, fg);
                 }
                 col += cells;
             }
         }
-        Rc::new(row)
+        let grid = Rc::new(grid);
+        *cache = Some(CachedRow {
+            spans: self.spans.into_iter().cloned().collect(),
+            fills: self.fills,
+            grid: Rc::clone(&grid),
+        });
+        grid
     }
+}
+
+pub(super) struct Viewport<'a> {
+    pub metrics: Metrics,
+    pub size: (u16, u16),
+    pub focused: bool,
+    pub preedit: &'a str,
+    pub cache: &'a mut GridCache,
 }
 
 pub(super) fn terminal_grid(
     screen: &BuiltScreen,
     kit: &Kit,
     matches: &[TermMatch],
-    viewport_rows: i32,
+    view: Viewport<'_>,
 ) -> El {
-    let mut normal = TextStyle::new(12., 400.).family(rune::Family::Named(
-        "Consolas, Menlo, DejaVu Sans Mono, monospace",
-    ));
-    normal.line_height = H;
-    normal.tracking = 0.0;
-    let bold = TextStyle {
-        weight: 700.0,
-        ..normal
-    };
-    // Rune positions fills and pinned cells exactly, but shapes the regular
-    // line with the font's own advance. Compensate once for the whole line.
-    normal.tracking = W - rune::text::advance("0", normal);
-
-    let mut rows = Vec::<Row>::new();
-    rows.resize_with(screen.rows_used.max(1) as usize, Row::default);
-    let mut cols = 1;
+    let Viewport {
+        metrics,
+        size: (cols, visible),
+        focused,
+        preedit,
+        cache,
+    } = view;
+    let (w, h) = (metrics.width, metrics.height);
+    let normal = metrics.style();
+    let mut rows = Vec::new();
+    rows.resize_with(usize::from(visible), Row::default);
     let mut overlays = Vec::new();
-    let mut ensure = |row: i32, end: i32| {
-        cols = cols.max(end);
-        if row >= rows.len() as i32 {
-            rows.resize_with(row as usize + 1, Row::default);
-        }
+    let in_view = |row: i32, col: i32| {
+        (0..i32::from(visible)).contains(&row) && (0..i32::from(cols)).contains(&col)
     };
     for span in &screen.spans {
-        ensure(span.row, span.col + span.cells);
-    }
-    for rect in matches.iter().chain(&screen.selection) {
-        ensure(rect.row, rect.col + rect.len);
-    }
-    let cursor = screen.cursor_row >= 0 && screen.cursor_col >= 0;
-    if cursor {
-        ensure(screen.cursor_row, screen.cursor_col + 1);
-    }
-
-    for span in &screen.spans {
-        if span.row < 0 || span.col < 0 || span.cells <= 0 {
+        if !in_view(span.row, span.col) || span.cells <= 0 {
             continue;
         }
         let row = &mut rows[span.row as usize];
-        let end = span.col + span.cells;
         if span.bg.a != 0 {
-            row.fills.push((span.col as u16, end as u16, ink(span.bg)));
-        }
-        let start = span.col as usize;
-        if start > row.line.len() {
-            row.line
-                .extend(std::iter::repeat_n(' ', start - row.line.len()));
+            row.fills.push((
+                span.col as u16,
+                (span.col + span.cells).min(i32::from(cols)) as u16,
+                ink(span.bg),
+            ));
         }
         if let Some(image) = &span.emoji_image {
-            let side = (span.cells as f32 * W).min(H);
+            let side = (span.cells as f32 * w).min(h);
             let pixels = Pixels::from_rgba(image.width, image.height, image.rgba.as_ref().clone());
             overlays.push(
                 el().absolute(
-                    span.col as f32 * W + (span.cells as f32 * W - side) / 2.0,
-                    span.row as f32 * H + (H - side) / 2.0,
+                    span.col as f32 * w + (span.cells as f32 * w - side) / 2.,
+                    span.row as f32 * h + (h - side) / 2.,
                 )
                 .size(side, side)
                 .pixels(&pixels),
             );
-        } else if !span.bold && span.text.is_ascii() && span.text.len() == span.cells as usize {
-            row.line.push_str(&span.text);
-            row.styles
-                .push(Span::new(start, end as usize).color(ink(span.fg)));
-            continue;
-        } else {
-            row.pinned.push(span);
         }
-        row.line
-            .extend(std::iter::repeat_n(' ', span.cells as usize));
+        row.spans.push(span);
     }
 
-    // Fill order is significant. Keep text legible over both overlays.
     for (rects, color) in [
         (matches, Color::srgba(0xffb93866)),
         (screen.selection.as_slice(), Color::srgba(0x4389ec85)),
     ] {
         for rect in rects {
-            if rect.row >= 0 && rect.col >= 0 && rect.len > 0 {
+            if in_view(rect.row, rect.col) && rect.len > 0 {
                 rows[rect.row as usize].fills.push((
                     rect.col as u16,
-                    (rect.col + rect.len) as u16,
+                    (rect.col + rect.len).min(i32::from(cols)) as u16,
                     color,
                 ));
             }
         }
     }
+    if cache.metrics != Some(metrics) {
+        cache.rows.clear();
+        cache.metrics = Some(metrics);
+    }
+    cache.rows.resize_with(rows.len(), || None);
     let lines = rows
         .into_iter()
-        .map(|row| row.build(normal, bold))
+        .zip(&mut cache.rows)
+        .map(|(row, slot)| row.build(slot, normal))
         .collect();
-    let mut surface = grid(cols as u16, W, H, lines)
-        .absolute(0.0, 0.0)
+    let mut surface = grid(cols, w, h, lines)
+        .key("terminal-cells")
+        .absolute(0., 0.)
         .w_full()
         .h_full();
-    if cursor {
-        surface = surface.grid_caret(screen.cursor_col as u16, screen.cursor_row as u16);
-        overlays.push(
-            el().absolute(screen.cursor_col as f32 * W, screen.cursor_row as f32 * H)
-                .size(W, H)
-                .border(1.0, Color::srgb(0xe84b52)),
-        );
+    if in_view(screen.cursor_row, screen.cursor_col) {
+        let (col, row) = (screen.cursor_col as u16, screen.cursor_row as u16);
+        let (x, y) = (f32::from(col) * w, f32::from(row) * h);
+        surface = surface.grid_caret(col, row);
+        let mut caret = el()
+            .key("terminal-caret")
+            .absolute(x, y)
+            .size(w, h)
+            .a11y_hidden();
+        if focused {
+            // The IME anchor is the caret rectangle, not the entire viewport.
+            caret = caret.ime_cursor();
+        }
+        overlays.push(caret.border(1., Color::srgb(0xe84b52)));
+        if focused && !preedit.is_empty() {
+            let max_w = f32::from(cols) * w;
+            let overlay_w = (w * (text_cell_width(preedit).max(1) as f32 + 1.)).min(max_w);
+            overlays.push(
+                el().key("ime-preview")
+                    .absolute(x.min(max_w - overlay_w), y)
+                    .size(overlay_w, h)
+                    .fill(Color::srgb(0x203832))
+                    .border_sides([0., 0., 1., 0.], accent())
+                    .clip_soft(0.)
+                    .child(text(preedit).font(normal).color(foreground()).single_line()),
+            );
+        }
     }
-    let stripes = (0..viewport_rows.max(1))
-        .filter(|r| r % 2 == 1 && !screen.is_alt)
-        .map(|r| {
-            el().absolute(0., r as f32 * H)
+    let stripes = (0..visible)
+        .filter(|i| i % 2 == 1 && !screen.is_alt)
+        .map(|i| {
+            el().absolute(0., f32::from(i) * h)
                 .w_full()
-                .h(H)
+                .h(h)
                 .fill(Color::srgb(0x181b23))
                 .a11y_hidden()
         });
     el().key("terminal-grid")
         .w_full()
         .h_full()
-        .clip_soft(0.0)
+        .clip_soft(0.)
         .fill(kit.c.bg_deep)
         .children(stripes)
         .child(surface)

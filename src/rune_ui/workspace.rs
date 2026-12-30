@@ -1,7 +1,7 @@
 //! Terminal workbench with independent file and monitor docks.
 use super::theme::*;
 use super::*;
-use rune::{Cursor, Icon, ScrollSpec};
+use rune::{Cursor, Icon};
 use rune_kit::{glyphs, shell::TabDragState};
 
 const RAIL: f32 = 33.;
@@ -164,13 +164,13 @@ fn rail() -> El {
 fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
     let mut bar = rail()
         .key("workspace-left-rail")
-        .child(right_rule().fill(Color::srgb(0x3a3a3a)));
+        .child(right_rule().fill(boundary()));
     if ssh {
         bar = bar.child(
             rail_button(
                 kit,
                 &glyphs::FOLDER,
-                "文件管理",
+                t("文件管理", "Files"),
                 visible && s.layout.files_active(),
             )
             .on_press(move |s: &mut State| s.layout.left(Left::Files, visible))
@@ -182,7 +182,7 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
         rail_button(
             kit,
             &icons::SERVER,
-            "连接列表",
+            t("连接列表", "Connections"),
             visible && s.layout.left == Left::Connections,
         )
         .on_press(move |s: &mut State| s.layout.left(Left::Connections, visible))
@@ -190,50 +190,72 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
         .key("dock-connections"),
     )
     .child(
-        rail_button(kit, &icons::TERMINAL, "命令输入", s.layout.show_command)
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                s.layout.show_command = !s.layout.show_command;
-                if s.layout.show_command {
-                    tx.focus_in("command-input", "input", true)
-                } else {
-                    tx.focus("terminal-surface", false)
-                }
-            })
-            .build(kit)
-            .key("command-toggle"),
+        rail_button(
+            kit,
+            &icons::TERMINAL,
+            t("命令输入", "Command input"),
+            s.layout.show_command,
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.layout.show_command = !s.layout.show_command;
+            if s.layout.show_command {
+                tx.focus_in("command-input", "input", true)
+            } else {
+                tx.focus("terminal-surface", false)
+            }
+        })
+        .build(kit)
+        .key("command-toggle"),
     )
     .child(
-        rail_button(kit, &glyphs::SEARCH, "查找终端输出", s.layout.show_find)
-            .on_press(|s: &mut State, tx: &mut Tx| s.toggle_find(tx))
-            .build(kit)
-            .key("find-toggle"),
+        rail_button(
+            kit,
+            &glyphs::SEARCH,
+            t("查找终端输出", "Find in terminal"),
+            s.layout.show_find,
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| s.toggle_find(tx))
+        .build(kit)
+        .key("find-toggle"),
     )
     .child(manager::trigger(
         s,
         kit,
         manager::Popup::ToolsRail,
-        icon_button("更多工具", &icons::MORE).build(kit),
+        icon_button(t("更多工具", "More tools"), &icons::MORE).build(kit),
     ))
 }
 
 fn right_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
-    let mut bar = rail().key("workspace-right-rail").child(
-        el().absolute(0., 0.)
-            .w(HAIRLINE)
-            .h_full()
-            .fill(Color::srgb(0x3a3a3a)),
-    );
-    for (choice, glyph, label) in [
-        (Right::Monitor, &icons::ACTIVITY, "服务器监控"),
-        (Right::Shortcuts, &icons::BOOK, "快捷命令"),
-        (Right::Tunnels, &icons::TUNNEL, "隧道与转发"),
+    let mut bar = rail()
+        .key("workspace-right-rail")
+        .child(el().absolute(0., 0.).w(HAIRLINE).h_full().fill(boundary()));
+    for (choice, glyph, key, english) in [
+        (
+            Right::Monitor,
+            &icons::ACTIVITY,
+            "服务器监控",
+            "Server monitor",
+        ),
+        (Right::Shortcuts, &icons::BOOK, "快捷命令", "Quick commands"),
+        (
+            Right::Tunnels,
+            &icons::TUNNEL,
+            "隧道与转发",
+            "Tunnels and forwarding",
+        ),
     ] {
         if ssh || choice == Right::Shortcuts {
             bar = bar.child(
-                rail_button(kit, glyph, label, visible && s.layout.right == choice)
-                    .on_press(move |s: &mut State| s.layout.right(choice, visible))
-                    .build(kit)
-                    .key(format!("dock-{label}")),
+                rail_button(
+                    kit,
+                    glyph,
+                    t(key, english),
+                    visible && s.layout.right == choice,
+                )
+                .on_press(move |s: &mut State| s.layout.right(choice, visible))
+                .build(kit)
+                .key(format!("dock-{key}")),
             );
         }
     }
@@ -251,7 +273,14 @@ fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
     })
     .h_full()
     .w(HANDLE)
-    .fill(Color::srgb(PANEL))
+    .fill(Color::srgb(0x1d2025))
+    .child(
+        el().absolute((HANDLE - HAIRLINE) * 0.5, 0.)
+            .w(HAIRLINE)
+            .h_full()
+            .fill(boundary())
+            .a11y_hidden(),
+    )
     .hover(green())
     .cursor(Cursor::ResizeEw)
     .on_drag(move |s: &mut State, d, tx| {
@@ -293,7 +322,11 @@ impl State {
 }
 
 fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
-    let label = if desktop { "远程桌面" } else { "终端" };
+    let label = if desktop {
+        t("远程桌面", "Remote desktop")
+    } else {
+        t("终端", "Terminal")
+    };
     let tab = row()
         .key("active-surface")
         .h(23.)
@@ -306,7 +339,7 @@ fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
         .fill(Color::srgb(0x15281c))
         .child(text(label).font(kit.ty.ui_medium).color(accent()))
         .child(
-            icon_button("关闭当前会话", &glyphs::CLOSE)
+            icon_button(t("关闭当前会话", "Close current session"), &glyphs::CLOSE)
                 .side(17.)
                 .skin_with(|b| b.icon(green()))
                 .on_press(|s: &mut State| {
@@ -314,7 +347,8 @@ fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
                         s.close_tab(id);
                     }
                 })
-                .build(kit),
+                .build(kit)
+                .key("close-current-terminal"),
         );
     row()
         .key("terminal-actions")
@@ -324,17 +358,17 @@ fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
         .items_center()
         .gap(6.)
         .fill(Color::srgb(PANEL))
-        .child(rule())
+        .child(rule().fill(boundary()))
         .child(tab)
         .child(manager::trigger(
             s,
             kit,
             manager::Popup::NewTab,
-            icon_button("打开会话", &glyphs::PLUS).build(kit),
+            icon_button(t("打开会话", "Open session"), &glyphs::PLUS).build(kit),
         ))
         .child(el().grow(1.))
         .child(
-            icon_button("返回连接中心", &icons::LINK)
+            icon_button(t("返回连接中心", "Back to connections"), &icons::LINK)
                 .side(22.)
                 .skin_with(|b| b.icon(quiet()))
                 .on_press(State::show_manager)
@@ -347,9 +381,9 @@ fn find_box(s: &State, kit: &Kit) -> El {
         .plain()
         .height(26.)
         .width(None)
-        .label("查找终端输出")
+        .label(t("查找终端输出", "Find in terminal"))
         .leading_icon(&glyphs::SEARCH)
-        .placeholder("查找终端输出")
+        .placeholder(t("查找终端输出", "Find in terminal"))
         .text_style(kit.ty.ui)
         .on_edit(|s: &mut State| &mut s.terminal_find_edit)
         .on_key_preview(|s: &mut State, e, tx| match e.key {
@@ -374,15 +408,21 @@ fn find_box(s: &State, kit: &Kit) -> El {
         .px(8.)
         .gap(6.)
         .fill(Color::srgb(PANEL))
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), None)
+                .h(HAIRLINE)
+                .fill(boundary())
+                .a11y_hidden(),
+        )
         .child(el().grow(1.).min_w(0.).child(field))
         .child(
-            Button::new("查找")
+            Button::new(t("查找", "Find"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(State::find_terminal)
                 .build(kit),
         )
         .child(
-            icon_button("关闭查找", &glyphs::CLOSE)
+            icon_button(t("关闭查找", "Close search"), &glyphs::CLOSE)
                 .on_press(State::toggle_find)
                 .build(kit),
         )
@@ -393,8 +433,11 @@ fn composer(s: &State, kit: &Kit) -> El {
         .plain()
         .width(None)
         .height(28.)
-        .placeholder("输入命令，按 Enter 发送")
-        .label("命令")
+        .placeholder(t(
+            "输入命令，按 Enter 发送",
+            "Type a command and press Enter to send",
+        ))
+        .label(t("命令", "Command"))
         .text_style(kit.ty.mono)
         .on_edit(|s: &mut State| &mut s.command_edit)
         .on_key_preview(|s: &mut State, e, tx| match e.key {
@@ -422,9 +465,15 @@ fn composer(s: &State, kit: &Kit) -> El {
         .px(8.)
         .gap(6.)
         .fill(Color::srgb(PANEL))
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), None)
+                .h(HAIRLINE)
+                .fill(boundary())
+                .a11y_hidden(),
+        )
         .child(el().grow(1.).min_w(0.).child(field))
         .child(
-            action("发送")
+            action(t("发送", "Send"))
                 .icon(&icons::SEND)
                 .on_press(State::submit_command)
                 .build(kit)
@@ -432,44 +481,8 @@ fn composer(s: &State, kit: &Kit) -> El {
         )
 }
 
-fn shortcuts(state: &State, kit: &Kit) -> El {
-    let mut body = col()
-        .w_full()
-        .padding(10.)
-        .gap(6.)
-        .child(text("快捷命令").font(kit.ty.body_medium).color(ink()));
-    let store = state.store.borrow();
-    if store.quick_commands().is_empty() {
-        body = body.child(text("暂无已保存的快捷命令").font(kit.ty.ui).color(quiet()));
-    }
-    for (i, c) in store.quick_commands().iter().enumerate() {
-        body = body.child(
-            Button::new(&c.name)
-                .variant(ButtonVariant::Ghost)
-                .icon(&icons::TERMINAL)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(c) = s.store.borrow().quick_commands().get(i) {
-                        s.layout.show_command = true;
-                        s.command_edit.replace_text(c.command.clone());
-                        tx.focus_in("command-input", "input", true);
-                    }
-                })
-                .build(kit)
-                .key(format!("quick-{i}"))
-                .w_full()
-                .h(28.),
-        );
-    }
-    col()
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(body)
-}
-
-fn middle(state: &State, kit: &Kit, desktop: bool) -> El {
+fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
+    let metrics = TerminalMetrics::for_store(&state.store.borrow(), scale);
     let mut term_kit = kit.clone();
     term_kit.c.bg_deep = Color::srgb(TERMINAL);
     let lost = state
@@ -490,16 +503,8 @@ fn middle(state: &State, kit: &Kit, desktop: bool) -> El {
                 .min_h(0.)
                 .w_full()
                 .px(if desktop { 0. } else { 5. })
-                .child(terminal_surface(state, &term_kit)),
+                .child(terminal_surface(state, &term_kit, metrics)),
         );
-    if !state.ime_preedit.is_empty() {
-        middle = middle.child(
-            text(&state.ime_preedit)
-                .font(kit.ty.mono)
-                .color(accent())
-                .truncate(),
-        );
-    }
     if let Some(reason) = lost {
         middle = middle.child(
             row()
@@ -511,7 +516,7 @@ fn middle(state: &State, kit: &Kit, desktop: bool) -> El {
                 .gap(8.)
                 .fill(Color::srgb(0x2c2419))
                 .child(
-                    text("已断开")
+                    text(t("已断开", "Disconnected"))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.warning.fg),
                 )
@@ -524,9 +529,14 @@ fn middle(state: &State, kit: &Kit, desktop: bool) -> El {
                         .truncate(),
                 )
                 .child(
-                    action("重新连接")
-                        .on_press(State::connect_selected)
+                    action(t("重新连接", "Reconnect"))
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.connect_selected();
+                            tx.focus("terminal-surface", false);
+                            tx.instant();
+                        })
                         .build(kit)
+                        .key("reconnect-terminal")
                         .h(26.),
                 ),
         );
@@ -548,7 +558,7 @@ fn status_line(state: &State, kit: &Kit) -> El {
         .child(
             el().pin(Some(0.), Some(0.), Some(0.), None)
                 .h(HAIRLINE)
-                .fill(Color::srgb(0x323232)),
+                .fill(boundary()),
         );
     if let Some(item) = state.selected_session() {
         let lost = state.layout.disconnected.contains_key(&item.id);
@@ -556,6 +566,9 @@ fn status_line(state: &State, kit: &Kit) -> El {
         let connecting = state.desktops.get(&item.id).is_some_and(|d| !d.connected);
         #[cfg(not(feature = "remote-desktop"))]
         let connecting = false;
+        let connecting = connecting
+            || (state.handles.contains_key(&item.id)
+                && !state.session_aux.get(&item.id).is_some_and(|a| a.connected));
         bar = bar
             .child(el().size(6., 6.).radius(3.).fill(if lost {
                 kit.c.danger.fg
@@ -647,7 +660,7 @@ pub(super) fn view(
             )
             .child(divider(true, l, r, width));
     }
-    body = body.child(middle(state, kit, desktop));
+    body = body.child(middle(state, kit, desktop, _scale));
     if r > 0. && !desktop {
         let panel = match state.layout.right {
             Right::Monitor => monitor::panel(state, kit),

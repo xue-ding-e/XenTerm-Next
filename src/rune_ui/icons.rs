@@ -13,6 +13,37 @@ macro_rules! outline {
     };
 }
 
+// Titlebar artwork is independent of the glyphs reused by lists and toolbars.
+pub(super) static NAV_LINK: Icon = Icon {
+    name: "xenterm-nav-link",
+    view: 16.,
+    body: outline!("M6.4 5.2L8.7 2.9A3.1 3.1 0 0 1 13.1 7.3L10.8 9.6M5.2 6.4L2.9 8.7A3.1 3.1 0 0 0 7.3 13.1L9.6 10.8M6 10L10 6"),
+};
+
+pub(super) static NAV_CONSOLE: Icon = Icon {
+    name: "xenterm-nav-console",
+    view: 16.,
+    body: outline!("M1.5 1.5H14.5V14.5H1.5ZM4 5L6.8 8L4 11M8.5 11H11.5"),
+};
+
+pub(super) static NAV_COMMANDS: Icon = Icon {
+    name: "xenterm-nav-commands",
+    view: 16.,
+    body: outline!("M2.5 1H13.5V15H2.5ZM8.5 1V6.5L10 5L11.5 6.5V1"),
+};
+
+pub(super) static TOOLTIP_ARROW: Icon = Icon {
+    name: "xenterm-tooltip-arrow",
+    view: 16.,
+    body: r#"<path fill="currentColor" d="M0 10L7 3Q8 2 9 3L16 10V12H0Z"/>"#,
+};
+
+pub(super) static NAV_SESSIONS: Icon = Icon {
+    name: "xenterm-nav-sessions",
+    view: 16.,
+    body: outline!("M4 5.5L8 10.5L12 5.5"),
+};
+
 pub(super) static LINK: Icon = Icon {
     name: "xenterm-connections-link",
     view: 16.0,
@@ -34,7 +65,7 @@ pub(super) static BOOK: Icon = Icon {
 pub(super) static WRENCH: Icon = Icon {
     name: "xenterm-connections-wrench",
     view: 16.0,
-    body: outline!("M11.5 1.6L9 4.1L11.9 7L14.4 4.5C15.2 8 12.6 10 9.5 9L4.6 13.9C3 15.5 0.5 13 2.1 11.4L7 6.5C6 3.4 8 0.8 11.5 1.6Z"),
+    body: outline!("M11.7 2L8.8 4.9L11.1 7.2L14 4.3C15.3 7.8 12.6 10.6 9.2 9.6L4.4 14.4L1.6 11.6L6.4 6.8C5.4 3.4 8.2 0.7 11.7 2Z"),
 };
 
 pub(super) static SETTINGS: Icon = Icon {

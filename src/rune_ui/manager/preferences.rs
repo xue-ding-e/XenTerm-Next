@@ -29,11 +29,14 @@ impl ProtocolPage {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Ssh => "安全终端、本地终端和串口",
-            Self::Rdp => "Windows 远程桌面",
-            Self::Telnet => "网络终端",
-            Self::Forward => "SSH 端口转发和动态代理",
-            Self::Vnc => "远程桌面控制",
+            Self::Ssh => t(
+                "安全终端、本地终端和串口",
+                "SSH, local and serial terminals",
+            ),
+            Self::Rdp => t("Windows 远程桌面", "Windows Remote Desktop"),
+            Self::Telnet => t("网络终端", "Network terminal"),
+            Self::Forward => t("SSH 端口转发和动态代理", "SSH forwarding and dynamic proxy"),
+            Self::Vnc => t("远程桌面控制", "Remote desktop control"),
         }
     }
 }
@@ -198,8 +201,10 @@ impl State {
             v.expanded_details = details;
             v.sidebar_width = width;
         }) {
-            self.manager
-                .show_notice("连接列表显示设置只在本次运行中生效。配置文件未能写入。");
+            self.manager.show_notice(t(
+                "连接列表显示设置只在本次运行中生效。配置文件未能写入。",
+                "Could not save the view. Changes last until exit.",
+            ));
         }
     }
 
@@ -216,7 +221,7 @@ impl State {
         let page = self.protocol_page;
         let schema = columns(page);
         let mut display = ConnectionTableDisplay::default();
-        for &(key, _) in schema {
+        for &key in schema {
             if !required(key) && self.connection_table.is_column_hidden(key) {
                 display.hidden.push(key.into());
             }
@@ -243,8 +248,10 @@ impl State {
                 v.tables.insert(page.id().into(), display);
             }
         }) {
-            self.manager
-                .show_notice("未能保存列表列宽和显示设置。本次运行中仍可使用。");
+            self.manager.show_notice(t(
+                "未能保存列表列宽和显示设置。本次运行中仍可使用。",
+                "Could not save columns. Changes last until exit.",
+            ));
         }
     }
 
@@ -255,56 +262,70 @@ impl State {
     }
 }
 
-pub(super) fn columns(page: ProtocolPage) -> &'static [(&'static str, &'static str)] {
+pub(super) fn columns(page: ProtocolPage) -> &'static [&'static str] {
     match page {
         ProtocolPage::Ssh => &[
-            ("check", "多选"),
-            ("favorite", "收藏"),
-            ("system", "系统"),
-            ("latency", "延迟"),
-            ("name", "名称"),
-            ("address", "地址"),
-            ("info", "信息"),
-            ("note", "备注"),
-            ("operation", "操作"),
+            "check",
+            "favorite",
+            "system",
+            "latency",
+            "name",
+            "address",
+            "info",
+            "note",
+            "operation",
         ],
         ProtocolPage::Vnc => &[
-            ("check", "多选"),
-            ("favorite", "收藏"),
-            ("name", "名称"),
-            ("address", "地址"),
-            ("login", "用户名"),
-            ("display", "显示模式"),
-            ("note", "备注"),
-            ("operation", "操作"),
+            "check",
+            "favorite",
+            "name",
+            "address",
+            "login",
+            "display",
+            "note",
+            "operation",
         ],
         ProtocolPage::Rdp => &[
-            ("check", "多选"),
-            ("favorite", "收藏"),
-            ("latency", "延迟"),
-            ("name", "名称"),
-            ("address", "地址"),
-            ("login", "用户名"),
-            ("note", "备注"),
-            ("operation", "操作"),
+            "check",
+            "favorite",
+            "latency",
+            "name",
+            "address",
+            "login",
+            "note",
+            "operation",
         ],
         ProtocolPage::Telnet => &[
-            ("check", "多选"),
-            ("favorite", "收藏"),
-            ("latency", "延迟"),
-            ("name", "名称"),
-            ("address", "地址"),
-            ("note", "备注"),
-            ("operation", "操作"),
+            "check",
+            "favorite",
+            "latency",
+            "name",
+            "address",
+            "note",
+            "operation",
         ],
-        ProtocolPage::Forward => &[
-            ("type", "类型"),
-            ("name", "名称"),
-            ("server", "服务器"),
-            ("mapping", "转发映射"),
-            ("status", "状态"),
-            ("actions", "操作"),
-        ],
+        ProtocolPage::Forward => &["type", "name", "server", "mapping", "status", "actions"],
+    }
+}
+
+pub(super) fn column_title(id: &str) -> &'static str {
+    match id {
+        "check" => t("多选", "Multi-select"),
+        "favorite" => t("收藏", "Favorite"),
+        "system" => t("系统", "System"),
+        "latency" => t("延迟", "Latency"),
+        "name" => t("名称", "Name"),
+        "address" => t("地址", "Address"),
+        "info" => t("信息", "Info"),
+        "note" => t("备注", "Notes"),
+        "operation" | "actions" => t("操作", "Actions"),
+        "login" => t("用户名", "User"),
+        "display" => t("显示模式", "Display"),
+        "type" => t("类型", "Type"),
+        "server" => t("服务器", "Server"),
+        "mapping" => t("转发映射", "Forwarding"),
+        "status" => t("状态", "Status"),
+        _ => "",
     }
 }
 
@@ -312,7 +333,7 @@ pub(super) fn column_menu(state: &State, kit: &Kit, mut menu: rune_kit::Menu) ->
     use rune_kit::{MenuCheckPlacement, MenuItem, Placement};
     let page = state.protocol_page;
     menu = menu
-        .group_label("列显示设置")
+        .group_label(t("列显示设置", "Visible columns"))
         .min_width(190.)
         .max_width(202.)
         .padding(4.)
@@ -321,22 +342,20 @@ pub(super) fn column_menu(state: &State, kit: &Kit, mut menu: rune_kit::Menu) ->
         .check_placement(MenuCheckPlacement::Leading)
         .check_color(accent())
         .surface_fill(Color::srgb(0x303030))
-        .border_color(Color::srgb(0x444444));
-    for &(id, title) in columns(page) {
+        .border_color(boundary());
+    for &id in columns(page) {
         if required(id) {
             continue;
         }
         let visible = !state.connection_table.is_column_hidden(id);
-        menu = menu.item(
-            MenuItem::new(title)
-                .checked(visible)
-                .on_select(move |s: &mut State| {
-                    if s.protocol_page == page {
-                        s.set_column_visible(id, !visible);
-                        s.persist_columns();
-                    }
-                }),
-        );
+        menu = menu.item(MenuItem::new(column_title(id)).checked(visible).on_select(
+            move |s: &mut State| {
+                if s.protocol_page == page {
+                    s.set_column_visible(id, !visible);
+                    s.persist_columns();
+                }
+            },
+        ));
     }
     let mut bulk = row()
         .key("connection-columns-bulk")
@@ -345,18 +364,21 @@ pub(super) fn column_menu(state: &State, kit: &Kit, mut menu: rune_kit::Menu) ->
         .py(4.)
         .items_center()
         .gap(6.);
-    for (label, on) in [("全选", true), ("全不选", false)] {
+    for (label, on) in [
+        (t("全选", "Show all"), true),
+        (t("全不选", "Hide all"), false),
+    ] {
         let done = columns(page)
             .iter()
-            .filter(|(id, _)| !required(id))
-            .all(|(id, _)| state.connection_table.is_column_hidden(id) != on);
+            .filter(|id| !required(id))
+            .all(|id| state.connection_table.is_column_hidden(id) != on);
         bulk = bulk.child(
             Button::new(label)
                 .variant(ButtonVariant::Outline)
                 .disabled(done)
                 .on_press(move |s: &mut State| {
                     if s.protocol_page == page {
-                        for &(id, _) in columns(page) {
+                        for &id in columns(page) {
                             if !required(id) {
                                 s.set_column_visible(id, on);
                             }
@@ -368,16 +390,14 @@ pub(super) fn column_menu(state: &State, kit: &Kit, mut menu: rune_kit::Menu) ->
                 .size(78., 24.),
         );
     }
-    menu.separator()
-        .custom(bulk)
-        .item(
-            MenuItem::new("恢复默认列")
-                .icon(&icons::REFRESH)
-                .on_select(|s: &mut State| {
-                    s.manager.popup = None;
-                    s.reset_columns();
-                }),
-        )
+    menu.separator().custom(bulk).item(
+        MenuItem::new(t("恢复默认列", "Reset columns"))
+            .icon(&icons::REFRESH)
+            .on_select(|s: &mut State| {
+                s.manager.popup = None;
+                s.reset_columns();
+            }),
+    )
 }
 
 impl State {
@@ -411,20 +431,20 @@ fn flexible(id: &str) -> bool {
     )
 }
 
-fn canonical_order(schema: &[(&str, &str)], preferred: &[String]) -> Vec<String> {
+fn canonical_order(schema: &[&str], preferred: &[String]) -> Vec<String> {
     let mut result = vec![];
     for key in std::iter::once("check")
         .chain(preferred.iter().map(String::as_str))
-        .chain(schema.iter().map(|c| c.0))
+        .chain(schema.iter().copied())
     {
-        if schema.iter().any(|c| c.0 == key)
+        if schema.contains(&key)
             && !matches!(key, "operation" | "actions")
             && !result.iter().any(|s| s == key)
         {
             result.push(key.to_owned());
         }
     }
-    result.push(schema.last().unwrap().0.to_owned());
+    result.push((*schema.last().unwrap()).to_owned());
     result
 }
 
@@ -435,7 +455,7 @@ fn table_state(page: ProtocolPage, saved: Option<&ConnectionTableDisplay>) -> Ta
         if !saved.order.is_empty() {
             table.set_column_order(canonical_order(schema, &saved.order));
         }
-        for &(key, _) in schema {
+        for &key in schema {
             if !required(key) && saved.hidden.iter().any(|k| k == key) {
                 table.set_column_hidden(key, true);
             }
@@ -486,7 +506,7 @@ pub(super) fn overlay(
         let visible = !draft.hidden.contains(&page);
         let locked = visible && draft.hidden.len() == ALL.len() - 1;
         let switch = Switch::new(visible)
-            .label(format!("显示{}", page.label()))
+            .label(format!("{}{}", t("显示", "Show "), page.label()))
             .hide_label()
             .flat()
             .track_on_color(green())
@@ -501,7 +521,8 @@ pub(super) fn overlay(
         let name = text(page.label())
             .font(kit.ty.ui_medium)
             .color(if visible { ink() } else { quiet() })
-            .w(48.);
+            .w(if is_en() { 68. } else { 48. })
+            .truncate();
         let detail = text(page.description())
             .font(kit.ty.ui)
             .color(quiet())
@@ -515,15 +536,15 @@ pub(super) fn overlay(
                 .h(row_height)
                 .items_center()
                 .gap(8.)
-                .hover_fill(Color::WHITE.alpha(0.045))
+                .hover_fill(Color::WHITE.alpha(0.10))
                 .radius(5.)
                 .pr(8.)
-                .child(rule().fill(Color::srgb(0x353535)))
+                .child(rule().fill(boundary()))
                 .child(
                     handle.bind(
                         el().size(28., row_height.min(32.))
                             .center()
-                            .help("拖动调整顺序")
+                            .help(t("拖动调整顺序", "Drag to reorder"))
                             .child(icon(&icons::GRIP, 15.).color(quiet())),
                     ),
                 )
@@ -534,7 +555,7 @@ pub(super) fn overlay(
         })
     });
     let list = SortableList::new("protocol-order")
-        .label("协议顺序")
+        .label(t("协议顺序", "Protocol order"))
         .gap(0.)
         .items(items)
         .state(&state.manager.protocol_sort, |s: &mut State| {
@@ -550,18 +571,24 @@ pub(super) fn overlay(
         .w_full()
         .gap(8.)
         .children((!compact && !state.manager.protocol_error).then(|| {
-            text("拖动左侧手柄调整顺序，至少保留一个协议。")
-                .w_full()
-                .font(kit.ty.ui)
-                .color(quiet())
-                .wrap()
+            text(t(
+                "拖动左侧手柄调整顺序，至少保留一个协议。",
+                "Drag to reorder. Keep at least one protocol visible.",
+            ))
+            .w_full()
+            .font(kit.ty.ui)
+            .color(quiet())
+            .wrap()
         }))
         .child(list)
         .children(state.manager.protocol_error.then(|| {
-            text("无法保存，请检查配置目录后重试。")
-                .font(kit.ty.ui)
-                .color(kit.c.danger.fg)
-                .wrap()
+            text(t(
+                "无法保存，请检查配置目录后重试。",
+                "Save failed. Check the config folder and retry.",
+            ))
+            .font(kit.ty.ui)
+            .color(kit.c.danger.fg)
+            .wrap()
         }));
     let footer = row()
         .key("protocol-actions")
@@ -569,7 +596,7 @@ pub(super) fn overlay(
         .items_center()
         .gap(6.)
         .child(
-            Button::new("恢复默认")
+            Button::new(t("恢复默认", "Reset"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut State| s.manager.protocol_draft = Some(Protocols::default()))
                 .build(kit)
@@ -577,20 +604,22 @@ pub(super) fn overlay(
         )
         .child(el().grow(1.))
         .child(
-            Button::new("取消")
+            Button::new(t("取消", "Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(State::close_protocols)
                 .build(kit)
+                .px(5.)
                 .size(60., 32.),
         )
         .child(
-            action("保存")
+            action(t("保存", "Save"))
                 .on_press(State::save_protocols)
                 .build(kit)
+                .px(5.)
                 .size(60., 32.)
                 .key("save-protocols"),
         );
-    Dialog::new("manage-protocols", "管理协议")
+    Dialog::new("manage-protocols", t("管理协议", "Manage protocols"))
         .content_key("protocol-dialog")
         .width(432.)
         .open(true)
@@ -603,4 +632,27 @@ pub(super) fn overlay(
         .on_close(State::close_protocols)
         .build(&modal_kit, layers);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_order_uses_only_protocol_keys() {
+        for page in ALL {
+            let schema = columns(page);
+            let preferred = ["address", "address", "unknown", "name"].map(String::from);
+            let order = canonical_order(schema, &preferred);
+            assert_eq!(order.len(), schema.len());
+            assert_eq!(order.last().map(String::as_str), schema.last().copied());
+            for &id in schema {
+                assert_eq!(order.iter().filter(|s| s.as_str() == id).count(), 1);
+                assert!(!column_title(id).is_empty());
+            }
+            if page != ProtocolPage::Forward {
+                assert_eq!(&order[..3], ["check", "address", "name"]);
+            }
+        }
+    }
 }

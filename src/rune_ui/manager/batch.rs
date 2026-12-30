@@ -14,17 +14,19 @@ pub(super) enum Action {
     Move,
     Remove,
     Connect,
+    Concurrent,
 }
 
 impl Action {
     fn label(self) -> &'static str {
         match self {
-            Self::CopyAddresses => "复制地址",
-            Self::CopyDetails => "复制连接信息",
-            Self::Duplicate => "复制副本",
-            Self::Move => "移动到分组",
-            Self::Remove => "删除连接",
-            Self::Connect => "打开会话",
+            Self::CopyAddresses => t("复制地址", "Copy addresses"),
+            Self::CopyDetails => t("复制连接信息", "Copy details"),
+            Self::Duplicate => t("复制副本", "Duplicate"),
+            Self::Move => t("移动到分组", "Move to group"),
+            Self::Remove => t("删除连接", "Delete"),
+            Self::Connect => t("打开会话", "Open sessions"),
+            Self::Concurrent => t("并发会话", "Concurrent sessions"),
         }
     }
     fn icon(self) -> &'static rune::Icon {
@@ -35,26 +37,44 @@ impl Action {
             Self::Move => &glyphs::FOLDER,
             Self::Remove => &icons::TRASH,
             Self::Connect => &icons::TERMINAL,
+            Self::Concurrent => &icons::SPLIT,
         }
     }
+    fn supports(self, items: &[SessionItem]) -> bool {
+        !items.is_empty()
+            && items.iter().all(|item| match self {
+                Self::Concurrent => concurrent::eligible(item),
+                Self::Connect => {
+                    !item.id.starts_with("system:")
+                        && !matches!(item.kind, SessionKind::Rdp | SessionKind::Vnc)
+                }
+                _ => !item.id.starts_with("system:"),
+            })
+    }
+
     fn blocked(self, state: &State, items: &[SessionItem]) -> bool {
-        match self {
-            Self::CopyAddresses | Self::CopyDetails => state.manager.hide_addresses,
-            Self::Connect => items
-                .iter()
-                .any(|s| matches!(s.kind, SessionKind::Rdp | SessionKind::Vnc)),
-            _ => false,
-        }
+        !self.supports(items)
+            || match self {
+                Self::CopyAddresses | Self::CopyDetails => state.manager.hide_addresses,
+                Self::Remove => items.iter().any(|i| state.open_tabs.contains(&i.id)),
+                _ => false,
+            }
+    }
+
+    pub(super) fn checked_enabled(self, state: &State) -> bool {
+        state.protocol_page != ProtocolPage::Forward
+            && !self.blocked(state, &selected_rows(state, &scope_items(state)))
     }
 }
 
-const ACTIONS: [Action; 6] = [
+const ACTIONS: [Action; 7] = [
     Action::CopyAddresses,
     Action::CopyDetails,
     Action::Duplicate,
     Action::Move,
     Action::Remove,
     Action::Connect,
+    Action::Concurrent,
 ];
 
 pub(super) struct Draft {
@@ -102,7 +122,10 @@ impl State {
         }
     }
 
-    fn run_checked(&mut self, action: Action, tx: &mut Tx) {
+    pub(super) fn run_checked(&mut self, action: Action, tx: &mut Tx) {
+        if self.protocol_page == ProtocolPage::Forward {
+            return;
+        }
         let items = selected_rows(self, &scope_items(self));
         self.prepare_batch(action, items, tx);
     }
@@ -120,10 +143,11 @@ impl State {
 
     fn prepare_batch(&mut self, action: Action, items: Vec<SessionItem>, tx: &mut Tx) {
         self.manager.popup = None;
-        if items.is_empty() || action.blocked(self, &items) {
+        if action.blocked(self, &items) {
             return;
         }
         match action {
+            Action::Concurrent => self.open_concurrent(items),
             Action::CopyAddresses => tx.copy(
                 items
                     .iter()
@@ -168,8 +192,11 @@ impl State {
     }
 
     fn apply_batch(&mut self, d: &Draft, tx: &mut Tx) -> Result<(), &'static str> {
-        if d.items.is_empty() || d.action.blocked(self, &d.items) {
-            return Err("当前选择无法执行此操作。");
+        if !d.action.supports(&d.items) {
+            return Err(t(
+                "当前选择无法执行此操作。",
+                "This action is unavailable for the selection.",
+            ));
         }
         let records = grouped_sessions(&self.store.borrow());
         let index = records
@@ -181,12 +208,16 @@ impl State {
             .iter()
             .any(|i| index.get(i.id.as_str()).copied() != Some(i) || i.id.starts_with("system:"))
         {
-            return Err("连接已变更，请刷新列表后重新选择。");
+            return Err(t(
+                "连接已变更，请刷新列表后重新选择。",
+                "Connections changed. Refresh and select them again.",
+            ));
         }
         if d.action == Action::Connect {
-            let items = d.items.clone();
             self.clear_checks();
-            self.open_concurrent(items);
+            for item in &d.items {
+                self.open_saved(&item.id);
+            }
             return Ok(());
         }
         let mut store = self.store.borrow_mut();
@@ -197,7 +228,10 @@ impl State {
             .collect::<HashSet<_>>();
         if d.action == Action::Remove {
             if self.open_tabs.iter().any(|id| ids.contains(id.as_str())) {
-                return Err("选择中包含已打开的会话，请先关闭对应标签。");
+                return Err(t(
+                    "选择中包含已打开的会话，请先关闭对应标签。",
+                    "Close the selected session tabs first.",
+                ));
             }
             if store.sessions().iter().any(|s| {
                 !ids.contains(s.id.as_str())
@@ -206,7 +240,10 @@ impl State {
                             .iter()
                             .any(|id| ids.contains(id.as_str())))
             }) {
-                return Err("其他连接仍将所选主机用作跳板，请先更新跳板配置。");
+                return Err(t(
+                    "其他连接仍将所选主机用作跳板，请先更新跳板配置。",
+                    "Other connections use these hosts as jump hosts. Update their routes first.",
+                ));
             }
         }
         if d.action == Action::Move
@@ -214,7 +251,10 @@ impl State {
             && (crate::config::is_reserved_session_group(&d.target)
                 || !store.session_group_exists(&d.target))
         {
-            return Err("目标分组已变化，请重新选择。");
+            return Err(t(
+                "目标分组已变化，请重新选择。",
+                "The group changed. Select it again.",
+            ));
         }
         let original = store.cache.clone();
         let mut first = None;
@@ -228,7 +268,10 @@ impl State {
                 for item in &d.items {
                     let Some(mut session) = store.get(&item.id).cloned() else {
                         store.cache = original;
-                        return Err("原连接已不存在。");
+                        return Err(t(
+                            "原连接已不存在。",
+                            "The original connection no longer exists.",
+                        ));
                     };
                     session.id = uuid::Uuid::new_v4().to_string();
                     session.name = copy_name(&mut names, item);
@@ -251,11 +294,14 @@ impl State {
                     store.remove(&item.id);
                 }
             }
-            _ => return Err("操作不可用。"),
+            _ => return Err(t("操作不可用。", "Action unavailable.")),
         }
         if store.save().is_err() {
             store.cache = original;
-            return Err("本次操作未保存，请检查配置目录后重试。");
+            return Err(t(
+                "本次操作未保存，请检查配置目录后重试。",
+                "Could not save changes. Check the configuration folder and try again.",
+            ));
         }
         drop(store);
         self.clear_checks();
@@ -315,24 +361,30 @@ pub(super) fn toolbar(
     if selected.is_empty() {
         return None;
     }
+    let tiny = available < 280.;
+    let count = selected.len();
     let mut bar = row()
         .key("batch-toolbar")
         .w_full()
         .h(TOOLBAR)
-        .px(12.)
+        .px(if tiny { 4. } else { 12. })
         .pb(1.6)
-        .gap(8.)
+        .gap(if tiny { 4. } else { 8. })
         .items_center()
         .child(
-            text(format!("已选 {} 项", selected.len()))
-                .font(kit.ty.ui_medium)
-                .color(accent()),
+            text(if tiny {
+                count.to_string()
+            } else if is_en() {
+                format!("{count} selected")
+            } else {
+                format!("已选 {count} 项")
+            })
+            .font(kit.ty.ui_medium)
+            .color(accent()),
         );
-    if available >= 750. {
+    let expanded_width = if is_en() { 1100. } else { 920. };
+    if available >= expanded_width {
         for action in ACTIONS {
-            if action == Action::Connect && action.blocked(state, &selected) {
-                continue;
-            }
             let mut control = tool(action.label(), action.icon())
                 .disabled(action.blocked(state, &selected))
                 .on_press(move |s: &mut State, tx: &mut Tx| s.run_checked(action, tx));
@@ -341,7 +393,10 @@ pub(super) fn toolbar(
                     control.skin_with(|b| b.ink(Color::srgb(0xff8984)).icon(Color::srgb(0xff8984)));
             }
             if action == Action::CopyDetails {
-                control = control.help("复制不含凭据、代理和备注的 JSON 信息");
+                control = control.help(t(
+                    "复制不含凭据、代理和备注的 JSON 信息",
+                    "Copy JSON without credentials, proxies or notes",
+                ));
             }
             bar = bar.child(control.build(kit));
         }
@@ -350,26 +405,38 @@ pub(super) fn toolbar(
             state,
             kit,
             Popup::Batch,
-            tool("批量操作", &icons::MORE).build(kit),
+            tool(
+                if tiny {
+                    t("操作", "Actions")
+                } else {
+                    t("批量操作", "Batch actions")
+                },
+                &icons::MORE,
+            )
+            .build(kit),
         ));
     }
     Some(
         bar.child(el().grow(1.)).child(
-            Button::new("取消选择")
-                .variant(ButtonVariant::Ghost)
-                .on_press(State::clear_checks)
-                .build(kit)
-                .key("batch-clear"),
+            Button::new(if tiny {
+                t("取消", "Clear")
+            } else {
+                t("取消选择", "Clear")
+            })
+            .variant(ButtonVariant::Ghost)
+            .on_press(State::clear_checks)
+            .build(kit)
+            .key("batch-clear"),
         ),
     )
 }
 
 pub(super) fn menu(state: &State, mut menu: Menu) -> Menu {
     let items = selected_rows(state, &scope_items(state));
+    if is_en() {
+        menu = menu.min_width(204.);
+    }
     for action in ACTIONS {
-        if action == Action::Connect && action.blocked(state, &items) {
-            continue;
-        }
         menu = menu.item(
             MenuItem::new(action.label())
                 .icon(action.icon())
@@ -378,4 +445,44 @@ pub(super) fn menu(state: &State, mut menu: Menu) -> Menu {
         );
     }
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(kind: SessionKind) -> SessionItem {
+        SessionItem {
+            id: kind.as_str().into(),
+            kind,
+            name: String::new(),
+            detail: String::new(),
+            address: String::new(),
+            login: String::new(),
+            note: String::new(),
+            display_mode: "",
+        }
+    }
+
+    #[test]
+    fn open_and_concurrent_check_the_whole_selection() {
+        use SessionKind::*;
+        let mut items = vec![item(Ssh), item(Telnet)];
+        assert!(Action::Concurrent.supports(&items));
+        assert!(Action::Connect.supports(&items));
+        for kind in [Serial, Local, Rdp, Vnc] {
+            items.push(item(kind));
+            assert!(!Action::Concurrent.supports(&items));
+            assert_eq!(
+                Action::Connect.supports(&items),
+                matches!(kind, Serial | Local)
+            );
+            items.pop();
+        }
+        items[0].id = "system:test".into();
+        for action in ACTIONS {
+            assert!(!action.supports(&[]));
+            assert!(!action.supports(&items));
+        }
+    }
 }

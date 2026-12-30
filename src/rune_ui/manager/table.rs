@@ -1,3 +1,4 @@
+use super::preferences::column_title;
 use super::*;
 use rune_kit::{
     Cell, Checkbox, CheckboxColors, ControlSize, Switch, Table, TableColumn, TableStyle,
@@ -9,6 +10,23 @@ const STAR: f32 = 44.;
 const SYSTEM: f32 = 80.;
 const LATENCY: f32 = 85.6;
 const OPERATIONS: f32 = 201.;
+
+fn connect_width(english: bool) -> f32 {
+    if english {
+        68.
+    } else {
+        ACTION_WIDTH
+    }
+}
+
+fn operation_width(compact: bool, english: bool) -> f32 {
+    match (compact, english) {
+        (true, true) => 116.,
+        (true, false) => 98.,
+        (false, true) => 228.,
+        (false, false) => OPERATIONS,
+    }
+}
 
 fn checkbox(
     kit: &Kit,
@@ -30,13 +48,17 @@ pub(super) fn operation_heading(state: &State, kit: &Kit, inset: f32) -> El {
         .items_center()
         .gap(6.)
         .px(inset)
-        .child(text("操作").font(kit.ty.ui_medium).color(kit.c.text_muted))
+        .child(
+            text(column_title("operation"))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_muted),
+        )
         .child(el().grow(1.))
         .child(trigger(
             state,
             kit,
             Popup::Columns,
-            compact_icon("设置显示列", &icons::SETTINGS, 12.8)
+            compact_icon(t("设置显示列", "Choose columns"), &icons::SETTINGS, 12.8)
                 .variant(IconButtonVariant::Outline)
                 .skin_with(|s| s.icon(quiet()).ring(Some((HAIRLINE, line()))))
                 .side(22.4)
@@ -60,7 +82,7 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
         return cell.center().child(
             checkbox(
                 kit,
-                "全选当前列表".into(),
+                t("全选当前列表", "Select all listed connections").into(),
                 all,
                 count > 0 && !all,
                 move |s| {
@@ -80,7 +102,9 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
     if id == "operation" {
         return operation_heading(state, kit, 12.8);
     }
-    if matches!(id, "display" | "login" | "note") {
+    if is_en() && id != "favorite" {
+        cell = cell.gap(4.).px(6.);
+    } else if matches!(id, "display" | "login" | "note") {
         cell = cell.gap(6.).px(9.);
     }
     cell = cell.child(
@@ -89,24 +113,21 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
             .fill(Color::BLACK)
             .center()
             .a11y_hidden()
-            .child(icon(&icons::GRIP, 13.).color(Color::srgb(0x999999))),
+            .child(icon(&icons::GRIP, 13.).color(Color::srgb(0xb1b5ba))),
     );
     let label = match id {
-        "system" => "系统",
-        "latency" => "延迟",
-        "name" => "名称",
-        "address" => "地址",
-        "info" => "信息",
-        "login" => "用户名",
-        "display" => "显示模式",
-        "note" => "备注",
-        _ => "",
+        "favorite" => "",
+        "system" => t("系统", "OS"),
+        "latency" => t("延迟", "RTT"),
+        _ => column_title(id),
     };
     if !label.is_empty() {
         cell = cell.child(
             text(label)
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_muted)
+                .help_when_truncated(column_title(id).to_string())
+                .min_w(0.)
                 .shrink()
                 .truncate(),
         );
@@ -114,7 +135,7 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
     if id == "info" {
         cell = cell.child(
             Switch::new(state.manager.expanded_details)
-                .label("显示详细信息")
+                .label(t("显示详细信息", "Show details"))
                 .hide_label()
                 .flat()
                 .control_size(ControlSize::Small)
@@ -131,7 +152,7 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
     {
         cell = cell.child(el().grow(1.)).child(
             icon(&icons::SORT, 14.)
-                .color(Color::srgb(0x747474))
+                .color(Color::srgb(0x95999e))
                 .a11y_hidden(),
         );
     }
@@ -141,9 +162,9 @@ fn heading(state: &State, id: &str, kit: &Kit, rows: &Rc<Vec<SessionItem>>) -> E
 fn system_badge(item: &SessionItem, details: Option<&SessionAuxState>) -> El {
     let (image, title) = match item.kind {
         SessionKind::Ssh => (&icons::SERVER, "SSH"),
-        SessionKind::Local => (&icons::TERMINAL, "本地终端"),
+        SessionKind::Local => (&icons::TERMINAL, t("本地终端", "Local terminal")),
         SessionKind::Telnet => (&icons::NETWORK, "Telnet"),
-        SessionKind::Serial => (&icons::SERIAL, "串口"),
+        SessionKind::Serial => (&icons::SERIAL, t("串口", "Serial")),
         SessionKind::Rdp => (&icons::MONITOR, "RDP"),
         SessionKind::Vnc => (&icons::MONITOR, "VNC"),
     };
@@ -174,7 +195,7 @@ fn info_tag(label: &str, width: f32) -> El {
         .radius(4.)
         .items_center()
         .fill(Color::srgb(0x1d1d1d))
-        .border(HAIRLINE, Color::srgb(0x404040))
+        .border(HAIRLINE, boundary())
         .child(
             text(label)
                 .font(tag_font())
@@ -192,7 +213,7 @@ fn detail_tags(state: &State, item: &SessionItem, aux: Option<&SessionAuxState>)
             if !state.manager.hide_addresses && !s.user.is_empty() {
                 entries.push(s.user.clone());
             }
-            entries.push(format!("端口 {}", s.port));
+            entries.push(format!("{} {}", t("端口", "Port"), s.port));
         }
     }
     if let Some(aux) = aux {
@@ -200,16 +221,19 @@ fn detail_tags(state: &State, item: &SessionItem, aux: Option<&SessionAuxState>)
             entries.push(os.split_whitespace().next().unwrap_or(os).to_string());
         }
         if let Some(n) = aux.cores.filter(|n| *n > 0) {
-            entries.push(format!("{n} 核"));
+            entries.push(format!(
+                "{n} {}",
+                t("核", if n == 1 { "core" } else { "cores" })
+            ));
         }
         if let Some((_, total)) = aux.resource_memory.filter(|(_, n)| *n > 0) {
-            entries.push(format!("{} 内存", memory_size(total)));
+            entries.push(format!("{} {}", memory_size(total), t("内存", "RAM")));
         }
         if let Some(n) = aux.storage.filter(|v| *v > 0) {
-            entries.push(format!("{} 硬盘", memory_size(n / 1024)));
+            entries.push(format!("{} {}", memory_size(n / 1024), t("硬盘", "disk")));
         }
     } else if state.session_open(&item.id) {
-        entries.push("已连接".into());
+        entries.push(t("已连接", "Connected").into());
     }
     // A flexible information column can end underneath the sticky action cell.
     // Fit complete tags, reserving space for a count with the remaining text.
@@ -268,9 +292,9 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
     let launch = item.id.clone();
     let edit = item.id.clone();
     let action_title = if state.session_open(&item.id) {
-        "打开"
+        t("打开", "Open")
     } else {
-        "连接"
+        t("连接", "Connect")
     };
     let connect = action(action_title)
         .label_with(move |_, ink| {
@@ -279,17 +303,17 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
                 .color(ink)
                 .offset(0., -HAIRLINE)
         })
-        .on_press(move |s: &mut State| s.open_saved(&launch))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_focused(&launch, tx))
         .build(kit)
         .key(format!("connect-{}", item.id))
         .px(4.)
-        .size(ACTION_WIDTH, ACTION_HEIGHT);
-    let editor = Button::new("编辑")
+        .size(connect_width(is_en()), ACTION_HEIGHT);
+    let editor = Button::new(t("编辑", "Edit"))
         .label_with(|_, ink| {
-            text("编 辑")
+            text(t("编 辑", "Edit"))
                 .font(ui(12., 450.).lh(18.))
                 .color(ink)
-                .offset(2.8, -HAIRLINE)
+                .offset(if is_en() { 0. } else { 2.8 }, -HAIRLINE)
         })
         .variant(ButtonVariant::Ghost)
         .disabled(item.id.starts_with("system:"))
@@ -299,13 +323,15 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
         .size(44., ACTION_HEIGHT)
         .px(3.);
     let more_button = if compact {
-        icon_button("更多操作", &icons::MORE).side(28.).build(kit)
+        icon_button(t("更多操作", "More actions"), &icons::MORE)
+            .side(28.)
+            .build(kit)
     } else {
-        Button::new("更多")
+        Button::new(t("更多", "More"))
             .variant(ButtonVariant::Ghost)
             .trailing(icon(&icons::MORE, 12.).color(quiet()))
             .build(kit)
-            .size(46., ACTION_HEIGHT)
+            .size(if is_en() { 54. } else { 46. }, ACTION_HEIGHT)
             .offset(1.2, -HAIRLINE)
             .gap(1.)
             .px(2.)
@@ -321,7 +347,7 @@ fn actions(state: &State, kit: &Kit, item: &SessionItem, compact: bool) -> El {
         .child(
             el().pin(Some(0.), Some(1.6), None, Some(1.6))
                 .w(HAIRLINE)
-                .fill(Color::srgb(0x191919))
+                .fill(boundary())
                 .a11y_hidden(),
         )
         .child(el().grow(1.))
@@ -347,7 +373,7 @@ fn address(item: &SessionItem, kit: &Kit, private: bool) -> El {
     );
     if !matches!(item.kind, SessionKind::Local) {
         cell = cell.child(
-            icon_button("复制地址", &glyphs::COPY)
+            icon_button(t("复制地址", "Copy address"), &glyphs::COPY)
                 .side(18.)
                 .skin_with(|s| s.icon(green()))
                 .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(value.clone()))
@@ -367,7 +393,7 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
             let checked = state.manager.checked.contains(&key);
             Cell::el(centered().child(checkbox(
                 kit,
-                format!("选择 {}", item.name),
+                format!("{} {}", t("选择", "Select"), item.name),
                 checked,
                 false,
                 move |s| {
@@ -386,12 +412,19 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
             } else {
                 &glyphs::STAR
             };
-            let control = icon_button(if on { "取消收藏" } else { "收藏" }, glyph)
-                .control_size(ControlSize::ExtraLarge)
-                .disabled(item.id.starts_with("system:"))
-                .skin_with(move |s| s.icon(if on { Color::srgb(0xf5ba42) } else { quiet() }))
-                .on_press(move |s: &mut State| s.toggle_favorite(key.clone()))
-                .build(kit);
+            let control = icon_button(
+                if on {
+                    t("取消收藏", "Remove from favorites")
+                } else {
+                    t("收藏", "Favorite")
+                },
+                glyph,
+            )
+            .control_size(ControlSize::ExtraLarge)
+            .disabled(item.id.starts_with("system:"))
+            .skin_with(move |s| s.icon(if on { Color::srgb(0xf5ba42) } else { quiet() }))
+            .on_press(move |s: &mut State| s.toggle_favorite(key.clone()))
+            .build(kit);
             Cell::el(centered().child(control.offset(-HAIRLINE, -HAIRLINE)))
         }
         "system" => Cell::el(centered().child(system_badge(item, aux).offset(-1.2, 0.))),
@@ -404,7 +437,10 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
                     _ => 0xe45d55,
                 };
                 cell = cell
-                    .help("本次 SSH 连接建立后的往返时间")
+                    .help(t(
+                        "本次 SSH 连接建立后的往返时间",
+                        "Round-trip time for this SSH connection",
+                    ))
                     .child(icon(&glyphs::CLOCK, 14.).color(Color::srgb(tint)))
                     .child(
                         text(format!("{ms} ms"))
@@ -415,7 +451,7 @@ fn cell(state: &State, kit: &Kit, item: &SessionItem, id: &str, compact: bool) -
                 cell = cell.child(
                     icon(&icons::DISCONNECTED, 12.)
                         .color(Color::srgb(0x868686))
-                        .help("暂无延迟采样"),
+                        .help(t("暂无延迟采样", "No latency sample yet")),
                 );
             }
             Cell::el(cell)
@@ -477,13 +513,13 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         fill: green(),
         border: green(),
         mark: Color::WHITE,
-        unchecked_border: Some(Color::srgb(0x161616)),
+        unchecked_border: Some(Color::srgb(0x686b70)),
         size: 13.,
         radius: 4.,
         border_width: HAIRLINE,
         ..CheckboxColors::kit(kit)
     });
-    cell_kit.c.bg_base = Color::srgb(0x080808);
+    cell_kit.c.bg_base = Color::srgb(0x15171a);
     cell_kit.c.layer_04 = Color::srgb(0x484848);
     cell_kit.c.knob = Color::WHITE;
     cell_kit.metrics.switch = Some(rune_kit::BySize {
@@ -496,7 +532,9 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         },
         ..rune_kit::SwitchMetrics::NS_SWITCH
     });
-    let head_kit = cell_kit.clone();
+    let mut head_kit = cell_kit.clone();
+    head_kit.c.text_muted = Color::srgb(0xd7dade);
+    head_kit.ty.ui_medium = ui(12., 540.).lh(18.);
     let compact = width < 655.;
     let wide = width >= 830.;
     let ssh = state.protocol_page == ProtocolPage::Ssh;
@@ -507,7 +545,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         move |_: &State, i| Cow::Owned(keys[i].id.clone()),
     )
     .key("connection-table")
-    .name("连接列表");
+    .name(t("连接列表", "Connections"));
     let fixed = |id: &str, label: &str, width: f32| {
         TableColumn::new(id, label)
             .width(width)
@@ -516,25 +554,29 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     };
     if !compact {
         table = table
-            .column(fixed("check", "选择", CHECK))
-            .column(fixed("favorite", "收藏", STAR));
+            .column(fixed("check", column_title("check"), CHECK))
+            .column(fixed("favorite", column_title("favorite"), STAR));
     }
     if ssh && width >= 710. {
-        table = table.column(fixed("system", "系统", SYSTEM));
+        table = table.column(fixed("system", column_title("system"), SYSTEM));
     }
     if wide && state.protocol_page != ProtocolPage::Vnc {
-        table = table.column(fixed("latency", "延迟", LATENCY).sortable());
+        table = table.column(fixed("latency", column_title("latency"), LATENCY).sortable());
     }
-    let name_column = TableColumn::new("name", "名称").min(100.).sortable();
-    let address_column = TableColumn::new("address", "地址").min(120.).sortable();
+    let name_column = TableColumn::new("name", column_title("name"))
+        .min(100.)
+        .sortable();
+    let address_column = TableColumn::new("address", column_title("address"))
+        .min(120.)
+        .sortable();
     if wide && ssh && !state.connection_table.is_column_hidden("info") {
         table = table
             .column(name_column.width(150.))
             .column(address_column.width(150.));
-        let info = TableColumn::new("info", "信息").min(115.);
+        let info = TableColumn::new("info", column_title("info")).min(115.);
         if width >= 1130. && !state.connection_table.is_column_hidden("note") {
             table = table.column(info.width(280.)).column(
-                TableColumn::new("note", "备注")
+                TableColumn::new("note", column_title("note"))
                     .flex(1.)
                     .min(92.)
                     .sortable(),
@@ -548,7 +590,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
             .column(address_column.flex(1.1));
         if !ssh && wide && matches!(state.protocol_page, ProtocolPage::Rdp | ProtocolPage::Vnc) {
             table = table.column(
-                TableColumn::new("login", "用户名")
+                TableColumn::new("login", column_title("login"))
                     .min(105.)
                     .flex(0.8)
                     .sortable(),
@@ -556,7 +598,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         }
         if state.protocol_page == ProtocolPage::Vnc && width >= 775. {
             table = table.column(
-                TableColumn::new("display", "显示模式")
+                TableColumn::new("display", column_title("display"))
                     .min(116.)
                     .flex(0.88)
                     .sortable(),
@@ -564,7 +606,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         }
         if wide {
             table = table.column(
-                TableColumn::new("note", "备注")
+                TableColumn::new("note", column_title("note"))
                     .min(90.)
                     .flex(0.75)
                     .sortable(),
@@ -578,16 +620,17 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         font: kit.ty.ui_medium,
         header_font: kit.ty.ui_medium,
         header_text: kit.c.text_muted,
-        rule: Color::srgb(0x1f1f1f),
+        rule: line(),
         selected: selected(),
-        stripe: Color::BLACK,
+        // With zebra disabled, Kit only uses this tint to mix the hover color.
+        stripe: Color::srgb(0x10161b),
         ..TableStyle::from_kit(kit)
     };
     let table = table
         .column(fixed(
             "operation",
-            "操作",
-            if compact { 98. } else { OPERATIONS },
+            column_title("operation"),
+            operation_width(compact, is_en()),
         ))
         .header_cell(move |s, id, _| Some(heading(s, id, &head_kit, &headings)))
         .cell(move |s, i, id| cell(s, &cell_kit, &rows[i], id, compact))
@@ -607,7 +650,7 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
                 s.connection_table.clear_sort();
             }
         })
-        .on_open(|s: &mut State, id, _| s.open_saved(id))
+        .on_open(|s: &mut State, id, tx| s.open_focused(id, tx))
         .on_select(|s, _, _| s.sync_selection())
         .on_reorder(|s, _, _, _| s.persist_columns())
         .on_column_resize_end(|s, _, _| s.persist_columns())
@@ -634,20 +677,26 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
         .child(
             el().pin(Some(0.), Some(HEADER), Some(0.), None)
                 .h(HAIRLINE)
-                .fill(Color::srgb(0x2d2d2d))
+                .fill(boundary())
                 .a11y_hidden(),
         );
     if count == 0 {
         let message = if state.address_draft().is_some() {
-            "按 Enter 将地址填入新连接"
+            t(
+                "按 Enter 将地址填入新连接",
+                "Press Enter to use this address",
+            )
         } else if !state.session_search.text.trim().is_empty() {
-            "没有匹配的连接"
+            t("没有匹配的连接", "No matching connections")
         } else {
             match state.browse_scope {
-                BrowseScope::Favorites => "暂无收藏连接",
-                BrowseScope::Recent => "暂无最近连接",
-                BrowseScope::Frequent => "近十天暂无重复使用的连接",
-                BrowseScope::Group(_) => "当前分组暂无连接",
+                BrowseScope::Favorites => t("暂无收藏连接", "No favorites yet"),
+                BrowseScope::Recent => t("暂无最近连接", "No recent connections"),
+                BrowseScope::Frequent => t(
+                    "近十天暂无重复使用的连接",
+                    "No repeat connections in 10 days",
+                ),
+                BrowseScope::Group(_) => t("当前分组暂无连接", "No connections in this group"),
                 _ => state.protocol_page.empty_title(),
             }
         };
@@ -669,13 +718,32 @@ pub(super) fn connections(state: &State, kit: &Kit, rows: Rc<Vec<SessionItem>>, 
     frame.child(
         el().pin(Some(0.), Some(0.), Some(0.), Some(-1.))
             .corners([6., 6., 0., 0.])
-            .border(HAIRLINE, line())
+            .border(HAIRLINE, boundary())
             .a11y_hidden(),
     )
 }
 
 fn kit_for_table(kit: &Kit) -> Kit {
     let mut k = kit.clone();
-    k.c.bg_base = Color::srgb(0x080808);
+    k.c.bg_base = Color::srgb(0x15171a);
     k
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_buttons_fit_the_frozen_column() {
+        for english in [false, true] {
+            let connect = connect_width(english);
+            let more = if english { 54. } else { 46. };
+            let full = connect + 44. + more + 3. * 8. + 10.8;
+            let compact = connect + 28. + 2. * 4. + 4.;
+            assert!(full <= operation_width(false, english));
+            assert!(compact <= operation_width(true, english));
+        }
+        assert_eq!(connect_width(false) * 1.25, 62.);
+        assert_eq!(ACTION_HEIGHT * 1.25, 40.);
+    }
 }

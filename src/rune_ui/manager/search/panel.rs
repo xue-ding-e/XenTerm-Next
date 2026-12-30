@@ -12,6 +12,15 @@ const FILTERS: [Filter; 5] = [
     Filter::Settings,
 ];
 
+fn search_hint(en: bool, width: f32, panel_width: f32) -> &'static str {
+    match (en, width, panel_width) {
+        (true, _, w) if w < 510. => "Search…",
+        (true, _, _) => "Search connections, groups, commands and settings",
+        (false, w, _) if w < 430. => "搜索…",
+        _ => "搜索连接、分组、快捷命令和设置",
+    }
+}
+
 fn reset_cursor(s: &mut State, tx: &mut Tx) {
     s.manager.search.index = 0;
     tx.scroll_to_y("global-results", 0.);
@@ -98,22 +107,19 @@ pub(in crate::rune_ui::manager) fn overlay(
         .unwrap_or(0);
     let small = height < 467. || width < 510.;
     let margin = if height < 600. { TITLEBAR } else { 18. };
+    let panel_width = (width - 2. * margin).min(592.);
     let visible = ((height - 2. * margin - if small { 106. } else { 142. }) / ROW_H)
         .floor()
         .clamp(1., 8.) as usize;
     let field = TextInput::new(&search.query)
-        .label("全局搜索")
+        .label(t("全局搜索", "Global search"))
         .plain()
         .height(38.)
         .width(None)
         .leading_icon(&glyphs::SEARCH)
         .leading_icon_size(17.)
         .text_style(kit.ty.body)
-        .placeholder(if width < 430. {
-            "搜索…"
-        } else {
-            "搜索连接、分组、快捷命令和设置"
-        })
+        .placeholder(search_hint(is_en(), width, panel_width))
         .clear_button()
         .on_edit(|s: &mut State| &mut s.manager.search.query)
         .on_change(reset_cursor)
@@ -149,28 +155,43 @@ pub(in crate::rune_ui::manager) fn overlay(
         })
         .build(kit)
         .key("global-query");
-    let tabs = SegmentedControl::new(
-        &[
-            "全部",
-            "连接",
-            "分组",
+    let labels = [
+        t("全部", "All"),
+        t("连接", "Connections"),
+        t("分组", "Groups"),
+        t(
             if width < 425. {
                 "命令"
             } else {
                 "快捷命令"
             },
-            "设置",
-        ],
-        Some(category),
-    )
-    .key("search-categories")
-    .label("结果类型")
-    .width(None)
-    .flat()
-    .segment_active_tint(category, selected(), ink())
-    .on_pick(|s: &mut State, i, tx| change_category(s, tx, i))
-    .build(kit)
-    .h(28.);
+            "Commands",
+        ),
+        t("设置", "Settings"),
+    ];
+    // Measure with a fixed width first. Fill mode cannot know the available space.
+    let mut tabs = SegmentedControl::new(&labels, Some(category))
+        .flat()
+        .width(Some((panel_width - 24.).max(1.)));
+    if is_en() && !tabs.labels_fit(kit) {
+        tabs = tabs
+            .icons(&[
+                Some(&glyphs::SEARCH),
+                Some(&icons::SERVER),
+                Some(&glyphs::FOLDER),
+                Some(&icons::BOOK),
+                Some(&icons::SETTINGS),
+            ])
+            .icon_only(true);
+    }
+    let tabs = tabs
+        .key("search-categories")
+        .label(t("结果类型", "Result type"))
+        .width(None)
+        .segment_active_tint(category, selected(), ink())
+        .on_pick(|s: &mut State, i, tx| change_category(s, tx, i))
+        .build(kit)
+        .h(28.);
     let mut row_kit = kit.clone();
     row_kit.c.pressed = selected();
     let results = if len == 0 {
@@ -181,7 +202,11 @@ pub(in crate::rune_ui::manager) fn overlay(
             .center()
             .gap(6.)
             .child(icon(&glyphs::SEARCH, 22.).color(quiet()))
-            .child(text("没有匹配的结果").font(kit.ty.ui).color(quiet()))
+            .child(
+                text(t("没有匹配的结果", "No results found"))
+                    .font(kit.ty.ui)
+                    .color(quiet()),
+            )
     } else {
         col()
             .key("global-results")
@@ -204,12 +229,23 @@ pub(in crate::rune_ui::manager) fn overlay(
         .h(28.)
         .px(6.)
         .items_center()
-        .child(text(format!("{len} 项")).font(kit.ty.ui).color(quiet()))
+        .child(
+            text(if is_en() {
+                format!("{len} {}", if len == 1 { "result" } else { "results" })
+            } else {
+                format!("{len} 项")
+            })
+            .font(kit.ty.ui)
+            .color(quiet()),
+        )
         .child(el().grow(1.))
         .child(
-            text("↑ ↓ 选择     Tab 分类     Enter 打开")
-                .font(kit.ty.ui)
-                .color(quiet()),
+            text(t(
+                "↑ ↓ 选择     Tab 分类     Enter 打开",
+                "↑ ↓ Select    Tab Filter    Enter Open",
+            ))
+            .font(kit.ty.ui)
+            .color(quiet()),
         );
     let body = col()
         .w_full()
@@ -238,7 +274,7 @@ pub(in crate::rune_ui::manager) fn overlay(
         .unwrap_or_else(|| rune_kit::DialogMetrics::kit(kit));
     metric.padding = 10.;
     style.metrics.dialog = Some(metric);
-    Dialog::new("global-search-dialog", "全局搜索")
+    Dialog::new("global-search-dialog", t("全局搜索", "Global search"))
         .content_key("global-search-panel")
         .open(true)
         .width(592.)
@@ -251,4 +287,23 @@ pub(in crate::rune_ui::manager) fn overlay(
         .child(body)
         .build(&style, layers);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_hint;
+
+    #[test]
+    fn hint_accounts_for_dialog_margins_in_english() {
+        assert_eq!(search_hint(true, 510., 438.), "Search…");
+        assert_eq!(
+            search_hint(true, 800., 592.),
+            "Search connections, groups, commands and settings"
+        );
+        assert_eq!(search_hint(false, 429., 393.), "搜索…");
+        assert_eq!(
+            search_hint(false, 430., 394.),
+            "搜索连接、分组、快捷命令和设置"
+        );
+    }
 }

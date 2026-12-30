@@ -67,6 +67,23 @@ fn tag_icon(page: ProtocolPage) -> &'static Icon {
     }
 }
 
+fn protocol_label(page: ProtocolPage) -> &'static str {
+    match page {
+        ProtocolPage::Forward => t("隧道", "Tunnel"),
+        _ => page.label(),
+    }
+}
+
+fn tunnel_title(owner: &str, name: &str, index: usize, visible_port: Option<u16>) -> String {
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    match visible_port {
+        Some(port) => format!("{owner} · {port}"),
+        None => format!("{owner} · {} {}", t("隧道", "Tunnel"), index + 1),
+    }
+}
+
 fn results(state: &State) -> Vec<ResultRow> {
     let search = &state.manager.search;
     let query = search.query.text.trim().to_lowercase();
@@ -113,8 +130,8 @@ fn results(state: &State) -> Vec<ResultRow> {
     let visible = state.visible_protocols().collect::<Vec<_>>();
     for group in &state.groups {
         let folder = match group.name.as_str() {
-            "default" => "未分组",
-            "system" => "本地终端",
+            "default" => t("未分组", "Ungrouped"),
+            "system" => t("本地终端", "Local terminal"),
             _ => &group.name,
         };
         let mut counts = HashMap::<ProtocolPage, usize>::new();
@@ -135,16 +152,16 @@ fn results(state: &State) -> Vec<ResultRow> {
                     tag_icon(page)
                 };
                 let label = if open {
-                    "已打开"
+                    t("已打开", "Open")
                 } else if item.kind == SessionKind::Local {
-                    "本地"
+                    t("本地", "Local")
                 } else {
-                    page.label()
+                    protocol_label(page)
                 };
                 let extra = if state.manager.hide_addresses {
-                    page.label().to_owned()
+                    protocol_label(page).to_owned()
                 } else {
-                    format!("{} {}", page.label(), item.note)
+                    format!("{} {}", protocol_label(page), item.note)
                 };
                 let order = if open {
                     3
@@ -167,11 +184,12 @@ fn results(state: &State) -> Vec<ResultRow> {
             if item.kind == SessionKind::Ssh && visible.contains(&ProtocolPage::Forward) {
                 if let Some(owner) = store.get(&item.id) {
                     for (i, f) in owner.forwards.iter().enumerate() {
-                        let name = if f.name.is_empty() {
-                            format!("{} · {}", item.name, f.bind_port)
-                        } else {
-                            f.name.clone()
-                        };
+                        let name = tunnel_title(
+                            &item.name,
+                            &f.name,
+                            i,
+                            (!state.manager.hide_addresses).then_some(f.bind_port),
+                        );
                         let detail = if state.manager.hide_addresses {
                             item.name.clone()
                         } else {
@@ -182,7 +200,7 @@ fn results(state: &State) -> Vec<ResultRow> {
                             Filter::Connections,
                             &name,
                             detail,
-                            "隧道",
+                            t("隧道", "Tunnel"),
                             &icons::TUNNEL,
                             Choice::Tunnel(format!("{}:forward:{i}", item.id)),
                             &f.kind,
@@ -198,11 +216,16 @@ fn results(state: &State) -> Vec<ResultRow> {
                     offer(
                         Filter::Groups,
                         folder,
-                        format!("{}   ·   {n} 个连接", page.label()),
-                        "分组",
+                        if is_en() {
+                            let unit = if *n == 1 { "connection" } else { "connections" };
+                            format!("{}   ·   {n} {unit}", protocol_label(*page))
+                        } else {
+                            format!("{}   ·   {n} 个连接", protocol_label(*page))
+                        },
+                        t("分组", "Group"),
                         &glyphs::FOLDER,
                         Choice::Folder(*page, group.name.clone()),
-                        "文件夹",
+                        t("文件夹", "folder"),
                         50,
                     );
                 }
@@ -211,7 +234,7 @@ fn results(state: &State) -> Vec<ResultRow> {
     }
     for (i, cmd) in store.quick_commands().iter().enumerate() {
         let group = if cmd.group.is_empty() {
-            "快捷命令"
+            t("快捷命令", "Quick commands")
         } else {
             &cmd.group
         };
@@ -219,67 +242,81 @@ fn results(state: &State) -> Vec<ResultRow> {
             Filter::Commands,
             &cmd.name,
             group.to_owned(),
-            "填入",
+            t("填入", "Insert"),
             &icons::BOOK,
             Choice::Command(i),
-            "命令",
+            t("命令", "command"),
             55,
         );
     }
     for page in visible {
         offer(
             Filter::Settings,
-            page.new_label(),
-            "连接中心".to_owned(),
-            page.label(),
+            if is_en() {
+                match page {
+                    ProtocolPage::Ssh => "New SSH connection",
+                    ProtocolPage::Rdp => "New RDP connection",
+                    ProtocolPage::Vnc => "New VNC connection",
+                    ProtocolPage::Telnet => "New Telnet connection",
+                    ProtocolPage::Forward => "New tunnel",
+                }
+            } else {
+                page.new_label()
+            },
+            t("连接中心", "Connection center").to_owned(),
+            protocol_label(page),
             &glyphs::PLUS,
             Choice::New(page),
-            "新建连接",
+            t("新建连接", "new connection"),
             60,
         );
     }
     offer(
         Filter::Settings,
-        "新建分组",
-        "连接中心".into(),
-        "分组",
+        t("新建分组", "New group"),
+        t("连接中心", "Connection center").into(),
+        t("分组", "Group"),
         &glyphs::FOLDER,
         Choice::Group,
-        "文件夹",
+        t("文件夹", "folder"),
         61,
     );
     offer(
         Filter::Settings,
-        "管理协议",
-        "显示、隐藏或调整协议顺序".into(),
-        "设置",
+        t("管理协议", "Manage protocols"),
+        t(
+            "显示、隐藏或调整协议顺序",
+            "Show, hide or reorder protocols",
+        )
+        .into(),
+        t("设置", "Settings"),
         &icons::SETTINGS,
         Choice::Protocols,
-        "连接中心",
+        t("连接中心", "Connection center"),
         62,
     );
     offer(
         Filter::Settings,
         if state.manager.hide_addresses {
-            "显示地址"
+            t("显示地址", "Show addresses")
         } else {
-            "隐藏地址"
+            t("隐藏地址", "Hide addresses")
         },
-        "连接列表".into(),
-        "设置",
+        t("连接列表", "Connection list").into(),
+        t("设置", "Settings"),
         &glyphs::EYE,
         Choice::ToggleAddresses,
-        "隐私",
+        t("隐私", "privacy"),
         63,
     );
     offer(
         Filter::Settings,
-        "版本与更新",
+        t("版本与更新", "Version and updates"),
         format!("XenTerm {}", crate::version::VERSION),
-        "设置",
+        t("设置", "Settings"),
         &icons::REFRESH,
         Choice::Updates,
-        "下载 重启",
+        t("下载 重启", "download restart"),
         64,
     );
     if matches!(search.filter, Filter::Connections | Filter::All) {
@@ -287,15 +324,23 @@ fn results(state: &State) -> Vec<ResultRow> {
             .filter(|addr| state.visible_protocols().any(|p| p == addr.page))
         {
             let detail = if state.manager.hide_addresses {
-                "在新建连接窗口中确认".into()
+                t(
+                    "在新建连接窗口中确认",
+                    "Confirm in the new connection dialog",
+                )
+                .into()
             } else {
-                format!("{}  ·  端口 {}", dest.host, dest.port)
+                format!("{}  ·  {} {}", dest.host, t("端口", "Port"), dest.port)
             };
             rows.push(ResultRow {
                 category: Filter::Connections,
-                title: format!("填写 {} 连接", dest.page.label()),
+                title: if is_en() {
+                    format!("Set up {} connection", protocol_label(dest.page))
+                } else {
+                    format!("填写 {} 连接", protocol_label(dest.page))
+                },
                 detail,
-                label: "新建",
+                label: t("新建", "New"),
                 glyph: &glyphs::PLUS,
                 choice: Choice::Draft(dest),
                 rank: 39,
@@ -367,7 +412,10 @@ impl State {
                         .as_ref()
                         .is_some_and(|id| self.handles.contains_key(id))
                     {
-                        self.manager.show_notice("请先打开可输入命令的终端。");
+                        self.manager.show_notice(t(
+                            "请先打开可输入命令的终端。",
+                            "Open a terminal that accepts commands first.",
+                        ));
                         return;
                     }
                     self.show_terminal();
@@ -407,5 +455,19 @@ impl State {
             query: TextEdit::new(query),
             ..Default::default()
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tunnel_title;
+
+    #[test]
+    fn hidden_tunnel_uses_ordinal_and_keeps_custom_names() {
+        let hidden = tunnel_title("demo", "", 1, None);
+        assert!(hidden.ends_with(" 2"));
+        assert!(!hidden.contains("10080"));
+        assert_eq!(tunnel_title("demo", "", 1, Some(10080)), "demo · 10080");
+        assert_eq!(tunnel_title("demo", "开发", 1, None), "开发");
     }
 }

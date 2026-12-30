@@ -42,6 +42,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Progress, TabStrip, TableState, TextI
 use rune_kit::{SidebarRow, SidebarSection};
 
 use crate::config::{ConfigStore, Secret, Session, SessionKind};
+use crate::i18n::{is_en, t};
 #[cfg(feature = "remote-desktop")]
 use crate::remote_desktop::RemoteDesktopSession;
 use crate::session::protocol::{
@@ -53,8 +54,7 @@ use crate::sftp::{spawn_sftp, DownloadConflict, SftpCommand, SftpHandle};
 use crate::terminal::{BuiltScreen, TermBuffer};
 
 const RUNE_WINDOW_SIZE: (f32, f32) = (1600.0, 900.0);
-const TERMINAL_CELL_WIDTH: f32 = 7.2;
-const TERMINAL_CELL_HEIGHT: f32 = 14.0;
+use terminal_grid::Metrics as TerminalMetrics;
 
 /// The protocol workbench shown by Xterminal. The manager changes protocol
 /// context before it changes the connection list, so each page keeps its own
@@ -80,28 +80,28 @@ impl ProtocolPage {
             Self::Ssh => "SSH",
             Self::Rdp => "RDP",
             Self::Telnet => "Telnet",
-            Self::Forward => "隧道",
+            Self::Forward => t("隧道", "Tunnels"),
             Self::Vnc => "VNC",
         }
     }
 
     fn empty_title(self) -> &'static str {
         match self {
-            Self::Ssh => "暂无 SSH 连接",
-            Self::Rdp => "暂无RDP连接",
-            Self::Telnet => "暂无Telnet连接",
-            Self::Forward => "暂无运行中的隧道",
-            Self::Vnc => "暂无VNC连接",
+            Self::Ssh => t("暂无 SSH 连接", "No SSH connections"),
+            Self::Rdp => t("暂无RDP连接", "No RDP connections"),
+            Self::Telnet => t("暂无Telnet连接", "No Telnet connections"),
+            Self::Forward => t("暂无运行中的隧道", "No active tunnels"),
+            Self::Vnc => t("暂无VNC连接", "No VNC connections"),
         }
     }
 
     fn new_label(self) -> &'static str {
         match self {
-            Self::Ssh => "新建SSH连接",
-            Self::Rdp => "新建RDP连接",
-            Self::Telnet => "新建Telnet连接",
-            Self::Forward => "新建隧道",
-            Self::Vnc => "新建VNC连接",
+            Self::Ssh => t("新建SSH连接", "New SSH connection"),
+            Self::Rdp => t("新建RDP连接", "New RDP connection"),
+            Self::Telnet => t("新建Telnet连接", "New Telnet connection"),
+            Self::Forward => t("新建隧道", "New tunnel"),
+            Self::Vnc => t("新建VNC连接", "New VNC connection"),
         }
     }
 }
@@ -192,9 +192,11 @@ struct State {
     selected: Option<String>,
     open_tabs: Vec<String>,
     drag_over_group: Option<String>,
+    nav_hint: Option<(&'static str, &'static str)>,
     status: String,
     terminal_outputs: HashMap<String, String>,
     terminal_sizes: HashMap<String, (u16, u16)>,
+    grid_cache: RefCell<terminal_grid::GridCache>,
     command_edit: TextEdit,
     terminal_find_edit: TextEdit,
     session_search: TextEdit,
@@ -251,9 +253,11 @@ impl State {
             selected: None,
             open_tabs: Vec::new(),
             drag_over_group: None,
+            nav_hint: None,
             status: "Rune shell ready".to_string(),
             terminal_outputs: HashMap::new(),
             terminal_sizes: HashMap::new(),
+            grid_cache: Default::default(),
             command_edit: TextEdit::default(),
             terminal_find_edit: TextEdit::default(),
             session_search: TextEdit::default(),
@@ -293,15 +297,18 @@ impl State {
     }
 
     fn select(&mut self, id: String) {
+        if self.selected.as_ref() != Some(&id) {
+            self.ime_preedit.clear();
+        }
         self.selected = Some(id);
-        self.status = "Session selected".to_string();
+        self.status = t("已选择会话", "Session selected").to_string();
     }
 
     fn toggle_favorite(&mut self, id: String) {
         let result = self.store.borrow_mut().toggle_session_favorite(&id);
         self.status = match result {
-            Ok(()) => "收藏状态已更新".to_string(),
-            Err(error) => format!("收藏保存失败: {error}"),
+            Ok(()) => t("收藏状态已更新", "Favorites updated").to_string(),
+            Err(error) => format!("{} {error}", t("收藏保存失败", "Could not save favorites")),
         };
     }
 
@@ -345,7 +352,7 @@ impl State {
             if changed {
                 view.path = view.browser.current_path().to_string();
                 view.entries.clear();
-                view.status = format!("正在读取 {}", view.path);
+                view.status = format!("{} {}", t("正在读取", "Opening"), view.path);
             }
             changed
         });
@@ -368,7 +375,7 @@ impl State {
             }?;
             view.path = path.clone();
             view.entries.clear();
-            view.status = format!("正在读取 {path}");
+            view.status = format!("{} {path}", t("正在读取", "Opening"));
             Some(path)
         });
         if let Some(path) = path {
@@ -410,7 +417,11 @@ impl State {
                         .enqueue_upload(file, &remote_dir),
                 ));
             }
-            view.status = format!("已加入 {} 个上传任务", jobs.len());
+            view.status = if is_en() {
+                format!("Uploads queued · {}", jobs.len())
+            } else {
+                format!("已加入 {} 个上传任务", jobs.len())
+            };
         }
         if let Some(handle) = self.sftp_handles.get(&id) {
             for (file, _) in &jobs {
@@ -419,16 +430,11 @@ impl State {
         }
     }
 
-    fn resize_terminal_tab(&mut self, id: &str, width: f32, height: f32) {
+    fn resize_terminal_tab(&mut self, id: &str, width: f32, height: f32, metrics: TerminalMetrics) {
         if !self.term_buffers.contains_key(id) {
             return;
         }
-        let cols = (width.max(TERMINAL_CELL_WIDTH) / TERMINAL_CELL_WIDTH)
-            .floor()
-            .clamp(20.0, 300.0) as u16;
-        let rows = (height.max(TERMINAL_CELL_HEIGHT) / TERMINAL_CELL_HEIGHT)
-            .floor()
-            .clamp(4.0, 160.0) as u16;
+        let (cols, rows) = metrics.viewport(width, height);
         if self.terminal_sizes.get(id).copied() == Some((cols, rows)) {
             return;
         }
@@ -471,11 +477,15 @@ impl State {
 
     fn connect_selected(&mut self) {
         let Some(session_id) = self.selected.clone() else {
-            self.status = "Select a session first".to_string();
+            self.status = t("请先选择会话", "Select a session first").to_string();
             return;
         };
         let Some(session) = resolve_ui_session(&self.store.borrow(), &session_id) else {
-            self.status = "The selected session is no longer saved".to_string();
+            self.status = t(
+                "找不到选中的会话",
+                "The selected session is no longer saved",
+            )
+            .to_string();
             return;
         };
         self.layout.disconnected.remove(&session_id);
@@ -500,7 +510,7 @@ impl State {
             }
             self.selected = Some(session_id);
             self.workspace = Workspace::Terminal;
-            self.status = "已切换到已打开的会话".to_string();
+            self.status = t("已切换到已打开的会话", "Switched to open session").to_string();
             return;
         }
 
@@ -509,7 +519,11 @@ impl State {
                 || !session.jump_session_id.trim().is_empty()
                 || !session.jump_session_ids.is_empty())
         {
-            self.status = "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。".into();
+            self.status = t(
+                "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。",
+                "This desktop cannot use that proxy or jump route. Direct connection blocked.",
+            )
+            .into();
             return;
         }
         if matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp) {
@@ -517,7 +531,11 @@ impl State {
             self.start_desktop(session);
             #[cfg(not(feature = "remote-desktop"))]
             {
-                self.status = "当前构建未启用远程桌面支持".to_string();
+                self.status = t(
+                    "当前构建未启用远程桌面支持",
+                    "Remote desktop support is unavailable in this build",
+                )
+                .to_string();
             }
             return;
         }
@@ -525,7 +543,7 @@ impl State {
         let jump = match self.store.borrow().resolve_jump_chain(&session) {
             Ok(jump) => jump,
             Err(error) => {
-                self.status = format!("Invalid jump route: {error}");
+                self.status = format!("{} {error}", t("跳板路由无效", "Invalid jump route"));
                 return;
             }
         };
@@ -591,7 +609,7 @@ impl State {
                 ..Default::default()
             },
         );
-        self.status = "正在连接".into();
+        self.status = t("正在连接", "Connecting").into();
         self.workspace = Workspace::Terminal;
 
         let app = self.app_handle.clone();
@@ -613,16 +631,16 @@ impl State {
             return;
         }
         let Some(session_id) = self.selected.clone() else {
-            self.status = "Select a session first".to_string();
+            self.status = t("请先选择会话", "Select a session first").to_string();
             return;
         };
         let Some(handle) = self.handles.get(&session_id) else {
-            self.status = "Connect the selected session first".to_string();
+            self.status = t("请先连接所选会话", "Connect the selected session first").to_string();
             return;
         };
         handle.send_raw(format!("{command}\r").into_bytes());
         self.command_edit.replace_text("");
-        self.status = format!("Sent: {command}");
+        self.status = t("已发送输入", "Input sent").to_owned();
     }
 
     fn find_terminal(&mut self) {
@@ -640,11 +658,11 @@ impl State {
         let found = buffer.scroll_to_first_find_match(&query);
         self.terminal_screens.insert(id, buffer.render());
         self.status = if query.is_empty() {
-            "已清除终端查找".to_string()
+            t("已清除终端查找", "Search cleared").to_string()
         } else if found {
-            format!("已定位终端查找结果: {query}")
+            t("已定位终端查找结果", "Match found").to_owned()
         } else {
-            format!("未找到: {query}")
+            t("未找到匹配项", "No matches").to_owned()
         };
     }
 
@@ -673,10 +691,15 @@ impl State {
                 }
                 let text = content.text().to_string();
                 if text.is_empty() {
-                    state.status = "剪贴板没有可粘贴的文本".to_string();
+                    state.status =
+                        t("剪贴板没有可粘贴的文本", "No text on the clipboard").to_string();
                 } else if crate::terminal::paste_needs_review(&text, true) {
                     state.enqueue_paste(&session_id, text);
-                    state.status = "多行或大段粘贴需要确认".to_string();
+                    state.status = t(
+                        "多行或大段粘贴需要确认",
+                        "Review multiline or long text before pasting",
+                    )
+                    .to_string();
                 } else {
                     state.send_paste_text(&session_id, text);
                 }
@@ -715,7 +738,10 @@ impl State {
             event.mods.ctrl || event.mods.cmd,
             event.mods.alt,
             event.mods.shift,
-            false,
+            self.term_buffers
+                .get(&session_id)
+                .and_then(|b| b.lock().ok())
+                .is_some_and(|b| b.parser.screen().application_cursor()),
         );
         if bytes.is_empty() {
             return false;
@@ -726,7 +752,7 @@ impl State {
 
     fn send_paste_text(&mut self, id: &str, text: String) {
         let Some(handle) = self.handles.get(id) else {
-            self.status = "连接尚未就绪，无法粘贴".to_string();
+            self.status = t("连接尚未就绪，无法粘贴", "Connect before pasting").to_string();
             return;
         };
         let bracketed = self
@@ -734,7 +760,11 @@ impl State {
             .get(id)
             .is_some_and(|screen| screen.bracketed_paste);
         handle.send_raw(crate::terminal::encode_pasted_text(&text, bracketed));
-        self.status = format!("已粘贴 {} 字符", text.chars().count());
+        self.status = format!(
+            "{} {}",
+            t("已粘贴字符数", "Characters pasted"),
+            text.chars().count()
+        );
     }
 
     fn handle_ime(&mut self, event: &Ime) -> bool {
@@ -767,9 +797,9 @@ impl State {
             Ime::Preedit(text, ..) => {
                 self.ime_preedit = text.clone();
                 self.status = if text.is_empty() {
-                    "输入法组合已清除".to_string()
+                    t("输入法组合已清除", "Composition cleared").to_string()
                 } else {
-                    format!("输入法组合：{text}")
+                    t("输入法组合中", "Composing").to_string()
                 };
             }
             Ime::Commit(text) => {
@@ -907,7 +937,7 @@ impl State {
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
                     aux.connected = true;
                 }
-                self.status = "Connected".to_string();
+                self.status = t("已连接", "Connected").to_string();
                 self.start_sftp_if_ready(tab_id);
             }
             SessionEvent::Output(chunk) => {
@@ -948,7 +978,7 @@ impl State {
                 self.layout
                     .disconnected
                     .insert(tab_id.to_string(), reason.clone());
-                self.status = format!("连接已断开，{reason}");
+                self.status = format!("{} {reason}", t("连接已断开", "Disconnected"));
                 self.cancel_prompts_for(tab_id);
                 self.sftp_pending.remove(tab_id);
                 if let Some(handle) = self.sftp_handles.remove(tab_id) {
@@ -1131,6 +1161,7 @@ impl State {
         self.open_tabs.retain(|tab| tab != &id);
         self.term_buffers.remove(&id);
         self.terminal_screens.remove(&id);
+        self.grid_cache = Default::default();
         self.terminal_outputs.remove(&id);
         self.terminal_sizes.remove(&id);
         #[cfg(feature = "remote-desktop")]
@@ -1142,17 +1173,17 @@ impl State {
             self.workspace = Workspace::Manager;
             self.layout.terminal_focus = false;
         }
-        self.status = "会话标签已关闭".to_string();
+        self.status = t("会话标签已关闭", "Session closed").to_string();
     }
 
     fn show_manager(&mut self) {
         self.workspace = Workspace::Manager;
-        self.status = "连接中心".to_string();
+        self.status = t("连接中心", "Connections").to_string();
     }
 
     fn show_terminal(&mut self) {
         if self.open_tabs.is_empty() {
-            self.status = "请先连接一个会话".to_string();
+            self.status = t("请先连接一个会话", "Open a session first").to_string();
             return;
         }
         if !self
@@ -1242,7 +1273,7 @@ fn strip_terminal_controls(input: &str) -> String {
     output
 }
 
-fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit) -> El {
+fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit, metrics: TerminalMetrics) -> El {
     let matches = state
         .selected
         .as_ref()
@@ -1250,17 +1281,23 @@ fn render_grid(state: &State, screen: &BuiltScreen, kit: &Kit) -> El {
         .and_then(|buffer| buffer.lock().ok())
         .filter(|buffer| buffer.has_find_query())
         .map(|buffer| buffer.find_matches());
-    let visible_rows = state
+    let size = state
         .selected
         .as_ref()
         .and_then(|id| state.terminal_sizes.get(id))
-        .map(|&(_, rows)| i32::from(rows))
-        .unwrap_or(screen.rows_used);
+        .copied()
+        .unwrap_or((120, screen.rows_used.max(1) as u16));
     terminal_grid::terminal_grid(
         screen,
         kit,
         matches.as_deref().unwrap_or_default(),
-        visible_rows,
+        terminal_grid::Viewport {
+            metrics,
+            size,
+            focused: state.layout.terminal_focus,
+            preedit: &state.ime_preedit,
+            cache: &mut state.grid_cache.borrow_mut(),
+        },
     )
 }
 
@@ -1272,7 +1309,7 @@ fn tab_strip(state: &State, kit: &Kit, width: f32) -> El {
             .h(30.0)
             .center_y()
             .child(
-                text("没有打开的会话")
+                text(t("没有打开的会话", "No active sessions"))
                     .font(kit.ty.text_xsmall)
                     .color(kit.c.text_faint),
             );
@@ -1344,7 +1381,7 @@ fn session_detail(session: &Session) -> String {
         SessionKind::Ssh => format!("{}@{}:{}", session.user, session.host, session.port),
         SessionKind::Telnet => format!("telnet://{}:{}", session.host, session.port),
         SessionKind::Serial => format!("{} · {} baud", session.serial_port, session.baud_rate),
-        SessionKind::Local => "本地终端".to_string(),
+        SessionKind::Local => t("本地终端", "Local terminal").to_string(),
         SessionKind::Rdp => format!("rdp://{}:{}", session.host, session.port),
         SessionKind::Vnc => format!("vnc://{}:{}", session.host, session.port),
     }
@@ -1434,9 +1471,9 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
             login: session.user.clone(),
             note: session.note.clone(),
             display_mode: match session.remote_display.mode {
-                crate::config::DisplayMode::Fit => "适应窗口",
-                crate::config::DisplayMode::Original => "原始比例",
-                crate::config::DisplayMode::Crop => "裁剪",
+                crate::config::DisplayMode::Fit => t("适应窗口", "Fit to window"),
+                crate::config::DisplayMode::Original => t("原始比例", "Original size"),
+                crate::config::DisplayMode::Crop => t("裁剪", "Crop"),
             },
             address: match session.kind {
                 SessionKind::Telnet | SessionKind::Rdp | SessionKind::Vnc => {
@@ -1447,7 +1484,7 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
                     }
                 }
                 SessionKind::Serial => session.serial_port.clone(),
-                SessionKind::Local => "本地终端".to_string(),
+                SessionKind::Local => t("本地终端", "Local terminal").to_string(),
                 _ => session.host.clone(),
             },
             kind: session.kind,
@@ -1456,7 +1493,7 @@ fn grouped_sessions(store: &ConfigStore) -> Vec<GroupItem> {
     groups
 }
 
-fn terminal_surface(state: &State, kit: &Kit) -> El {
+fn terminal_surface(state: &State, kit: &Kit, metrics: TerminalMetrics) -> El {
     let active_screen = state
         .selected
         .as_deref()
@@ -1468,7 +1505,7 @@ fn terminal_surface(state: &State, kit: &Kit) -> El {
         .map(String::as_str)
         .unwrap_or("");
     let terminal_content = match active_screen {
-        Some(screen) => render_grid(state, screen, kit),
+        Some(screen) => render_grid(state, screen, kit, metrics),
         None => text(active_output)
             .font(kit.ty.mono)
             .color(kit.c.text_faint),
@@ -1477,7 +1514,9 @@ fn terminal_surface(state: &State, kit: &Kit) -> El {
     let terminal_drag_id = state.selected.clone();
     col()
         .key("terminal-surface")
-        .label("终端视口")
+        .label(t("终端视口", "Terminal viewport"))
+        .instant_changes()
+        .focus_ring(1., -1., theme::boundary())
         .w_full()
         .grow(1.)
         .min_h(0.)
@@ -1490,14 +1529,14 @@ fn terminal_surface(state: &State, kit: &Kit) -> El {
             }
         })
         .focusable(true)
-        .ime_cursor()
         .on_press(|_: &mut State, tx: &mut Tx| tx.focus("terminal-surface", true))
-        .on_wheel(|state: &mut State, event, _| {
+        .on_wheel(move |state: &mut State, event, _| {
             let Some(id) = state.selected.clone() else {
                 return false;
             };
-            let col = (event.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as i32;
-            let row = (event.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as i32;
+            let size = state.terminal_sizes.get(&id).copied().unwrap_or((120, 40));
+            let (col, row) = metrics.point(event.x, event.y, size);
+            let (col, row) = (i32::from(col), i32::from(row));
             if state.send_terminal_mouse(&id, if event.dy < 0.0 { 64 } else { 65 }, false, col, row)
             {
                 return true;
@@ -1508,27 +1547,35 @@ fn terminal_surface(state: &State, kit: &Kit) -> El {
             let Ok(mut buffer) = buffer.lock() else {
                 return false;
             };
-            let moved =
-                buffer.scroll_by_lines((-event.dy / TERMINAL_CELL_HEIGHT).clamp(-24.0, 24.0));
+            let moved = buffer.scroll_by_lines((-event.dy / metrics.height).clamp(-24.0, 24.0));
             if moved {
                 state.terminal_screens.insert(id, buffer.render());
             }
             moved
         })
-        .on_layout(move |state: &mut State, rect| {
-            if let Some(id) = terminal_layout_id.as_deref() {
-                state.resize_terminal_tab(id, rect[2], rect[3]);
-            }
-        })
+        // The surface retains keyboard focus. The measurement node changes
+        // identity on tab or DPI switches so equal rectangles still reflow.
+        .child(
+            el().key(format!(
+                "pty-measure-{}-{}-{}",
+                terminal_layout_id.as_deref().unwrap_or_default(),
+                metrics.width,
+                metrics.height
+            ))
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .a11y_hidden()
+            .on_layout(move |state: &mut State, rect| {
+                if let Some(id) = terminal_layout_id.as_deref() {
+                    state.resize_terminal_tab(id, rect[2], rect[3], metrics);
+                }
+            }),
+        )
         .on_drag(move |state: &mut State, drag, tx| {
             let Some(id) = terminal_drag_id.as_deref() else {
                 return;
             };
             let (cols, rows) = state.terminal_sizes.get(id).copied().unwrap_or((120, 40));
-            let col = ((drag.x.max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16)
-                .min(cols.saturating_sub(1));
-            let row = ((drag.y.max(0.0) / TERMINAL_CELL_HEIGHT).floor() as u16)
-                .min(rows.saturating_sub(1));
+            let (col, row) = metrics.point(drag.x, drag.y, (cols, rows));
             match drag.phase {
                 Phase::Down
                     if state.send_terminal_mouse(id, 0, false, i32::from(col), i32::from(row)) =>
@@ -1559,8 +1606,11 @@ fn terminal_surface(state: &State, kit: &Kit) -> El {
                 Phase::Up if !drag.cancelled() => {
                     if let Some(selected) = buffer.finish_selection() {
                         tx.copy(selected.clone());
-                        state.status =
-                            format!("已复制终端文本（{} 字符）", selected.chars().count());
+                        state.status = format!(
+                            "{} {}",
+                            t("已复制字符数", "Characters copied"),
+                            selected.chars().count()
+                        );
                     }
                 }
                 Phase::Up => buffer.clear_selection(),
@@ -1611,6 +1661,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
     }
     let shortcuts_enabled = layers.is_empty() && !state.manager.drawer;
+    if shortcuts_enabled {
+        chrome::tooltip(state, &kit, &mut layers);
+    }
     col()
         .key("rune-shell")
         .w_full()
@@ -1620,12 +1673,30 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             shortcuts_enabled && s.global_keys(event, tx)
         })
         .child(bar)
-        .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+        // Never cross-fade a terminal with the previous page. The PTY can
+        // deliver its first output before the next animation tick.
+        .child(
+            col()
+                .key("rune-pages")
+                .instant_changes()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(body),
+        )
         .children(layers)
 }
 
 pub(crate) fn run() -> Result<()> {
     let store = ConfigStore::load().context("load XenTerm sessions for the Rune shell")?;
+    build_app(store)?.run();
+    Ok(())
+}
+
+// Both the native executable and the offscreen SSH test use the same app,
+// including the AppHandle queue, IME handler, chrome and session runtime.
+fn build_app(store: ConfigStore) -> Result<App<State>> {
+    crate::i18n::set_language(store.language());
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1643,13 +1714,11 @@ pub(crate) fn run() -> Result<()> {
         .titlebar(chrome::frame())
         .on_ime(|state: &mut State, event, _| state.handle_ime(event));
     let handle = app.handle();
-    app.init(move || {
+    Ok(app.init(move || {
         let mut state = initial_state();
         state.app_handle = Some(handle.clone());
         state
-    })
-    .run();
-    Ok(())
+    }))
 }
 
 #[cfg(test)]

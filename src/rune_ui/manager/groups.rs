@@ -170,13 +170,19 @@ impl State {
         };
         let mut store = self.store.borrow_mut();
         let problem = if name.is_empty() || name.chars().any(char::is_control) {
-            Some("请输入有效的分组名称。")
+            Some(t("请输入有效的分组名称。", "Enter a valid group name."))
         } else if crate::config::is_reserved_session_group(&name) {
-            Some("名称已由系统保留，请换一个名称。")
+            Some(t(
+                "名称已由系统保留，请换一个名称。",
+                "This name is reserved. Choose another.",
+            ))
         } else if store.session_group_exists(&name)
             && !old.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&name))
         {
-            Some("已存在同名分组。")
+            Some(t(
+                "已存在同名分组。",
+                "A group with this name already exists.",
+            ))
         } else if !appearance.parent.is_empty()
             && (!store.session_group_exists(&appearance.parent)
                 || descendant(
@@ -185,7 +191,10 @@ impl State {
                     old.as_deref().unwrap_or(&name),
                 ))
         {
-            Some("不能把分组移到自身或子分组下。")
+            Some(t(
+                "不能把分组移到自身或子分组下。",
+                "A group cannot be its own parent or a child of its descendants.",
+            ))
         } else {
             None
         };
@@ -206,7 +215,13 @@ impl State {
         }
         if store.save().is_err() {
             store.cache = original;
-            self.manager.group_ui.error = Some("无法保存分组。请检查配置目录后重试。".into());
+            self.manager.group_ui.error = Some(
+                t(
+                    "无法保存分组。请检查配置目录后重试。",
+                    "Could not save the group. Check the config folder and try again.",
+                )
+                .into(),
+            );
             return;
         }
         drop(store);
@@ -295,7 +310,10 @@ impl State {
         }
         if store.save().is_err() {
             store.cache = original;
-            self.manager.show_notice("分组位置保存失败。");
+            self.manager.show_notice(t(
+                "分组位置保存失败。",
+                "Could not save the group position.",
+            ));
             return;
         }
         drop(store);
@@ -322,8 +340,13 @@ impl State {
                         .iter()
                         .any(|s| s.jump_session_id == *id || s.jump_session_ids.contains(id))
                 {
-                    self.manager.group_ui.error =
-                        Some("请先关闭会话，并移除其他连接对它的跳板引用。".into());
+                    self.manager.group_ui.error = Some(
+                        t(
+                            "请先关闭会话，并移除其他连接对它的跳板引用。",
+                            "Close this session and remove it as a jump host first.",
+                        )
+                        .into(),
+                    );
                     return;
                 }
                 if store.get(id).is_none() {
@@ -334,7 +357,13 @@ impl State {
         }
         if store.save().is_err() {
             store.cache = original;
-            self.manager.group_ui.error = Some("删除未保存，请重试。".into());
+            self.manager.group_ui.error = Some(
+                t(
+                    "删除未保存，请重试。",
+                    "Could not save the deletion. Try again.",
+                )
+                .into(),
+            );
             return;
         }
         drop(store);
@@ -363,8 +392,15 @@ fn menu(s: &State, kit: &Kit, layers: &mut Vec<El>, target: &Target, x: f32, y: 
             f(s, item.clone());
         })
     };
-    let delete = item("删除", |s, t| s.manager.group_ui.remove = Some(t)).danger(true);
-    let new = item(&format!("新建{}", s.protocol_page.label()), |s, t| {
+    let delete = item(t("删除", "Delete"), |s, t| {
+        s.manager.group_ui.remove = Some(t)
+    })
+    .danger(true);
+    let protocol = match s.protocol_page {
+        ProtocolPage::Forward => t("隧道", "tunnel"),
+        page => page.label(),
+    };
+    let new = item(&format!("{}{protocol}", t("新建", "New ")), |s, t| {
         if let Target::Group(name) = t {
             s.set_scope(BrowseScope::Group(name));
         }
@@ -373,12 +409,12 @@ fn menu(s: &State, kit: &Kit, layers: &mut Vec<El>, target: &Target, x: f32, y: 
     match target {
         Target::Group(_) => {
             menu = menu
-                .item(item("新建分组", |s, t| {
+                .item(item(t("新建分组", "New group"), |s, t| {
                     if let Target::Group(name) = t {
                         s.edit_group(None, name)
                     }
                 }))
-                .item(item("编辑", |s, t| {
+                .item(item(t("编辑", "Edit"), |s, t| {
                     if let Target::Group(name) = t {
                         s.edit_group(Some(name), String::new())
                     }
@@ -389,13 +425,13 @@ fn menu(s: &State, kit: &Kit, layers: &mut Vec<El>, target: &Target, x: f32, y: 
         Target::Connection(id) => {
             menu = menu.item(new);
             if !id.starts_with("system:") {
-                menu = menu.item(item("编辑", |s, t| {
+                menu = menu.item(item(t("编辑", "Edit"), |s, t| {
                     if let Target::Connection(id) = t {
                         s.edit_connection(id)
                     }
                 }));
             }
-            menu = menu.item(item("连接", |s, t| {
+            menu = menu.item(item(t("连接", "Connect"), |s, t| {
                 if let Target::Connection(id) = t {
                     s.open_saved(&id)
                 }
@@ -411,9 +447,9 @@ fn menu(s: &State, kit: &Kit, layers: &mut Vec<El>, target: &Target, x: f32, y: 
 fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
     let mut floating = vec![];
     let title = if d.rename.is_some() {
-        "编辑分组"
+        t("编辑分组", "Edit group")
     } else {
-        "创建分组"
+        t("创建分组", "Create group")
     };
     let heading = row()
         .w_full()
@@ -425,17 +461,17 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
         .child(text(title).font(ui(14., 550.)).color(ink()))
         .child(el().grow(1.))
         .child(
-            icon_button("关闭", &glyphs::CLOSE)
+            icon_button(t("关闭", "Close"), &glyphs::CLOSE)
                 .on_press(State::dismiss_group)
                 .build(kit),
         )
         .child(rule());
     let name = TextInput::new(&d.name)
-        .label("名称")
+        .label(t("名称", "Name"))
         .plain()
         .height(32.)
         .width(None)
-        .placeholder("输入分组名称")
+        .placeholder(t("输入分组名称", "Enter a group name"))
         .text_style(kit.ty.ui)
         .on_edit_opt(|s: &mut State| Some(&mut s.manager.group_ui.edit.as_mut()?.name))
         .on_key_preview(|s: &mut State, e, _| {
@@ -464,10 +500,10 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
             .items_center()
             .gap(4.)
             .child(
-                text(format!("{label}："))
+                text(format!("{label}{}", t("：", ":")))
                     .font(kit.ty.ui)
                     .color(ink())
-                    .w(41.),
+                    .w(if is_en() { 54. } else { 41. }),
             )
             .child(el().min_w(0.).grow(1.).child(value))
     };
@@ -485,8 +521,8 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
         })
         .label(
             value
-                .map(|v| format!("颜色 #{v:06x}"))
-                .unwrap_or_else(|| "无颜色".into()),
+                .map(|v| format!("{} #{v:06x}", t("颜色", "Color")))
+                .unwrap_or_else(|| t("无颜色", "No color").into()),
         )
         .side(32.)
     };
@@ -523,10 +559,10 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
         .pt(36.)
         .pb(17.)
         .gap(20.)
-        .child(field("名称", name))
-        .child(field("颜色", swatches));
+        .child(field(t("名称", "Name"), name))
+        .child(field(t("颜色", "Color"), swatches));
     if !d.parent.is_empty() || d.rename.is_some() {
-        let mut choices = vec![SelectOption::new("default", "顶级分组")];
+        let mut choices = vec![SelectOption::new("default", t("顶级分组", "Top level"))];
         let store = s.store.borrow();
         for g in s
             .groups
@@ -542,7 +578,7 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
             choices.push(SelectOption::new(&g.name, &g.name));
         }
         let parent = Select::options("parent-group", &choices)
-            .label("上级分组")
+            .label(t("上级分组", "Parent group"))
             .fill()
             .appearance(SelectAppearance::Field)
             .current(Some(if d.parent.is_empty() {
@@ -572,7 +608,7 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
                 }
             })
             .build(kit, &mut floating);
-        body = body.child(field("上级", parent));
+        body = body.child(field(t("上级", "Parent"), parent));
     }
     if let Some(msg) = &s.manager.group_ui.error {
         body = body.child(text(msg).font(kit.ty.ui).color(kit.c.danger.fg).wrap());
@@ -589,17 +625,17 @@ fn edit_dialog(s: &State, d: &Draft, kit: &Kit, layers: &mut Vec<El>) {
         )
         .child(el().grow(1.))
         .child(
-            Button::new("取 消")
+            Button::new(t("取 消", "Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(State::dismiss_group)
                 .build(kit)
-                .size(55., 32.),
+                .size(if is_en() { 76. } else { 55. }, 32.),
         )
         .child(
-            action("确 认")
+            action(t("确 认", "Save"))
                 .on_press(State::save_group)
                 .build(kit)
-                .size(55., 32.),
+                .size(if is_en() { 76. } else { 55. }, 32.),
         );
     let dialog = col()
         .key("group-editor-overlay")
@@ -637,8 +673,17 @@ pub(super) fn overlays(s: &State, kit: &Kit, layers: &mut Vec<El>) -> bool {
                 .store
                 .borrow()
                 .get(id)
-                .map(|r| format!("删除本地连接「{}」？已保存的连接设置将被移除。", r.name))
+                .map(|r| {
+                    if is_en() {
+                        format!("Delete “{}” and its saved connection settings?", r.name)
+                    } else {
+                        format!("删除本地连接「{}」？已保存的连接设置将被移除。", r.name)
+                    }
+                })
                 .unwrap_or_default(),
+            Target::Group(name) if is_en() => {
+                format!("Delete “{name}”? Connections will move to Ungrouped. Subgroups will move up one level.")
+            }
             Target::Group(name) => {
                 format!("删除「{name}」？组内连接会移到未分组，子分组会移到上一级。")
             }
@@ -649,18 +694,18 @@ pub(super) fn overlays(s: &State, kit: &Kit, layers: &mut Vec<El>) -> bool {
             .items_center()
             .child(el().grow(1.))
             .child(
-                Button::new("取消")
+                Button::new(t("取消", "Cancel"))
                     .variant(ButtonVariant::Ghost)
                     .on_press(State::dismiss_group)
                     .build(kit),
             )
             .child(
-                action("删除")
+                action(t("删除", "Delete"))
                     .skin_with(|b| primary(b).fill(Color::srgb(0xb73537)))
                     .on_press(State::remove_confirmed)
                     .build(kit),
             );
-        Dialog::new("delete-local", "确认删除")
+        Dialog::new("delete-local", t("确认删除", "Confirm deletion"))
             .open(true)
             .fit()
             .width(420.)
@@ -669,7 +714,9 @@ pub(super) fn overlays(s: &State, kit: &Kit, layers: &mut Vec<El>) -> bool {
             .child(
                 text(ui.error.clone().unwrap_or_default())
                     .font(kit.ty.ui)
-                    .color(kit.c.danger.fg),
+                    .color(kit.c.danger.fg)
+                    .w_full()
+                    .wrap(),
             )
             .on_close(State::dismiss_group)
             .footer(footer)

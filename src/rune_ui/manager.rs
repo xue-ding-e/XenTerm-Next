@@ -2,6 +2,7 @@
 //! navigation tree is independent of the table's current folder and sort.
 use super::theme::*;
 use super::*;
+use crate::i18n::{is_en, t};
 use rune::{icon, TextStyle};
 use rune_kit::{glyphs, IconButtonVariant, Sidebar, SidebarRow};
 use std::collections::HashSet;
@@ -32,10 +33,10 @@ pub(super) enum BrowseScope {
 impl BrowseScope {
     fn label(&self) -> &str {
         match self {
-            Self::All => "全部",
-            Self::Favorites => "收藏",
-            Self::Recent => "最近连接",
-            Self::Frequent => "常用连接",
+            Self::All => t("全部", "All"),
+            Self::Favorites => t("收藏", "Favorites"),
+            Self::Recent => t("最近连接", "Recent"),
+            Self::Frequent => t("常用连接", "Frequent"),
             Self::Group(name) => name,
         }
     }
@@ -109,18 +110,24 @@ impl State {
             && (crate::config::is_reserved_session_group(&destination)
                 || !store.session_group_exists(&destination))
         {
-            self.manager.show_notice("目标分组已变化，请刷新后重试。");
+            self.manager.show_notice(t(
+                "目标分组已变化，请刷新后重试。",
+                "Group changed. Refresh and try again.",
+            ));
             return;
         }
         let Some(mut session) = store.get(&drag.id).cloned() else {
-            self.manager.show_notice("这条连接已不在列表中。");
+            self.manager
+                .show_notice(t("这条连接已不在列表中。", "Connection no longer listed."));
             return;
         };
         if session.group != destination {
             session.group = destination.clone();
             if store.upsert_and_save(session).is_err() {
-                self.manager
-                    .show_notice("无法保存新的分组，连接仍在原来的位置。");
+                self.manager.show_notice(t(
+                    "无法保存新的分组，连接仍在原来的位置。",
+                    "Could not save. Connection stayed in its group.",
+                ));
                 return;
             }
         }
@@ -141,7 +148,7 @@ impl State {
                     drag.id
                 });
         }
-        self.status = "连接分组已更新".into();
+        self.status = t("连接分组已更新", "Connection group updated").into();
     }
 
     pub(super) fn set_scope(&mut self, scope: BrowseScope) {
@@ -199,6 +206,14 @@ impl State {
             return true;
         }
         self.handles.contains_key(id)
+    }
+
+    fn open_focused(&mut self, id: &str, tx: &mut Tx) {
+        self.open_saved(id);
+        if self.workspace == Workspace::Terminal && self.selected.as_deref() == Some(id) {
+            tx.instant();
+            tx.focus("terminal-surface", false);
+        }
     }
 
     fn open_saved(&mut self, id: &str) {
@@ -317,23 +332,29 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
     let mut field = rune_kit::FieldMetrics::kit(&field_kit);
     field.padding_x = 10.;
     field_kit.metrics.field = Some(field);
-    field_kit.c.text_faint = Color::srgb(0x606060);
-    let placeholder = match state.protocol_page {
-        ProtocolPage::Ssh => "ssh root@** / 搜索",
-        ProtocolPage::Telnet => "telnet 192.168.** / 搜索",
-        ProtocolPage::Rdp => "rdp 192.168.** / 搜索",
-        ProtocolPage::Vnc => "vnc 192.168.** / 搜索",
-        ProtocolPage::Forward => "搜索隧道或转发地址",
+    field_kit.c.text_faint = Color::srgb(0x93979c);
+    let placeholder = if width < 104. {
+        ""
+    } else if width < 208. {
+        t("搜索", "Search")
+    } else {
+        match state.protocol_page {
+            ProtocolPage::Ssh => t("ssh root@** / 搜索", "ssh root@** / Search"),
+            ProtocolPage::Telnet => t("telnet 192.168.** / 搜索", "telnet 192.168.** / Search"),
+            ProtocolPage::Rdp => t("rdp 192.168.** / 搜索", "rdp 192.168.** / Search"),
+            ProtocolPage::Vnc => t("vnc 192.168.** / 搜索", "vnc 192.168.** / Search"),
+            ProtocolPage::Forward => t("搜索隧道或转发地址", "Find tunnel or address"),
+        }
     };
     let border = if state.session_search.focused {
         accent()
     } else {
-        line()
+        boundary()
     };
     TextInput::new(&state.session_search)
         .plain()
         .placeholder(placeholder)
-        .label("搜索连接")
+        .label(t("搜索连接", "Search connections"))
         .leading_icon(&glyphs::SEARCH)
         .leading_icon_size(15.)
         .height(TOOL)
@@ -358,7 +379,7 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
         })
         .build(&field_kit)
         .radius(6.)
-        .border(1., border)
+        .border(HAIRLINE, border)
         .key("manager-search")
 }
 
@@ -368,6 +389,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     }
     let mut bar = row()
         .key("manager-toolbar")
+        .fill(Color::srgb(0x0b0c0e))
         .w_full()
         .h(TOOLBAR)
         .pl(11.2)
@@ -377,7 +399,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
         .items_center();
     if collapsed {
         bar = bar.child(
-            icon_button("展开连接树", &icons::EXPAND)
+            icon_button(t("展开连接树", "Show connection tree"), &icons::EXPAND)
                 .on_press(move |s: &mut State| {
                     if available < 613.6 {
                         s.manager.drawer = true;
@@ -393,6 +415,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     let full = available >= 680.;
     let title = state.browse_scope.label();
     let title_width = match state.browse_scope {
+        BrowseScope::Favorites | BrowseScope::Frequent | BrowseScope::Recent if is_en() => 64.,
         BrowseScope::Recent | BrowseScope::Frequent => 53.6,
         BrowseScope::All | BrowseScope::Favorites => 29.6,
         _ => 104.,
@@ -403,7 +426,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                 .key("current-scope")
                 .w(title_width)
                 .truncate()
-                .font(kit.ty.ui_medium)
+                .font(ui(12., 560.).lh(18.))
                 .color(ink())
                 .help(title),
         );
@@ -446,8 +469,8 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                 inset: 1.,
                 gap: 0.,
             });
-            rune_kit::SegmentedControl::new(&["当前组", "全局"], Some(active))
-                .label("搜索范围")
+            rune_kit::SegmentedControl::new(&[t("当前组", "Group"), t("全局", "All")], Some(active))
+                .label(t("搜索范围", "Search scope"))
                 .flat()
                 .width(Some(104.))
                 .segment_active_tint(active, selected(), ink())
@@ -455,23 +478,27 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                 .build(&scope_kit)
                 .size(104., TOOL)
         } else {
-            Button::new(if all { "全局" } else { "当前组" })
-                .variant(ButtonVariant::Outline)
-                .help(if all {
-                    "仅搜索当前组"
-                } else {
-                    "搜索全部分组"
-                })
-                .on_press(move |s: &mut State, tx: &mut Tx| select(s, !all, tx))
-                .build(kit)
-                .size(60., TOOL)
+            Button::new(if all {
+                t("全局", "All")
+            } else {
+                t("当前组", "Group")
+            })
+            .variant(ButtonVariant::Outline)
+            .help(if all {
+                t("仅搜索当前组", "Search this group only")
+            } else {
+                t("搜索全部分组", "Search all groups")
+            })
+            .on_press(move |s: &mut State, tx: &mut Tx| select(s, !all, tx))
+            .build(kit)
+            .size(60., TOOL)
         };
         bar = bar.child(control.key("group-search-scope"));
     }
-    if available >= 860. + scope_width {
-        let shortcut = Button::new("管理连接分组")
+    if available >= 860. + scope_width + if is_en() { 48. } else { 0. } {
+        let shortcut = Button::new(t("管理连接分组", "Manage groups"))
             .variant(ButtonVariant::Ghost)
-            .skin_with(|s| s.ink(accent()))
+            .skin_with(|s| s.ink(accent()).hover(green().alpha(0.18)))
             .on_press(|s: &mut State| s.open_group_editor())
             .build(kit)
             .key("manage-groups");
@@ -479,14 +506,14 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
             state,
             kit,
             Popup::List,
-            icon_tool("连接视图", &icons::CONTACTS).build(kit),
+            icon_tool(t("连接视图", "Connection view"), &icons::CONTACTS).build(kit),
         ));
     }
     bar = bar.child(el().grow(1.));
     if available >= 375. {
         bar = bar
             .child(
-                icon_tool("刷新列表", &icons::REFRESH)
+                icon_tool(t("刷新列表", "Refresh list"), &icons::REFRESH)
                     .on_press(State::refresh)
                     .build(kit)
                     .key("manager-refresh"),
@@ -494,9 +521,9 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
             .child(
                 icon_tool(
                     if state.manager.hide_addresses {
-                        "显示地址"
+                        t("显示地址", "Show addresses")
                     } else {
-                        "隐藏地址"
+                        t("隐藏地址", "Hide addresses")
                     },
                     if state.manager.hide_addresses {
                         &glyphs::EYE_OFF
@@ -521,7 +548,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     if full {
         bar = bar
             .child(
-                tool("本地仓库", &icons::LOCAL)
+                tool(t("本地仓库", "Local"), &icons::LOCAL)
                     .skin_with(|b| {
                         b.fill(Color::srgb(0x2e2e2e))
                             .ring(Some((HAIRLINE, green())))
@@ -538,7 +565,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                     .key("local-repository"),
             )
             .child(
-                Button::new("云端仓库")
+                Button::new(t("云端仓库", "Cloud"))
                     .variant(ButtonVariant::Ghost)
                     .icon(&icons::CLOUD)
                     .on_press(|s: &mut State| s.manager.remote_storage = true)
@@ -556,8 +583,11 @@ fn sidebar_divider(left: f32, max: f32) -> El {
         .pin(Some(left - 2.4), Some(0.), None, Some(0.))
         .w(4.8)
         .cursor(rune::Cursor::ResizeEw)
-        .hover(green().alpha(0.75))
-        .help("拖动调整宽度，双击恢复默认")
+        .hover(accent().alpha(0.85))
+        .help(t(
+            "拖动调整宽度，双击恢复默认",
+            "Drag to resize, double-click to reset",
+        ))
         .on_double_press(|s: &mut State| {
             s.manager.sidebar_width = None;
             s.manager.resize_origin = None;
@@ -610,7 +640,7 @@ pub(super) fn workspace(state: &State, kit: &Kit, width: f32) -> El {
         row()
             .key("drawer")
             .role("dialog")
-            .label("连接分组")
+            .label(t("连接分组", "Connection groups"))
             .modal(true, close_drawer)
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .fill(Color::BLACK.alpha(0.52))

@@ -993,7 +993,7 @@ impl TermBuffer {
             return BuiltScreen {
                 spans,
                 selection: self.selection_rects_visible(cols),
-                cursor_row: cur_row as i32,
+                cursor_row: if self.parser.screen().cursor_hidden() { -1 } else { cur_row as i32 },
                 cursor_col: cur_col as i32,
                 rows_used,
                 is_alt,

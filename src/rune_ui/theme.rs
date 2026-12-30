@@ -40,7 +40,12 @@ pub(super) fn selected() -> Color {
     Color::srgb(0x204730)
 }
 pub(super) fn line() -> Color {
-    Color::srgb(0x262626)
+    Color::srgb(0x323438)
+}
+/// Pane boundaries are stronger than grid lines. This keeps the file and
+/// monitor docks distinct from a terminal with a near-black background.
+pub(super) fn boundary() -> Color {
+    Color::srgb(0x45474b)
 }
 pub(super) fn ink() -> Color {
     Color::srgb(0xf5f5f5)
@@ -103,8 +108,8 @@ pub(super) fn workbench_kit() -> Kit {
     c.icon_faint = c.text_faint;
     c.border_muted = Color::srgb(0x404040);
     c.border_weak = line();
-    c.border_base = Color::srgb(0x363636);
-    c.border_strong = Color::srgb(0x505050);
+    c.border_base = boundary();
+    c.border_strong = Color::srgb(0x60636a);
     c.border_focus = accent();
     c.hover = Color::WHITE.alpha(0.09);
     c.pressed = Color::WHITE.alpha(0.145);
@@ -179,7 +184,7 @@ pub(super) fn tool(label: impl Into<String>, glyph: &'static Icon) -> Button {
     Button::new(label)
         .icon(glyph)
         .variant(ButtonVariant::Outline)
-        .skin_with(|b| b.ring(Some((HAIRLINE, Color::srgb(0x404040)))))
+        .skin_with(|b| b.ring(Some((HAIRLINE, boundary()))))
 }
 
 pub(super) fn icon_button(label: impl Into<String>, glyph: &'static Icon) -> IconButton {
@@ -205,6 +210,6 @@ pub(super) fn icon_tool(label: impl Into<String>, glyph: &'static Icon) -> IconB
         .variant(IconButtonVariant::Outline)
         .skin_with(|b| {
             b.icon(quiet())
-                .ring(Some((HAIRLINE, Color::srgb(0x404040))))
+                .ring(Some((HAIRLINE, boundary())))
         })
 }

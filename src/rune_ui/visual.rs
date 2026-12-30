@@ -3,6 +3,9 @@ use super::*;
 use crate::config::{ConfigFile, SavedState};
 use rune::{Env, Runtime};
 
+mod caret;
+mod interactions;
+
 fn fixture() -> State {
     let mut cache = ConfigFile::default();
     for (index, name) in [
@@ -927,7 +930,14 @@ fn file_column_controls_and_editor_fit_their_windows() {
 
 #[test]
 fn tunnel_fields_and_footer_fit_above_and_below_the_height_breakpoint() {
-    for (width, height) in [(1200., 740.), (648., 562.), (539.2, 489.6), (464., 352.)] {
+    for (width, height) in [
+        (1200., 740.),
+        (648., 562.),
+        (539.2, 489.6),
+        (510., 424.),
+        (509., 424.),
+        (464., 352.),
+    ] {
         let mut s = fixture();
         s.set_protocol(ProtocolPage::Forward);
         s.open_forward_editor();
@@ -940,7 +950,22 @@ fn tunnel_fields_and_footer_fit_above_and_below_the_height_breakpoint() {
         assert!(sx + sw <= fx + fw + 0.1 && sy >= fy && sh == 32. && sw == 60.);
         let [bx, by, bw, bh] = bounds(&rt, "tunnel-bind");
         let [px, py, pw, ph] = bounds(&rt, "tunnel-port");
-        assert!(by == py && bh == ph && bh == 32. && bx + bw < px && px + pw <= x + w);
+        assert!(
+            bh == 32.
+                && ph == 32.
+                && bx >= x
+                && px >= x
+                && bx + bw <= x + w + 0.1
+                && px + pw <= x + w + 0.1
+        );
+        if width < 510. {
+            assert!(
+                (py - by - bh - 8.).abs() < 0.1 && (px + pw - bx - bw).abs() < 0.1,
+                "stacked address and port are misaligned at {width}"
+            );
+        } else {
+            assert!(by == py && bx + bw < px, "address/port overlap at {width}");
+        }
         if height >= 489. {
             let [_, last, _, button_h] = bounds(&rt, "tunnel-preset-9000");
             assert!(
@@ -1039,6 +1064,14 @@ fn render_connection_center() {
     let mut scenes = Vec::new();
     for (w, h, scale, name) in [
         (2115u32, 1426u32, 1.25f32, "manager"),
+        (2115, 1426, 1.25, "manager-console-hover"),
+        (2010, 1160, 1.25, "manager-english"),
+        (872, 640, 1.25, "compact-english"),
+        (2010, 1160, 1.25, "workspace-english"),
+        (980, 740, 1.25, "editor-english"),
+        (605, 690, 1.25, "editor-narrow-english"),
+        (1350, 880, 1.25, "settings"),
+        (1320, 860, 1.25, "settings-english"),
         (1280, 800, 1.0, "compact"),
         (1024, 700, 1.25, "narrow"),
         (1600, 920, 1.25, "all"),
@@ -1115,8 +1148,16 @@ fn render_connection_center() {
         (1280, 810, 1.25, "files-transfers"),
         (1280, 810, 1.25, "files-transfers-compact"),
     ] {
+        let _language = interactions::Language::set(if name.ends_with("-english") {
+            "en"
+        } else {
+            "zh"
+        });
         let mut state = fixture();
         match name {
+            "settings" | "settings-english" => state.manager.popup = Some(manager::Popup::Settings),
+            "editor-english" | "editor-narrow-english" => state.open_connection_editor(),
+            "workspace-english" => demo_terminal(&mut state),
             page if page.starts_with("ask-") => {
                 demo_terminal(&mut state);
                 demo_prompt(&mut state, page);
@@ -1209,6 +1250,15 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
+        if name == "manager-console-hover" {
+            let (x, y) = rt.find("menu-terminals-trigger").expect("console");
+            rt.pointer_move(x, y);
+            for _ in 0..90 {
+                rt.frame(1. / 60.);
+            }
+            check_rect(&rt,"menu-terminals-trigger",[63.,11.,40.,43.]);
+            check_rect(&rt,"nav-tip-tooltip",[51.,68.,65.,40.]);
+        }
         let tree = rt
             .elements()
             .into_iter()
@@ -1257,11 +1307,14 @@ fn check_rendered_connection_center(rgba: &[u8], width: usize) {
         );
     };
     expect(320, 21, [49; 3]);
-    expect(423, 300, [45; 3]);
+    // Structural edges are intentionally lighter than the reference to make
+    // adjacent black panels and frozen headers easier to distinguish.
+    let border = [69, 71, 75];
+    expect(423, 300, border);
     expect(320, 272, [32, 71, 48]);
-    expect(1460, 172, [38; 3]);
-    expect(1460, 228, [8; 3]);
-    expect(1460, 229, [45; 3]);
+    expect(1460, 172, border);
+    expect(1460, 228, [21, 23, 26]);
+    expect(1460, 229, border);
     expect(1460, 230, [0; 3]);
     for i in 0..13 {
         let top = 242 + 65 * i;
@@ -1273,7 +1326,7 @@ fn check_rendered_connection_center(rgba: &[u8], width: usize) {
         expect(1911, top, [55, 165, 99]);
         expect(1911, top + 39, [55, 165, 99]);
         expect(1911, top + 40, [0; 3]);
-        expect(1460, top + 52, [38; 3]);
+        expect(1460, top + 52, [50, 52, 56]);
         expect(1460, top + 53, [0; 3]);
     }
 }

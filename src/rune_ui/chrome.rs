@@ -2,6 +2,7 @@
 use super::manager::{trigger, Popup};
 use super::theme::*;
 use super::*;
+use crate::i18n::{is_en, t};
 use rune::{icon, Icon};
 use rune_kit::{glyphs, IconButton, IconButtonVariant};
 
@@ -39,7 +40,7 @@ fn window_buttons(kit: &Kit, maximized: bool) -> El {
         .key("window-buttons")
         .h_full()
         .child(
-            button("最小化", &MINIMIZE)
+            button(t("最小化", "Minimize"), &MINIMIZE)
                 .on_press(|_: &mut State, tx: &mut Tx| tx.minimize())
                 .build(kit)
                 .key("minimize")
@@ -47,7 +48,11 @@ fn window_buttons(kit: &Kit, maximized: bool) -> El {
         )
         .child(
             button(
-                if maximized { "还原" } else { "最大化" },
+                if maximized {
+                    t("还原", "Restore")
+                } else {
+                    t("最大化", "Maximize")
+                },
                 if maximized { &RESTORE } else { &MAXIMIZE },
             )
             .on_press(|_: &mut State, tx: &mut Tx| tx.toggle_maximized())
@@ -56,7 +61,7 @@ fn window_buttons(kit: &Kit, maximized: bool) -> El {
             .radius(0.),
         )
         .child(
-            button("关闭窗口", &glyphs::CLOSE)
+            button(t("关闭窗口", "Close window"), &glyphs::CLOSE)
                 .skin_with(|skin| skin.hover(Color::srgb(0xc42b1c)))
                 .on_press(|_: &mut State, tx: &mut Tx| tx.close_window())
                 .build(kit)
@@ -65,22 +70,78 @@ fn window_buttons(kit: &Kit, maximized: bool) -> El {
         )
 }
 
-fn page_button(kit: &Kit, label: &str, glyph: &'static Icon, active: bool) -> El {
-    let color = if active {
-        accent()
-    } else {
-        Color::srgb(0xe0e0e0)
+const NAV_HEIGHT: f32 = 34.4;
+
+fn navigation_icon(label: &'static str, glyph: &'static Icon) -> IconButton {
+    IconButton::from_el_with(move |color| icon(glyph, 14.4).color(color))
+        .label(label)
+        .variant(IconButtonVariant::Ghost)
+}
+
+fn nav_hint(button: El, key: &'static str, label: &'static str) -> El {
+    button
+        .hover_delays(Duration::from_millis(320), Duration::ZERO)
+        .on_hover_change(move |s: &mut State, inside, _| {
+            if inside {
+                s.nav_hint = Some((key, label));
+            } else if s.nav_hint.is_some_and(|(anchor, _)| anchor == key) {
+                s.nav_hint = None;
+            }
+        })
+}
+
+/// Unlike a text label this overlay does not affect the hit area, the
+/// protocol strip or the draggable portion of the title bar.
+pub(super) fn tooltip(state: &State, kit: &Kit, layers: &mut Vec<El>) {
+    let Some((anchor, label)) = state.nav_hint else {
+        return;
     };
-    let bg = if active {
-        Color::BLACK
-    } else {
-        Color::TRANSPARENT
-    };
-    icon_button(label, glyph)
-        .size_px(32., 34.)
-        .skin_with(move |s| s.fill(bg).icon(color))
+    let color = Color::srgb(0x424242);
+    let style = rune_kit::TooltipStyle::from_kit(kit, rune_kit::TooltipAppearance::Standard)
+        .fill(color)
+        .border(0., color)
+        .ink(ink())
+        .font(ui(12., 470.).lh(18.))
+        .radius(6.)
+        .padding(8., 7.)
+        .shadows(vec![]);
+    rune_kit::Tooltip::new("nav-tip")
+        .anchor_key(anchor)
+        .open(true)
+        .gutter(11.2)
+        .child(
+            el().pin(Some(0.), Some(-8.), Some(0.), None)
+                .center()
+                .child(icon(&icons::TOOLTIP_ARROW, 12.8).color(color)),
+        )
+        .label(label)
+        .render_overlay(&style, layers);
+}
+
+fn page_button(
+    kit: &Kit,
+    label: &'static str,
+    glyph: &'static Icon,
+    active: bool,
+    key: &'static str,
+) -> El {
+    let button = navigation_icon(label, glyph)
+        .size_px(32., NAV_HEIGHT)
+        .skin_with(move |s| {
+            if active {
+                s.fill(Color::BLACK)
+                    .icon(accent())
+                    .hover(Color::TRANSPARENT)
+            } else {
+                s.fill(Color::TRANSPARENT)
+                    .icon(ink())
+                    .hover(Color::srgb(0x454545))
+                    .icon_hover(Color::WHITE)
+            }
+        })
         .build(kit)
-        .corners([7., 7., 0., 0.])
+        .corners([7.2, 7.2, 0., 0.]);
+    nav_hint(button, key, label)
 }
 
 pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
@@ -99,22 +160,39 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
     let on_manager = state.workspace == Workspace::Manager;
     let terminal = page_button(
         kit,
-        "终端",
-        &icons::TERMINAL,
+        t("控制台", "Console"),
+        &icons::NAV_CONSOLE,
         !on_manager && state.open_tabs.is_empty(),
+        if state.open_tabs.is_empty() {
+            "menu-terminals-trigger"
+        } else {
+            "show-terminal"
+        },
     );
     let terminal = if state.open_tabs.is_empty() {
         trigger(state, kit, Popup::Terminals, terminal)
     } else {
-        terminal.key("show-terminal").on_press(State::show_terminal)
+        terminal
+            .key("show-terminal")
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.show_terminal();
+                tx.instant();
+                tx.focus("terminal-surface", false);
+            })
     };
     let mut left = row()
-        .h(34.)
+        .h(NAV_HEIGHT)
         .gap(8.)
         .child(
-            page_button(kit, "连接中心", &icons::LINK, on_manager)
-                .key("show-manager")
-                .on_press(State::show_manager),
+            page_button(
+                kit,
+                t("连接中心", "Connections"),
+                &icons::NAV_LINK,
+                on_manager,
+                "show-manager",
+            )
+            .key("show-manager")
+            .on_press(State::show_manager),
         )
         .child(terminal);
     if cx.window_width() >= 570. {
@@ -123,26 +201,46 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
                 state,
                 kit,
                 Popup::Commands,
-                page_button(kit, "快捷命令", &icons::BOOK, false),
+                page_button(
+                    kit,
+                    t("快捷命令", "Quick commands"),
+                    &icons::NAV_COMMANDS,
+                    false,
+                    "menu-commands-trigger",
+                ),
             ))
             .child(trigger(
                 state,
                 kit,
                 Popup::Tools,
-                page_button(kit, "工具", &icons::WRENCH, false),
+                page_button(
+                    kit,
+                    t("工具", "Tools"),
+                    &icons::WRENCH,
+                    false,
+                    "menu-tools-trigger",
+                ),
             ));
     }
-    let drop = icon_button("会话列表", &glyphs::CHEVRON_DOWN)
-        .size_px(30., 32.)
-        .skin_with(|s| s.fill(Color::srgb(0x4a4a4a)))
+    let drop = navigation_icon(t("会话列表", "Sessions"), &icons::NAV_SESSIONS)
+        .size_px(30.4, 30.4)
+        .skin_with(|s| {
+            s.fill(Color::srgb(0x4a4a4a))
+                .hover(Color::srgb(0x595959))
+                .icon(ink())
+        })
         .build(kit)
-        .corners([5., 5., 0., 0.]);
+        .corners([5.6, 5.6, 0., 0.]);
+    let drop = nav_hint(drop, "menu-tabs-trigger", t("会话列表", "Sessions"));
     let mut right = row().gap(8.).items_center().child(
-        icon_button("全局搜索  Ctrl+Shift+F", &glyphs::SEARCH)
-            .side(27.)
-            .on_press(State::open_search)
-            .build(kit)
-            .key("global-search"),
+        icon_button(
+            t("全局搜索  Ctrl+Shift+F", "Global search  Ctrl+Shift+F"),
+            &glyphs::SEARCH,
+        )
+        .side(27.)
+        .on_press(State::open_search)
+        .build(kit)
+        .key("global-search"),
     );
     if cx.window_width() >= 740. {
         // Expose the actual local automation status in the badge slot.
@@ -150,9 +248,9 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         let badge = Button::new("MCP")
             .variant(ButtonVariant::Ghost)
             .help(if enabled {
-                "MCP 已启用"
+                t("MCP 已启用", "MCP enabled")
             } else {
-                "MCP 已关闭"
+                t("MCP 已关闭", "MCP disabled")
             })
             .leading(icon(&icons::TERMINAL, 12.).color(if enabled {
                 accent()
@@ -183,8 +281,8 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
                         .center()
                         .child(icon(&icons::USER, 15.).color(Color::srgb(0x384e68))),
                 )
-                .label("本地配置")
-                .help("本地配置")
+                .label(t("本地配置", "Local profile"))
+                .help(t("本地配置", "Local profile"))
                 .variant(IconButtonVariant::Ghost)
                 .side(28.)
                 .build(kit),
@@ -194,7 +292,7 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         state,
         kit,
         Popup::Settings,
-        icon_button("设置", &icons::PREFERENCES)
+        icon_button(t("设置", "Settings"), &icons::PREFERENCES)
             .side(28.)
             .build(kit),
     ));
@@ -213,6 +311,7 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
         chrome_kit.c.pressed = Color::srgb(0x141414);
         let width = available.min(state.open_tabs.len() as f32 * 200.);
         col()
+            .key("chrome-tabs")
             .h_full()
             .pl(6.)
             .child(el().grow(1.))
@@ -220,46 +319,71 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
     });
     row()
         .key("window-toolbar")
+        .instant_changes()
         .w_full()
         .h(TITLEBAR)
         .fill(chrome())
         .window_drag()
-        .pl(insets.leading + 8.)
+        .pl(insets.leading + 10.4)
         .pr(insets.trailing)
-        .child(col().h_full().child(el().grow(1.)).child(left))
+        .child(
+            col()
+                .key("chrome-nav")
+                .h_full()
+                .child(el().grow(1.))
+                .child(left),
+        )
         .children(tabs)
-        .child(col().h_full().pl(4.).child(el().grow(1.)).child(trigger(
-            state,
-            kit,
-            Popup::Tabs,
-            drop,
-        )))
+        .child(
+            col()
+                .key("chrome-session-list")
+                .h_full()
+                .pl(4.)
+                .pb(2.4)
+                .child(el().grow(1.))
+                .child(trigger(state, kit, Popup::Tabs, drop)),
+        )
         .child(el().grow(1.))
-        .child(col().h_full().center().pr(2.).child(right))
+        .child(
+            col()
+                .key("chrome-actions")
+                .h_full()
+                .center()
+                .pr(2.)
+                .child(right),
+        )
         .children(controls)
 }
 
+const UNDERLINE_WIDTH: f32 = 30.4;
+const UNDERLINE_HEIGHT: f32 = 1.6;
+
+fn protocol_width(page: ProtocolPage, english: bool) -> f32 {
+    match page {
+        ProtocolPage::Telnet => 60.,
+        ProtocolPage::Forward if english => 60.,
+        _ => 51.2,
+    }
+}
+
 pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
+    let english = is_en();
     let tabs = state.visible_protocols().map(|page| {
-        let tab_width = if page == ProtocolPage::Telnet {
-            60.
-        } else {
-            50.
+        let tab_width = protocol_width(page, english);
+        // Keep the original automation key even if the shared label is translated.
+        let (key, label) = match page {
+            ProtocolPage::Forward => ("隧道", t("隧道", "Tunnels")),
+            _ => (page.label(), page.label()),
         };
         let active = state.protocol_page == page;
         let color = if active {
             accent()
         } else {
-            Color::srgb(0xcacaca)
+            Color::srgb(0xe0e0e0)
         };
-        let bar_width = if page == ProtocolPage::Telnet {
-            40.
-        } else {
-            30.
-        };
-        let button = Button::new(page.label())
+        let button = Button::new(label)
             .label_with(move |_, ink| {
-                text(page.label())
+                text(label)
                     .font(ui(12., if active { 470. } else { 400. }).lh(18.))
                     .color(ink)
             })
@@ -267,7 +391,7 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
             .skin_with(move |s| s.ink(color).hover(Color::WHITE.alpha(0.045)))
             .on_press(move |s: &mut State| s.set_protocol(page))
             .build(kit)
-            .key(format!("protocol-{}", page.label()))
+            .key(format!("protocol-{key}"))
             .size(tab_width, PROTOCOL)
             .px(0.)
             .pt(4.8)
@@ -275,9 +399,11 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
         if active {
             button.child(
                 el().key("active-underline")
-                    .absolute((tab_width - bar_width) * 0.5, PROTOCOL - 1.6)
-                    .w(bar_width)
-                    .h(1.6)
+                    .absolute(
+                        (tab_width - UNDERLINE_WIDTH) * 0.5,
+                        PROTOCOL - UNDERLINE_HEIGHT,
+                    )
+                    .size(UNDERLINE_WIDTH, UNDERLINE_HEIGHT)
                     .fill(accent())
                     .a11y_hidden(),
             )
@@ -289,41 +415,69 @@ pub(super) fn protocols(state: &State, kit: &Kit, width: f32) -> El {
         .key("protocol-bar")
         .w_full()
         .h(PROTOCOL)
-        .gap(6.)
+        .gap(5.6)
         .pr(16.)
         .fill(Color::BLACK)
         .items_center()
-        .child(rule())
+        .child(rule().fill(Color::srgb(0x363636)))
         .children(tabs)
         .child(
-            compact_icon("管理协议", &icons::SETTINGS, 13.)
+            compact_icon(t("管理协议", "Manage protocols"), &icons::SETTINGS, 13.6)
                 .size_px(44., 40.)
-                .skin_with(|s| s.icon(quiet()))
+                .skin_with(|s| s.icon(Color::srgb(0xbdbdbd)).icon_hover(Color::WHITE))
                 .on_press(State::open_protocols)
                 .build(kit)
                 .key("manage-protocols")
-                .pt(4.),
+                .pt(4.8),
         )
         .child(el().grow(1.));
     if width >= 570. {
-        let import = tool("导入", &icons::IMPORT)
+        let import = tool(t("导入", "Import"), &icons::IMPORT)
+            .help(t("导入连接配置", "Import connections"))
             .on_press(|s: &mut State| s.import_connections())
             .build(kit)
-            .w(62.)
+            .w(if english { 80. } else { 62. })
             .key("import-connections");
-        let export = tool("导出连接配置", &icons::EXPORT)
+        let export = tool(t("导出连接配置", "Export"), &icons::EXPORT)
+            .help(t("导出连接配置", "Export connection settings"))
             .on_press(|s: &mut State| s.manager.confirm_export = true)
             .build(kit)
-            .w(108.)
+            .w(if english { 80. } else { 108. })
             .key("export-connections");
         bar = bar.child(
             row()
                 .items_center()
                 .gap(8.)
-                .pt(5.6)
+                .pt(4.8)
                 .child(import)
                 .child(export),
         );
     }
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_chrome_at_125_percent() {
+        let px = |points: f32| (points * 1.25).round() as i32;
+        assert_eq!(px(TITLEBAR), 54);
+        assert_eq!(px(TITLEBAR - NAV_HEIGHT), 11);
+        assert_eq!(px(PROTOCOL), 60);
+        let left = (protocol_width(ProtocolPage::Ssh, false) - UNDERLINE_WIDTH) * 0.5;
+        assert_eq!(px(left), 13);
+        assert_eq!(px(TITLEBAR + PROTOCOL - UNDERLINE_HEIGHT), 112);
+        assert_eq!((px(UNDERLINE_WIDTH), px(UNDERLINE_HEIGHT)), (38, 2));
+    }
+
+    #[test]
+    fn only_tunnels_need_extra_space_in_english() {
+        use ProtocolPage::*;
+        for page in [Ssh, Rdp, Telnet, Vnc] {
+            assert_eq!(protocol_width(page, false), protocol_width(page, true));
+        }
+        assert!(protocol_width(Forward, true) > protocol_width(Forward, false));
+    }
 }

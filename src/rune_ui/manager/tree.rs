@@ -8,7 +8,7 @@ const BRANCH: f32 = 15.2;
 const INSET: f32 = 32.;
 
 fn header(state: &State, kit: &Kit, width: f32) -> El {
-    let collapse = Button::new("收起")
+    let collapse = Button::new(t("收起", "Collapse"))
         .icon(&icons::COLLAPSE)
         .variant(ButtonVariant::Ghost)
         .on_press(|s: &mut State| {
@@ -23,7 +23,9 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
     let create = tool(state.protocol_page.label(), &glyphs::PLUS)
         .on_press(State::open_connection_editor)
         .build(kit)
-        .w(if state.protocol_page == ProtocolPage::Telnet {
+        .w(if is_en() && state.protocol_page == ProtocolPage::Forward {
+            76.
+        } else if state.protocol_page == ProtocolPage::Telnet {
             68.
         } else {
             55.
@@ -31,16 +33,16 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
         .px(3.)
         .gap(3.)
         .key("tree-new");
-    let group = if width < 275. {
-        icon_tool("新建分组", &glyphs::FOLDER)
+    let group = if width < 275. || (is_en() && width < 302.) {
+        icon_tool(t("新建分组", "New group"), &glyphs::FOLDER)
             .on_press(State::open_group_editor)
             .build(kit)
     } else {
-        tool("分 组", &glyphs::PLUS)
+        tool(t("分 组", "Group"), &glyphs::PLUS)
             .on_press(State::open_group_editor)
             .build(kit)
             .gap(3.)
-            .w(60.)
+            .w(if is_en() { 68. } else { 60. })
             .px(4.)
     };
     let controls = row()
@@ -52,7 +54,7 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
         .child(collapse)
         .child(el().grow(1.))
         .child(
-            icon_tool("刷新列表", &icons::REFRESH)
+            icon_tool(t("刷新列表", "Refresh list"), &icons::REFRESH)
                 .on_press(State::refresh)
                 .build(kit)
                 .key("tree-refresh"),
@@ -61,6 +63,7 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
         .child(create);
     col()
         .key("tree-toolbar")
+        .fill(Color::srgb(0x0b0c0e))
         .w_full()
         .h(TOOLBAR)
         .child(controls)
@@ -68,7 +71,7 @@ fn header(state: &State, kit: &Kit, width: f32) -> El {
             el().pin(Some(8.), None, Some(8.), Some(0.))
                 .h(1.6)
                 .offset(0., 1.6)
-                .fill(Color::srgb(0x303030)),
+                .fill(boundary()),
         )
 }
 
@@ -78,12 +81,12 @@ fn branch(x: f32, last: bool) -> El {
         .w(10.)
         .h(if last { midpoint + HAIRLINE } else { TREE_ROW })
         .a11y_hidden()
-        .child(el().w(HAIRLINE).h_full().fill(Color::srgb(0x404040)))
+        .child(el().w(HAIRLINE).h_full().fill(boundary()))
         .child(
             el().absolute(0., midpoint)
                 .w(10.)
                 .h(HAIRLINE)
-                .fill(Color::srgb(0x404040)),
+                .fill(boundary()),
         )
 }
 
@@ -124,9 +127,9 @@ fn drop_target(state: &State, element: El, group: &str) -> El {
             .child(el().grow(1.))
             .child(
                 text(if group == "default" {
-                    "移出分组"
+                    t("移出分组", "Ungroup")
                 } else {
-                    "移入"
+                    t("移入", "Move")
                 })
                 .font(ui(11., 450.))
                 .color(Color::srgb(0x91e5af))
@@ -193,9 +196,10 @@ fn leaf(
                 s.connection_table.reveal(row_id, tx);
             }
         })
-        .on_double_click(move |s: &mut State, _| s.open_saved(&open))
+        .on_double_click(move |s: &mut State, tx| s.open_focused(&open, tx))
         .build(kit)
         .key(format!("tree-item-{}", item.id))
+        .hover(Color::WHITE.alpha(0.13))
         .on_secondary_press(move |s: &mut State, p, _| {
             s.group_menu(Target::Connection(context.clone()), p.x, p.y)
         })
@@ -206,7 +210,7 @@ fn leaf(
         link = link.help(item.detail.clone());
     }
     if chosen {
-        link = link.fill(selected());
+        link = link.fill(selected()).border(HAIRLINE, green());
     }
     if !item.id.starts_with("system:") {
         let payload = item.id.clone();
@@ -235,7 +239,7 @@ fn leaf(
             el().absolute(BRANCH, 0.)
                 .w(HAIRLINE)
                 .h_full()
-                .fill(Color::srgb(0x404040))
+                .fill(boundary())
                 .a11y_hidden(),
         );
     }
@@ -264,7 +268,8 @@ fn disclosure(
         BrowseScope::Recent => "recent".into(),
         BrowseScope::Favorites => "favorites".into(),
         BrowseScope::Frequent => "frequent".into(),
-        _ => format!("group-{title}"),
+        BrowseScope::Group(name) => format!("group-{name}"),
+        BrowseScope::All => "all".into(),
     };
     let folder_color = group
         .as_ref()
@@ -287,14 +292,15 @@ fn disclosure(
         .label(label.clone())
         .focusable(true)
         .focus_ring(1., -1., accent())
-        .hover(Color::WHITE.alpha(0.09))
+        .hover(Color::WHITE.alpha(0.13))
         .on_press(move |s: &mut State| {
             s.set_scope(select.clone());
             s.manager.collapsed_groups.remove(&select);
         })
         .child(icon(&glyphs::FOLDER, 13.).color(folder_color).a11y_hidden())
         .child(
-            text(label)
+            text(&label)
+                .help_when_truncated(label.clone())
                 .font(kit.ty.ui_medium)
                 .color(ink())
                 .truncate()
@@ -302,7 +308,7 @@ fn disclosure(
                 .min_w(0.),
         );
     if active {
-        folder = folder.fill(selected());
+        folder = folder.fill(selected()).border(HAIRLINE, green());
     }
     if let Some(name) = group.as_ref() {
         let context = name.clone();
@@ -311,7 +317,7 @@ fn disclosure(
             .on_secondary_press(move |s: &mut State, p, _| {
                 s.group_menu(Target::Group(context.clone()), p.x, p.y)
             })
-            .drag_preview_label(format!("分组 · {name}"))
+            .drag_preview_label(format!("{} · {name}", t("分组", "Group")))
             .drag_threshold(6.)
             .on_drag_payload(move |_: &State| {
                 Some(DragPayload::new(TreeDrag::Folder(source.clone())))
@@ -330,7 +336,14 @@ fn disclosure(
             &glyphs::TRIANGLE_RIGHT
         };
         let arrow = icon_button(
-            format!("{} {title}", if open { "收起" } else { "展开" }),
+            format!(
+                "{} {title}",
+                if open {
+                    t("收起", "Collapse")
+                } else {
+                    t("展开", "Expand")
+                }
+            ),
             glyph,
         )
         .side(20.)
@@ -400,7 +413,7 @@ fn named_branches(
             .cloned()
             .collect::<Vec<_>>();
         let name = if group.name == "system" {
-            "本地终端"
+            t("本地终端", "Local terminal")
         } else {
             group.name.as_str()
         };
@@ -413,7 +426,7 @@ fn named_branches(
                 .absolute(BRANCH, 0.)
                 .w(HAIRLINE)
                 .h_full()
-                .fill(Color::srgb(0x404040))
+                .fill(boundary())
                 .a11y_hidden();
             rows.push(
                 row()
@@ -437,14 +450,22 @@ fn named_branches(
 pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     let mut tree_kit = kit.clone();
     tree_kit.c.text_muted = ink();
-    let root = Button::new("全部")
+    let root = Button::new(t("全部", "All"))
         .variant(ButtonVariant::Ghost)
         .on_press(|s: &mut State| s.set_scope(BrowseScope::All))
         .build(kit)
         .key("tree-all")
         .px(0.)
         .w(36.);
-    let root = root.help("显示全部连接，拖到这里可移出分组");
+    let root = if state.browse_scope == BrowseScope::All {
+        root.fill(selected()).border(HAIRLINE, green())
+    } else {
+        root
+    };
+    let root = root.help(t(
+        "显示全部连接，拖到这里可移出分组",
+        "Show all connections. Drop here to ungroup.",
+    ));
     let title = row()
         .w_full()
         .h(40.4)
@@ -457,7 +478,7 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
             state,
             kit,
             Popup::Tree,
-            compact_icon("分组设置", &icons::PREFERENCES, 11.)
+            compact_icon(t("分组设置", "Group settings"), &icons::PREFERENCES, 11.)
                 .side(21.)
                 .skin_with(|s| s.icon(quiet()))
                 .build(kit),
@@ -472,13 +493,17 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     let shortcuts = [
         (
             BrowseScope::Favorites,
-            "收藏",
+            t("收藏", "Favorites"),
             saved_items(state, state.store.borrow().session_favorites()),
         ),
-        (BrowseScope::Recent, "最近", recent_items(state)),
+        (
+            BrowseScope::Recent,
+            t("最近", "Recent"),
+            recent_items(state),
+        ),
         (
             BrowseScope::Frequent,
-            "常用",
+            t("常用", "Frequent"),
             saved_items(state, &state.store.borrow().frequent_sessions()),
         ),
     ];
@@ -542,5 +567,5 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
         .h_full()
         .min_h(0.)
         .child(sidebar)
-        .child(right_rule().fill(Color::srgb(0x2d2d2d)))
+        .child(right_rule().fill(boundary()))
 }

@@ -7,7 +7,7 @@ fn dismiss(s: &mut State) {
 }
 
 fn groups(state: &State, d: &Draft, kit: &Kit, popups: &mut Vec<El>) -> El {
-    let entries = std::iter::once(SelectOption::new("default", "未分组"))
+    let entries = std::iter::once(SelectOption::new("default", t("未分组", "Ungrouped")))
         .chain(
             state
                 .groups
@@ -17,10 +17,10 @@ fn groups(state: &State, d: &Draft, kit: &Kit, popups: &mut Vec<El>) -> El {
         )
         .collect::<Vec<_>>();
     let picker = Select::options("batch-destination", &entries)
-        .label("目标分组")
+        .label(t("目标分组", "Group"))
         .fill()
         .appearance(SelectAppearance::Field)
-        .placeholder("请选择目标分组")
+        .placeholder(t("请选择目标分组", "Choose a group"))
         .current((!d.target.is_empty()).then_some(d.target.as_str()))
         .open(d.picker)
         .max_height(208.)
@@ -57,14 +57,14 @@ fn groups(state: &State, d: &Draft, kit: &Kit, popups: &mut Vec<El>) -> El {
         .w_full()
         .items_center()
         .gap(10.)
-        .child(text("目标分组").font(kit.ty.ui).color(ink()))
+        .child(text(t("目标分组", "Group")).font(kit.ty.ui).color(ink()))
         .child(el().grow(1.).min_w(0.).child(picker))
 }
 
 pub(in crate::rune_ui::manager) fn overlay(
     state: &State,
     kit: &Kit,
-    (_, height): (f32, f32),
+    (width, height): (f32, f32),
     layers: &mut Vec<El>,
 ) -> bool {
     let Some(d) = state.manager.batch.as_ref() else {
@@ -73,15 +73,33 @@ pub(in crate::rune_ui::manager) fn overlay(
     let mut popups = vec![];
     let count = d.items.len();
     let (explain, verb) = match d.action {
-        Action::Duplicate => ("副本会保留原连接的认证方式、跳板与转发设置。", "创建副本"),
-        Action::Move => ("移动连接不会中断已打开的会话。", "移动"),
+        Action::Duplicate => (
+            t(
+                "副本会保留原连接的认证方式、跳板与转发设置。",
+                "Copies keep authentication, jump hosts and forwarding settings.",
+            ),
+            t("创建副本", "Duplicate"),
+        ),
+        Action::Move => (
+            t(
+                "移动连接不会中断已打开的会话。",
+                "Moving connections keeps open sessions running.",
+            ),
+            t("移动", "Move"),
+        ),
         Action::Remove => (
-            "删除后将同时移除本地保存的连接配置和凭据。此操作无法撤销。",
-            "删除",
+            t(
+                "删除后将同时移除本地保存的连接配置和凭据。此操作无法撤销。",
+                "This permanently deletes local connection settings and saved credentials.",
+            ),
+            t("删除", "Delete"),
         ),
         Action::Connect => (
-            "每个连接将在独立的标签中打开。已打开的连接会沿用原会话。",
-            "打开",
+            t(
+                "每个连接将在独立的标签中打开。已打开的连接会沿用原会话。",
+                "Each connection opens in its own tab. Existing tabs are reused.",
+            ),
+            t("打开", "Open"),
         ),
         _ => return false,
     };
@@ -110,10 +128,11 @@ pub(in crate::rune_ui::manager) fn overlay(
                     text(&item.address)
                         .font(kit.ty.ui)
                         .color(quiet())
-                        .max_w(175.)
+                        .max_w(if width < 410. { 110. } else { 175. })
                         .min_w(0.)
                         .shrink()
                         .truncate()
+                        .help_when_truncated(item.address.clone())
                 })),
         );
     }
@@ -158,7 +177,7 @@ pub(in crate::rune_ui::manager) fn overlay(
                     .items_center()
                     .gap(8.)
                     .child(
-                        text("当前还没有自定义分组")
+                        text(t("当前还没有自定义分组", "No custom groups yet"))
                             .font(kit.ty.ui)
                             .color(quiet())
                             .min_w(0.)
@@ -167,7 +186,7 @@ pub(in crate::rune_ui::manager) fn overlay(
                     )
                     .child(el().grow(1.))
                     .child(
-                        tool("新建分组", &glyphs::PLUS)
+                        tool(t("新建分组", "New group"), &glyphs::PLUS)
                             .on_press(|s: &mut State| {
                                 dismiss(s);
                                 s.open_group_editor();
@@ -197,7 +216,7 @@ pub(in crate::rune_ui::manager) fn overlay(
     } else {
         false
     };
-    let mut submit = action(verb).disabled(no_change);
+    let mut submit = action(verb).disabled(no_change || d.action.blocked(state, &d.items));
     if danger {
         submit = submit.skin_with(|b| primary(b).fill(Color::srgb(0xb73537)));
     }
@@ -206,20 +225,30 @@ pub(in crate::rune_ui::manager) fn overlay(
         .gap(6.)
         .items_center()
         .child(
-            text(format!("{count} 个连接"))
-                .font(kit.ty.ui)
-                .color(quiet())
-                .min_w(0.)
-                .shrink()
-                .truncate(),
+            text(if is_en() {
+                if width < 420. {
+                    count.to_string()
+                } else if count == 1 {
+                    "1 connection".into()
+                } else {
+                    format!("{count} connections")
+                }
+            } else {
+                format!("{count} 个连接")
+            })
+            .font(kit.ty.ui)
+            .color(quiet())
+            .min_w(0.)
+            .shrink()
+            .truncate(),
         )
         .child(el().grow(1.))
         .child(
-            Button::new("取消")
+            Button::new(t("取消", "Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(dismiss)
                 .build(kit)
-                .size(60., 32.),
+                .size(if is_en() { 76. } else { 60. }, 32.),
         )
         .child(
             submit

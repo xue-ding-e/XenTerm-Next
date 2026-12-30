@@ -62,8 +62,10 @@ pub(crate) use output_highlight::compile_output_rules;
 pub(crate) use presentation::{highlight_plain_output, render_term_span};
 // The terminal view paints its pane with this; the grid paints its own text over it.
 pub(crate) use presentation::{terminal_background, terminal_foreground};
+#[cfg(any(test, feature = "rune-ui"))]
+pub(crate) use presentation::text_cell_width;
 #[cfg(test)]
-pub(crate) use presentation::{log_level_marker, text_cell_width, vt_span_colors};
+pub(crate) use presentation::{log_level_marker, vt_span_colors};
 
 #[cfg(test)]
 fn term_buf(bufs: &TermBuffers, id: &str) -> Option<TermBufferHandle> {

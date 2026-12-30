@@ -58,9 +58,9 @@ impl Rule {
 
 fn label(kind: &str) -> &'static str {
     match kind {
-        "dynamic" => "动态代理",
-        "remote" => "远程转发",
-        _ => "本地转发",
+        "dynamic" => t("动态代理", "Dynamic proxy"),
+        "remote" => t("远程转发", "Remote forwarding"),
+        _ => t("本地转发", "Local forwarding"),
     }
 }
 
@@ -162,7 +162,10 @@ impl State {
             .get(&rule.owner)
             .is_some_and(|s| s.forwards.get(rule.index) == Some(&rule.definition))
         {
-            self.manager.show_notice("规则已变化，请刷新列表。");
+            self.manager.show_notice(t(
+                "规则已变化，请刷新列表。",
+                "Rule changed. Refresh the list.",
+            ));
             return;
         }
         let Some(handle) = self.handles.get(&rule.owner) else {
@@ -183,8 +186,10 @@ impl State {
                 .get(&rule.owner)
                 .is_some_and(|a| a.tunnels_ready)
             {
-                self.manager
-                    .show_notice("SSH 会话正在初始化，请等待转发列表就绪。");
+                self.manager.show_notice(t(
+                    "SSH 会话正在初始化，请等待转发列表就绪。",
+                    "SSH is starting. Wait for the forwarding list to load.",
+                ));
                 return;
             }
             let id = active
@@ -196,14 +201,19 @@ impl State {
             }
         };
         if handle.commands.send(command).is_err() {
-            self.manager.show_notice("会话已关闭，请重新连接。");
+            self.manager.show_notice(t(
+                "会话已关闭，请重新连接。",
+                "Session closed. Reconnect to continue.",
+            ));
         }
     }
 
     fn edit_tunnel(&mut self, rule: &Rule) {
         if rule.status(self).is_some_and(|r| r.active) {
-            self.manager
-                .show_notice("请先停止此隧道。远程转发随 SSH 会话关闭。");
+            self.manager.show_notice(t(
+                "请先停止此隧道。远程转发随 SSH 会话关闭。",
+                "Stop this tunnel first. Remote forwarding stops when the SSH session ends.",
+            ));
             return;
         }
         self.manager.tunnels.editor = Some(form::Draft::from_rule(rule.clone(), self));
@@ -214,21 +224,29 @@ impl State {
             return;
         };
         if self.handles.contains_key(&rule.owner) {
-            self.manager
-                .show_notice("请先关闭该 SSH 会话，以免已运行的转发和保存配置不一致。");
+            self.manager.show_notice(t(
+                "请先关闭该 SSH 会话，以免已运行的转发和保存配置不一致。",
+                "Close the SSH session first to keep active and saved rules in sync.",
+            ));
             return;
         }
         let Some(mut profile) = self.store.borrow().get(&rule.owner).cloned() else {
             return;
         };
         if profile.forwards.get(rule.index) != Some(&rule.definition) {
-            self.manager.show_notice("规则已变化，未执行删除。");
+            self.manager.show_notice(t(
+                "规则已变化，未执行删除。",
+                "Rule changed. Nothing was deleted.",
+            ));
             return;
         }
         profile.forwards.remove(rule.index);
         let saved = self.store.borrow_mut().upsert_and_save(profile);
         if saved.is_err() {
-            self.manager.show_notice("未能删除转发规则。");
+            self.manager.show_notice(t(
+                "未能删除转发规则。",
+                "Could not delete the forwarding rule.",
+            ));
             return;
         }
         self.refresh();
@@ -237,16 +255,39 @@ impl State {
 
 fn main_action(s: &State, kit: &Kit, rule: &Rule) -> El {
     let saved = rule.clone();
-    let label = if !s.handles.contains_key(&rule.owner) {
-        "连接"
-    } else if rule.definition.kind == "remote" {
-        "查看"
-    } else if rule.status(s).is_some_and(|t| t.active) {
-        "停止"
+    let connected = s.handles.contains_key(&rule.owner);
+    let remote = rule.definition.kind == "remote";
+    let stopping = connected && !remote && rule.status(s).is_some_and(|t| t.active);
+    let (label, help) = if !connected {
+        (
+            t("连接", "Connect"),
+            t(
+                "连接 SSH 并启动该主机已保存的转发规则",
+                "Connect via SSH and start all saved forwards for this host",
+            ),
+        )
+    } else if remote {
+        (
+            t("查看", "View"),
+            t(
+                "远程转发随 SSH 会话启停",
+                "Remote forwarding starts and stops with the SSH session",
+            ),
+        )
     } else {
-        "启动"
+        (
+            if stopping {
+                t("停止", "Stop")
+            } else {
+                t("启动", "Start")
+            },
+            t(
+                "控制当前 SSH 会话中的转发",
+                "Control forwarding in this SSH session",
+            ),
+        )
     };
-    let button = if label == "停止" {
+    let button = if stopping {
         Button::new(label)
             .variant(ButtonVariant::Outline)
             .skin_with(|b| b.ink(Color::srgb(0xfab061)))
@@ -254,16 +295,10 @@ fn main_action(s: &State, kit: &Kit, rule: &Rule) -> El {
         action(label)
     };
     button
-        .help(if label == "连接" {
-            "连接 SSH 并启动该主机已保存的转发规则"
-        } else if label == "查看" {
-            "远程转发随 SSH 会话启停"
-        } else {
-            "控制当前 SSH 会话中的转发"
-        })
+        .help(help)
         .on_press(move |s: &mut State| s.change_tunnel(&saved))
         .build(kit)
-        .size(ACTION_WIDTH, ACTION_HEIGHT)
+        .size(if is_en() { 70. } else { ACTION_WIDTH }, ACTION_HEIGHT)
         .key(format!("tunnel-action-{}", rule.id()))
         .px(4.)
 }
@@ -299,11 +334,15 @@ fn render_cell(s: &State, kit: &Kit, rule: &Rule, col: &str) -> Cell {
                         quiet()
                     }))
                     .child(
-                        text(runtime.map(|r| r.status.as_str()).unwrap_or("未启动"))
-                            .font(kit.ty.ui)
-                            .color(if running { accent() } else { quiet() })
-                            .truncate()
-                            .shrink(),
+                        text(
+                            runtime
+                                .map(|r| r.status.as_str())
+                                .unwrap_or(t("未启动", "Not started")),
+                        )
+                        .font(kit.ty.ui)
+                        .color(if running { accent() } else { quiet() })
+                        .truncate()
+                        .shrink(),
                     ),
             )
         }
@@ -318,14 +357,14 @@ fn render_cell(s: &State, kit: &Kit, rule: &Rule, col: &str) -> Cell {
                     .child(el().grow(1.))
                     .child(main_action(s, kit, rule))
                     .child(
-                        Button::new("编辑")
+                        Button::new(t("编辑", "Edit"))
                             .variant(ButtonVariant::Ghost)
                             .on_press(move |s: &mut State| s.edit_tunnel(&edit))
                             .build(kit)
                             .size(44., ACTION_HEIGHT),
                     )
                     .child(
-                        icon_button("删除规则", &icons::TRASH)
+                        icon_button(t("删除规则", "Delete rule"), &icons::TRASH)
                             .on_press(move |s: &mut State| {
                                 s.manager.tunnels.removing = Some(remove.clone())
                             })
@@ -358,7 +397,7 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
         move |_, i| Cow::Owned(keys[i].id()),
     )
     .key("connection-table")
-    .name("隧道列表")
+    .name(t("隧道列表", "Tunnels"))
     .scroll_wide(true)
     .frozen_trailing_columns(1)
     .on_reorder(|s, _, _, _| s.persist_columns())
@@ -373,28 +412,36 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
     })
     .on_column_resize_end(|s, _, _| s.persist_columns())
     .fit_on_double_click(true)
-    .column(TableColumn::new("type", "类型").width(103.).sortable())
     .column(
-        TableColumn::new("name", "名称")
+        TableColumn::new("type", t("类型", "Type"))
+            .width(if is_en() { 164. } else { 103. })
+            .sortable(),
+    )
+    .column(
+        TableColumn::new("name", t("名称", "Name"))
             .min(124.)
             .flex(1.)
             .sortable(),
     )
     .column(
-        TableColumn::new("server", "服务器")
+        TableColumn::new("server", t("服务器", "Server"))
             .min(120.)
             .flex(1.)
             .sortable(),
     )
-    .column(TableColumn::new("mapping", "转发映射").min(216.).flex(1.65))
     .column(
-        TableColumn::new("status", "状态")
-            .width(95.)
+        TableColumn::new("mapping", t("转发映射", "Port mapping"))
+            .min(216.)
+            .flex(1.65),
+    )
+    .column(
+        TableColumn::new("status", t("状态", "Status"))
+            .width(if is_en() { 116. } else { 95. })
             .resizable(false),
     )
     .column(
-        TableColumn::new("actions", "操作")
-            .width(170.)
+        TableColumn::new("actions", t("操作", "Actions"))
+            .width(if is_en() { 196. } else { 170. })
             .resizable(false),
     )
     .cell(move |s, i, c| render_cell(s, &k, &entries[i], c))
@@ -421,7 +468,7 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
         .grow(1.)
         .min_h(0.)
         .w_full()
-        .border(HAIRLINE, line())
+        .border(1., boundary())
         .clip_rounded(6.)
         .child(table)
         .children((count == 0).then(|| {
@@ -430,9 +477,13 @@ pub(super) fn table(state: &State, kit: &Kit) -> El {
                 .center()
                 .gap(12.)
                 .child(icon(&icons::TUNNEL, 36.).color(quiet()))
-                .child(text("暂无匹配的隧道").font(kit.ty.ui).color(quiet()))
                 .child(
-                    action("新建隧道")
+                    text(t("暂无匹配的隧道", "No matching tunnels"))
+                        .font(kit.ty.ui)
+                        .color(quiet()),
+                )
+                .child(
+                    action(t("新建隧道", "New tunnel"))
                         .on_press(State::open_forward_editor)
                         .build(kit),
                 )
@@ -449,16 +500,24 @@ pub(in crate::rune_ui) fn dock(state: &State, kit: &Kit) -> El {
         row()
             .w_full()
             .items_center()
-            .child(text("端口转发").font(kit.ty.ui_medium).color(ink()))
+            .child(
+                text(t("端口转发", "Port forwarding"))
+                    .font(kit.ty.ui_medium)
+                    .color(ink()),
+            )
             .child(el().grow(1.))
             .child(
-                icon_tool("新建隧道", &glyphs::PLUS)
+                icon_tool(t("新建隧道", "New tunnel"), &glyphs::PLUS)
                     .on_press(State::open_forward_editor)
                     .build(kit),
             ),
     );
     if items.is_empty() {
-        list = list.child(text("未配置转发规则").font(kit.ty.ui).color(quiet()));
+        list = list.child(
+            text(t("未配置转发规则", "No forwarding rules"))
+                .font(kit.ty.ui)
+                .color(quiet()),
+        );
     }
     for item in items {
         let title = item.title();
@@ -507,16 +566,20 @@ pub(super) fn overlays(s: &State, kit: &Kit, layers: &mut Vec<El>, size: (f32, f
         return true;
     }
     if let Some(rule) = &s.manager.tunnels.removing {
-        Dialog::new("remove-tunnel", "删除转发规则")
+        Dialog::new("remove-tunnel", t("删除转发规则", "Delete forwarding rule"))
             .open(true)
-            .width(420.)
+            .width(420_f32.min((size.0 - 32.).max(1.)))
             .fit()
             .body_padded(true)
             .child(
-                text(format!("从「{}」删除「{}」？", rule.server, rule.title()))
-                    .font(kit.ty.ui)
-                    .color(ink())
-                    .wrap(),
+                text(if is_en() {
+                    format!("Delete “{}” from “{}”?", rule.title(), rule.server)
+                } else {
+                    format!("从「{}」删除「{}」？", rule.server, rule.title())
+                })
+                .font(kit.ty.ui)
+                .color(ink())
+                .wrap(),
             )
             .on_close(|s: &mut State| s.manager.tunnels.removing = None)
             .footer(
@@ -526,13 +589,13 @@ pub(super) fn overlays(s: &State, kit: &Kit, layers: &mut Vec<El>, size: (f32, f
                     .items_center()
                     .child(el().grow(1.))
                     .child(
-                        Button::new("取消")
+                        Button::new(t("取消", "Cancel"))
                             .variant(ButtonVariant::Ghost)
                             .on_press(|s: &mut State| s.manager.tunnels.removing = None)
                             .build(kit),
                     )
                     .child(
-                        action("删除")
+                        action(t("删除", "Delete"))
                             .skin_with(|b| primary(b).fill(Color::srgb(0xb73537)))
                             .on_press(State::remove_tunnel)
                             .build(kit),
