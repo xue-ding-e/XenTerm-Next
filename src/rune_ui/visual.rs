@@ -1173,6 +1173,7 @@ fn render_connection_center() {
         (1690, 1100, 1.25, "tree-selected-folded"),
         (1690, 1100, 1.25, "tree-selected-batch"),
         (875, 625, 1.25, "tree-selected-minimum"),
+        (875, 625, 1.25, "tree-selected-minimum-english"),
         (1540, 945, 1.25, "drop-group"),
         (1720, 970, 1.25, "group-search"),
         (662, 705, 1.25, "group-search-small"),

@@ -310,7 +310,9 @@ fn disclosure(
     items: &[SessionItem],
     has_children: bool,
     last: bool,
+    available: f32,
 ) -> El {
+    let compact = available < 168.;
     let active = highlight.folder(&scope);
     let current_branch = highlight.branch == scope;
     let can_expand = !items.is_empty() || has_children;
@@ -342,8 +344,8 @@ fn disclosure(
         .min_w(0.)
         .h(TOOL)
         .radius(6.)
-        .gap(6.4)
-        .px(7.)
+        .gap(if compact { 4. } else { 6.4 })
+        .px(if compact { 4. } else { 7. })
         .items_center()
         .role("button")
         .label(label.clone())
@@ -371,13 +373,26 @@ fn disclosure(
         })
         .child(icon(&glyphs::FOLDER, 13.).color(folder_color).a11y_hidden())
         .child(
-            text(&label)
-                .help_when_truncated(label.clone())
-                .font(kit.ty.ui_medium)
-                .color(ink())
-                .truncate()
+            row()
+                .items_center()
                 .shrink()
-                .min_w(0.),
+                .min_w(0.)
+                .child(
+                    text(title)
+                        .help_when_truncated(label)
+                        .font(kit.ty.ui_medium)
+                        .color(ink())
+                        .truncate()
+                        .shrink()
+                        .min_w(0.),
+                )
+                .child(
+                    text(format!("({})", items.len()))
+                        .key(format!("tree-count-{kind}"))
+                        .font(kit.ty.ui_medium)
+                        .color(ink())
+                        .single_line(),
+                ),
         );
     if can_expand {
         folder = folder.expanded(open);
@@ -495,6 +510,7 @@ fn named_branches(
         } else {
             group.name.as_str()
         };
+        let indent = depth.min(max_depth) as f32 * INDENT;
         let section = disclosure(
             state,
             kit,
@@ -504,11 +520,11 @@ fn named_branches(
             &sessions,
             children.is_some(),
             last,
+            width - indent,
         );
         if depth == 0 {
             rows.push(section);
         } else {
-            let indent = depth.min(max_depth) as f32 * INDENT;
             let line = el()
                 .absolute(BRANCH, 0.)
                 .w(HAIRLINE)
@@ -632,7 +648,7 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
     for (scope, label, entries) in shortcuts {
         let last = scope == BrowseScope::Frequent && map.is_empty() && ungrouped.is_empty();
         list = list.child(disclosure(
-            state, &tree_kit, &highlight, scope, label, &entries, false, last,
+            state, &tree_kit, &highlight, scope, label, &entries, false, last, width,
         ));
     }
     list = list.children(named_branches(

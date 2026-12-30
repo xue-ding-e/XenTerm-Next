@@ -218,6 +218,81 @@ fn data_columns_scroll_between_two_stationary_action_bands() {
 }
 
 #[test]
+fn a_long_folder_name_never_hides_the_session_count() {
+    let group = "确认分组里的连接数量非常重要 · Very long folder name";
+    for code in ["zh", "en"] {
+        let _language = Language::set(code);
+        let mut s = tree_selection::duplicates();
+        {
+            let mut store = s.store.borrow_mut();
+            store.cache.groups.push(group.into());
+            for session in &mut store.cache.sessions {
+                session.group = group.into();
+            }
+        }
+        s.refresh();
+        let rt = layout(s, (700., 740.), 1.25);
+        for kind in ["recent", "frequent", "favorites", &format!("group-{group}")] {
+            let [x, y, w, h] = bounds(&rt, &format!("tree-folder-{kind}"));
+            let [left, top, width, height] = bounds(&rt, &format!("tree-count-{kind}"));
+            assert!(
+                width >= 12. && left + width <= x + w + 0.2,
+                "{code} {kind} count overhang: {left}+{width} vs {x}+{w}"
+            );
+            assert!(top >= y && top + height <= y + h);
+        }
+    }
+}
+
+#[test]
+fn grouped_search_keeps_room_for_a_hint_and_the_repository_actions() {
+    for code in ["zh", "en"] {
+        let _language = Language::set(code);
+        for saved_width in [None, Some(472.)] {
+            let mut s = tree_selection::duplicates();
+            if saved_width.is_some() {
+                s.store.borrow_mut().cache.connection_center =
+                    Some(crate::config::ConnectionCenterDisplay {
+                        sidebar_width: saved_width,
+                        ..Default::default()
+                    });
+                s.load_manager_display();
+            }
+            let mut rt = layout(s, (700., 500.), 1.25);
+            for width in [700., 775., 784., 810., 826., 960., 1100.] {
+                rt.set_viewport((width, 500.), 1.25);
+                frames(&mut rt);
+                let mut end = 0.;
+                for key in [
+                    "current-scope",
+                    "manager-search",
+                    "group-search-scope",
+                    "manager-refresh",
+                    "toggle-addresses",
+                    "new-connection",
+                    "local-repository",
+                    "cloud-repository",
+                ] {
+                    let [x, _, w, _] = in_view(&rt, key, width, 500.);
+                    assert!(x >= end - 0.2, "{code} {key} overlaps at {width}");
+                    end = x + w;
+                }
+                let inner = rt
+                    .elements()
+                    .into_iter()
+                    .find(|el| {
+                        el.path.contains("manager-search/") && el.key.as_deref() == Some("input")
+                    })
+                    .expect("group search editor");
+                assert!(inner.rect[2] >= 42., "{code} {width} {:?}", inner.rect);
+            }
+            click(&mut rt, "local-repository");
+            assert_eq!(rt.state.browse_scope, BrowseScope::All);
+        }
+    }
+}
+
+#[test]
 fn shrinking_clamps_an_explicit_tree_width_without_forgetting_it() {
     let mut state = fixture();
     state.store.borrow_mut().cache.connection_center =

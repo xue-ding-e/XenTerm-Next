@@ -386,12 +386,10 @@ pub(super) fn focus_search(s: &mut State, tx: &mut Tx) {
 fn search(state: &State, kit: &Kit, width: f32) -> El {
     let mut field_kit = kit.clone();
     let mut field = rune_kit::FieldMetrics::kit(&field_kit);
-    field.padding_x = 10.;
+    field.padding_x = if width < 104. { 6. } else { 10. };
     field_kit.metrics.field = Some(field);
     field_kit.c.text_faint = Color::srgb(0x93979c);
-    let placeholder = if width < 104. {
-        ""
-    } else if width < if is_en() { 190. } else { 162. } {
+    let placeholder = if width < if is_en() { 190. } else { 162. } {
         t("搜索", "Search")
     } else {
         match state.protocol_page {
@@ -482,7 +480,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
     let title = state.browse_scope.label();
     let title_width = if !show_title {
         0.
-    } else if grouped && available < 620. {
+    } else if grouped && available < 655. {
         56.
     } else {
         match state.browse_scope {
@@ -623,6 +621,11 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
             .radius(4.)
             .key("new-connection"),
     );
+    let local = |s: &mut State| {
+        s.set_scope(BrowseScope::All);
+        s.session_search.replace_text("");
+    };
+    let cloud = |s: &mut State| s.manager.remote_storage = true;
     if full {
         bar = bar
             .child(
@@ -633,10 +636,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                             .ink(green())
                             .icon(green())
                     })
-                    .on_press(|s: &mut State| {
-                        s.set_scope(BrowseScope::All);
-                        s.session_search.replace_text("");
-                    })
+                    .on_press(local)
                     .build(kit)
                     .w(92.)
                     .offset(1.6, 0.)
@@ -646,10 +646,27 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
                 Button::new(t("云端仓库", "Cloud"))
                     .variant(ButtonVariant::Ghost)
                     .icon(&icons::CLOUD)
-                    .on_press(|s: &mut State| s.manager.remote_storage = true)
+                    .on_press(cloud)
                     .build(kit)
                     .w(81.)
                     .offset(4., 0.)
+                    .key("cloud-repository"),
+            );
+    } else if available >= 485. {
+        // A manually widened tree can leave 494 points for the toolbar at
+        // the native minimum. Keep both targets and their accessible names.
+        bar = bar
+            .child(
+                icon_tool(t("本地仓库", "Local"), &icons::LOCAL)
+                    .skin_with(|s| s.icon(green()).ring(Some((HAIRLINE, green()))))
+                    .on_press(local)
+                    .build(kit)
+                    .key("local-repository"),
+            )
+            .child(
+                icon_tool(t("云端仓库", "Cloud"), &icons::CLOUD)
+                    .on_press(cloud)
+                    .build(kit)
                     .key("cloud-repository"),
             );
     }
