@@ -9,7 +9,11 @@ fn wait_desktop(rt: &mut Runtime<State>, label: &str, done: impl Fn(&Runtime<Sta
         if done(rt) {
             rt.settle_all();
             rt.frame(1. / 60.);
-            break;
+            // A closing dialog may still be in the last painted frame.
+            // Require the condition to survive animation settlement.
+            if done(rt) {
+                break;
+            }
         }
         assert!(Instant::now() < deadline, "VNC timed out during {label}");
         std::thread::sleep(Duration::from_millis(10));
@@ -26,11 +30,16 @@ fn exercise_rejected_routes(rt: &mut Runtime<State>, path: &std::path::Path) {
     for cancel_tab in [true, false] {
         rt.state.start_desktop(original.clone());
         wait_desktop(rt, "SSH trust prompt", |rt| {
-            rt.find("host-key-overlay").is_some()
+            // The reconnect deliberately reuses the tab ID without a frame
+            // in between. Never take an exiting overlay for the next prompt.
+            rt.state.desktop_handles.contains_key(ID)
+                && rt.state.prompts.front().is_some_and(|p| p.belongs_to(ID))
+                && rt.find("host-key-overlay").is_some()
+                && rt.find("prompt-dismiss").is_some()
         });
         assert!(rt.find("credential-secret").is_none());
         if !cancel_tab {
-            let (x, y) = rt.find("prompt-dismiss").unwrap();
+            let (x, y) = rt.find("prompt-dismiss").expect("current SSH trust action");
             tap(rt, x, y);
             wait_desktop(rt, "declined trust", |rt| {
                 !rt.state.desktop_handles.contains_key(ID)

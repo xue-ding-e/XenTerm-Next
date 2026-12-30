@@ -344,6 +344,30 @@ fn connection_prompts_share_a_fixed_footer_and_keep_long_text_inside() {
 }
 
 #[test]
+fn an_exiting_trust_dialog_cannot_answer_a_reopened_tabs_question() {
+    let mut state = fixture();
+    demo_prompt(&mut state, "ask-key");
+    let mut rt = layout(state, (700., 500.), 1.25);
+    let (x, y) = rt.find("prompt-dismiss").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.state.cancel_prompts_for("demo-0");
+    assert!(rt.state.prompts.is_empty());
+    // Before repaint the old geometry is still present, although its
+    // responder is cancelled. Reuse the same tab immediately.
+    assert!(rt.find("host-key-overlay").is_some());
+    demo_prompt(&mut rt.state, "ask-key");
+    rt.pointer_up(x, y);
+    interactions::frames(&mut rt);
+    assert_eq!(rt.state.prompts.len(), 1);
+    assert!(rt.state.prompts[0].belongs_to("demo-0"));
+    assert!(rt.find("host-key-overlay").is_some());
+    interactions::click(&mut rt, "prompt-dismiss");
+    assert!(rt.state.prompts.is_empty());
+    assert!(rt.find("host-key-overlay").is_none());
+}
+
+#[test]
 fn queued_prompts_only_render_for_their_original_tab_and_connection() {
     let mut state = fixture();
     let old = state.session_aux["demo-0"].generation;
