@@ -2,10 +2,12 @@
 
 The Openbox rule requests an undersized client at map time. Query the live
 window's size hints and client geometry, then capture only that client.
-The default test injects no input. With --tree it additionally tests pointer
-navigation in a private Xvfb process, never on an existing desktop.
+The default test injects no input. Optional actions run on a private Xvfb
+display. The SSH test only contacts a disposable peer on loopback.
 """
 import argparse
+from contextlib import ExitStack
+import io
 import json
 import os
 from pathlib import Path
@@ -69,6 +71,43 @@ def stop(proc):
             proc.wait(timeout=5)
 
 
+class Client:
+    """Limit native input and screenshots to this test's new Xvfb client."""
+
+    def __init__(self, env, win, scale, trace, processes):
+        server, _, app = processes
+        require(server.args[0] == "Xvfb" and "-displayfd" in server.args
+                and env["XAUTHORITY"] == server.args[server.args.index("-auth") + 1]
+                and re.fullmatch(r":\d+", env["DISPLAY"]), "Expected private Xvfb")
+        self.env, self.win, self.scale = env, win, scale
+        self.trace, self.processes = trace, processes
+        require(int(self.input("getwindowpid", win)) == app.pid, "Test window PID mismatch")
+
+    def px(self, value):
+        return round(value * self.scale)
+
+    def run(self, *args):
+        require(all(proc.poll() is None for proc in self.processes), "X11 test process exited")
+        return subprocess.check_output(args, env=self.env, stderr=self.trace, timeout=8)
+
+    def input(self, *args):
+        return self.run("xdotool", *map(str, args))
+
+    def point(self, x, y):
+        return ["mousemove", "--window", self.win, self.px(x), self.px(y)]
+
+    def click(self, x, y):
+        self.input(*self.point(x, y), "click", 1, *self.point(690, 485))
+
+    def capture(self):
+        from PIL import Image
+        with Image.open(io.BytesIO(self.run("import", "-window", self.win, "png:-"))) as picture:
+            return picture.convert("RGB")
+
+    def wait(self, predicate, label, timeout=7):
+        return poll(predicate, label, self.processes, timeout=timeout)
+
+
 def check(args, scale):
     require(sys.platform.startswith("linux"), "The native test requires Linux")
     target = args.output.resolve()
@@ -90,7 +129,10 @@ def check(args, scale):
 </application></applications></openbox_config>''', encoding="utf8")
         server = wm = app = None
         log = target / (name + ".log")
-        with log.open("wb") as trace:
+        with log.open("wb") as trace, ExitStack() as resources:
+            if args.ssh:
+                from rune_native_ssh import loopback
+                resources.enter_context(loopback(profile, env, trace))
             try:
                 # -displayfd allocates an unused display, avoiding the caller's
                 # screen. Restrict access with an ephemeral local cookie.
@@ -170,10 +212,14 @@ def check(args, scale):
                     require(not delta.crop(box).getbbox(), "First-frame glyphs changed")
                 result = dict(scale=scale, requested=[320, 240], hints=declared,
                               client=geometry(), screen=image_file.name)
+                if args.tree or args.ssh:
+                    client = Client(env, win, scale, trace, [server, wm, app])
                 if args.tree:
                     from rune_native_tree import exercise
-                    result["tree"] = exercise(env, win, scale, target, trace, stable,
-                                              [server, wm, app], poll)
+                    result["tree"] = exercise(client, target, stable)
+                if args.ssh:
+                    from rune_native_ssh import measure
+                    result["ssh"] = measure(client, target)
                 return result
             finally:
                 for process in (app, wm, server):
@@ -184,8 +230,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--tree", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tree", action="store_true",
                         help="Also drive alias, fold and drag interactions with xdotool in Xvfb")
+    mode.add_argument("--ssh", action="store_true",
+                      help="Drive the native SSH grid with xdotool and a private Paramiko peer")
     args = parser.parse_args()
     results = []
     for scale in (1., 1.25, 1.5, 2.):

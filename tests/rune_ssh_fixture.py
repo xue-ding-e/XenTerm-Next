@@ -1,4 +1,4 @@
-"""PTY and SFTP peer for the Rune UI test, started by the Rust test only.
+"""PTY and SFTP peer for the Rune runtime and private X11 UI tests.
 
 The SSH transport, authentication, PTY requests and resizes are real. The
 interactive line editor has a fixed vocabulary and never starts a host shell.

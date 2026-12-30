@@ -84,6 +84,14 @@ python3 -B tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /
 
 每个缩放比例的操作记录写入 `x11-sizes.json` 对应的 `tree` 数组，截图名中包含比例和操作名。只有四档全部完成才写出汇总。
 
+在同一隔离环境中安装 Python Paramiko 后可以实测 SSH 窗口。测试服务只监听容器回环地址，使用临时令牌和独立的主机公钥记录，PTY 对端只处理固定测试指令。此测试不需要登录业务主机。
+
+```sh
+python3 -B tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /tmp/rune-ssh-window --ssh
+```
+
+脚本点击连接按钮，输入 `ls`、`pwd` 和连续字符，再按方向键、退格和 Ctrl+U。它将原生窗口放大到 1040 × 690 逻辑像素，再请求缩至低于最小尺寸，核对每行实际绘制的光标边框与输入字符的占位。每档记录 12 个画面。原生测试由行首提示符测量相对位移，Rune 离屏测试则用终端视口及 VT 行列计算绝对坐标，两者分别报告。
+
 ### 宽窗口像素基准
 
 宽窗口另保留以下像素基准，作为布局和渲染回归检查。

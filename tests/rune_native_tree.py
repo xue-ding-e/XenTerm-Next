@@ -1,39 +1,16 @@
 """Check rendered selection and fold behaviour on the test's own Xvfb."""
-import io
-import subprocess
 import time
 
-from PIL import Image, ImageChops
+from PIL import ImageChops
 
 
-def exercise(env, win, scale, target, trace, stable, processes, poll):
-    # Xvfb -displayfd; never inherit DISPLAY or credentials from the caller.
-    server, _, app = processes
-    if (server.args[0] != "Xvfb" or "-displayfd" not in server.args
-            or env["XAUTHORITY"] != server.args[server.args.index("-auth") + 1]
-            or not env["DISPLAY"].startswith(":") or not env["DISPLAY"][1:].isdigit()):
-        raise RuntimeError("Expected a fresh, private display")
+def exercise(client, target, stable):
+    scale, px = client.scale, client.px
+    point, pointer, click = client.point, client.input, client.click
     images = []
-
-    def px(n):
-        return round(n * scale)
 
     def box(*bounds):
         return tuple(map(px, bounds))
-
-    def run(*args):
-        if any(proc.poll() is not None for proc in processes):
-            raise RuntimeError("An isolated X11 process unexpectedly exited")
-        return subprocess.check_output(args, env=env, stderr=trace, timeout=8)
-
-    def pointer(*args):
-        run("xdotool", *map(str, args))
-
-    def point(x, y):
-        return ["mousemove", "--window", win, px(x), px(y)]
-
-    def click(x, y):
-        pointer(*point(x, y), "click", 1, *point(690, 485))
 
     # Inspect the middle of each 28 pt row. Ignore the green toolbar
     # controls, labels and icons. Never rely on internal widget state.
@@ -61,9 +38,7 @@ def exercise(env, win, scale, target, trace, stable, processes, poll):
         last = {}
 
         def capture():
-            data = run("import", "-window", win, "png:-")
-            with Image.open(io.BytesIO(data)) as picture:
-                image = picture.convert("RGB")
+            image = client.capture()
             if image.size != stable.size:
                 raise RuntimeError(f"{label}: unexpected client size {image.size}")
             last.update(image=image, band=markers(image), count=rows(image))
@@ -74,8 +49,7 @@ def exercise(env, win, scale, target, trace, stable, processes, poll):
                 return None
             return image
         try:
-            image = poll(capture, f"tree {label}, expected marker {marker}, rows {count}",
-                         processes, timeout=7)
+            image = client.wait(capture, f"tree {label}, expected marker {marker}, rows {count}")
         except RuntimeError as error:
             if "image" in last:
                 last.pop("image").save(screen)
@@ -85,9 +59,6 @@ def exercise(env, win, scale, target, trace, stable, processes, poll):
                            screen=screen.name))
         return image
 
-    # Confirm the displayed window is the one launched on this private server.
-    if int(run("xdotool", "getwindowpid", win)) != app.pid:
-        raise RuntimeError("Test window PID mismatch")
     if markers(stable) != [2]:
         raise RuntimeError(f"Unexpected initial tree markers {markers(stable)}")
     saved_row = 192 + 28 * 6
