@@ -17,7 +17,10 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(parent: &Path) -> Result<Self> {
         private_directory(parent)?;
-        let path = parent.join(format!(".xenterm-recovery-{}", Uuid::new_v4()));
+        // VACUUM INTO receives this path via SQL. Windows SQLite can reject
+        // it near MAX_PATH even when Rust successfully created the folder.
+        // Keep the full random UUID but leave room for SQLite's own suffixes.
+        let path = parent.join(format!(".xt-{}", Uuid::new_v4().simple()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
