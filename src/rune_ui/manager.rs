@@ -84,6 +84,7 @@ pub(super) struct Manager {
 struct PageState {
     scope: BrowseScope,
     tree_origin: Option<selection::Origin>,
+    tunnel_focus: Option<tunnels::Rule>,
     search: TextEdit,
     table: TableState,
     collapsed: HashSet<BrowseScope>,
@@ -168,9 +169,6 @@ impl State {
         self.refresh();
         self.reveal_group(&destination);
         if self.workspace == Workspace::Manager {
-            // A drop is a single navigation action even if its destination
-            // is already the active group and set_scope keeps that table.
-            self.clear_checks();
             self.set_scope(if destination.is_empty() {
                 BrowseScope::All
             } else {
@@ -188,14 +186,13 @@ impl State {
     }
 
     pub(super) fn set_scope(&mut self, scope: BrowseScope) {
-        self.manager.popup = None;
+        // Explicit navigation (including a drop or search result) can land
+        // on the same group with different rows. Folding alone bypasses this.
+        self.clear_checks();
         self.manager.drawer = false;
-        self.manager.tree_origin = None;
         if self.browse_scope != scope {
             self.browse_scope = scope;
             self.manager.search_all_groups = false;
-            self.connection_table.reset_selection();
-            self.manager.checked.clear();
         }
     }
 
@@ -206,6 +203,7 @@ impl State {
             if !self.manager.checked.is_empty() || self.connection_table.selected_len() > 1 {
                 self.clear_checks();
             }
+            let tunnel_focus = self.focused_tunnel();
             let next = self
                 .manager
                 .pages
@@ -213,6 +211,7 @@ impl State {
                 .unwrap_or_else(|| PageState {
                     scope: BrowseScope::All,
                     tree_origin: None,
+                    tunnel_focus: None,
                     search: TextEdit::default(),
                     table: self.restored_table(page),
                     collapsed: HashSet::new(),
@@ -222,6 +221,7 @@ impl State {
             self.manager.pages.insert(
                 self.protocol_page,
                 PageState {
+                    tunnel_focus,
                     scope: std::mem::replace(&mut self.browse_scope, next.scope),
                     tree_origin: std::mem::replace(&mut self.manager.tree_origin, next.tree_origin),
                     table: std::mem::replace(&mut self.connection_table, next.table),
@@ -237,7 +237,11 @@ impl State {
                 },
             );
             self.protocol_page = page;
-            self.reconcile_rows();
+            if page == ProtocolPage::Forward {
+                self.restore_tunnel(next.tunnel_focus);
+            } else {
+                self.reconcile_rows();
+            }
         }
         self.workspace = Workspace::Manager;
         self.manager.drawer = false;
@@ -413,11 +417,7 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
         .width(Some(width))
         .text_style(kit.ty.ui)
         .clear_button()
-        .on_change(|s: &mut State, _| {
-            s.connection_table.reset_selection();
-            s.manager.tree_origin = None;
-            s.manager.checked.clear();
-        })
+        .on_change(|s: &mut State, _| s.clear_checks())
         .on_edit(|s: &mut State| &mut s.session_search)
         .on_key_preview(|s: &mut State, event, _| {
             if event.key == Key::Enter && s.address_draft().is_some() {
@@ -425,6 +425,7 @@ fn search(state: &State, kit: &Kit, width: f32) -> El {
                 true
             } else if event.key == Key::Escape && !s.session_search.text.is_empty() {
                 s.session_search.replace_text("");
+                s.clear_checks();
                 true
             } else {
                 false
@@ -533,9 +534,7 @@ fn toolbar(state: &State, kit: &Kit, available: f32, collapsed: bool, rows: &[Se
         let all = state.manager.search_all_groups;
         let select = |s: &mut State, value: bool, tx: &mut Tx| {
             s.manager.search_all_groups = value;
-            s.manager.tree_origin = None;
-            s.connection_table.reset_selection();
-            s.manager.checked.clear();
+            s.clear_checks();
             tx.focus_in("manager-search", "input", true);
         };
         let control = if segmented {

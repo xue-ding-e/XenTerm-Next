@@ -202,24 +202,34 @@ fn leaf(
                 }
             } else {
                 s.manager.drawer = false;
-                if !scope_items(s).iter().any(|entry| entry.id == id) {
+                let visible_key = |state: &State| {
+                    if state.protocol_page == ProtocolPage::Forward {
+                        state.visible_tunnel_for(&id)
+                    } else {
+                        scope_items(state)
+                            .into_iter()
+                            .find(|entry| entry.id == id)
+                            .map(|row| row.id)
+                    }
+                };
+                let mut row = visible_key(s);
+                if row.is_none() {
                     s.set_scope(source.clone());
-                    if !s.session_search.text.is_empty()
-                        && !scope_items(s).iter().any(|entry| entry.id == id)
-                    {
+                    row = visible_key(s);
+                    if row.is_none() && !s.session_search.text.is_empty() {
                         s.session_search.replace_text("");
+                        row = visible_key(s);
                     }
                 }
+                let Some(row_id) = row else {
+                    s.clear_checks();
+                    return;
+                };
                 s.manager.checked.clear();
                 s.manager.tree_origin = Some(Origin {
                     id: id.clone(),
                     branch: source.clone(),
                 });
-                let row_id = if s.protocol_page == ProtocolPage::Forward {
-                    format!("{id}:forward:0")
-                } else {
-                    id.clone()
-                };
                 s.connection_table.reveal(row_id, tx);
             }
         })
@@ -355,9 +365,6 @@ fn disclosure(
                 s.manager.tree_origin = None;
                 s.toggle_group(&select);
                 return;
-            }
-            if !current_branch && s.browse_scope == select {
-                s.clear_checks();
             }
             s.set_scope(select.clone());
             s.manager.collapsed_groups.remove(&select);
@@ -557,7 +564,6 @@ pub(super) fn sidebar(state: &State, kit: &Kit, width: f32) -> El {
                 return;
             }
             s.set_scope(BrowseScope::All);
-            s.clear_checks();
         })
         .build(kit)
         .key("tree-all")

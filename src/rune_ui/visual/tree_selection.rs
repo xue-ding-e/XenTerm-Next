@@ -428,15 +428,63 @@ fn enter_and_the_connect_button_do_not_require_a_double_click() {
 }
 
 #[test]
-fn a_tunnel_rule_resolves_to_one_owner_and_an_interrupted_double_click_stays_closed() {
+fn clearing_cross_group_text_with_escape_cannot_leave_a_hidden_cursor() {
+    let mut rt = layout(duplicates(), (1650., 1050.), 1.25);
+    interactions::click_label(&mut rt, "group-search-scope", crate::i18n::t("全局", "All"));
+    click(&mut rt, "manager-search");
+    rt.key(KeyEvent::from(Key::Text("文档".into())));
+    frames(&mut rt);
+    path_click(&mut rt, "/rows/demo-2/", "/name");
+    click(&mut rt, "manager-search");
+    rt.key(KeyEvent::from(Key::Escape));
+    frames(&mut rt);
+    assert!(rt.state.session_search.text.is_empty());
+    assert!(rt.find("connect-demo-2").is_none());
+    assert_eq!(rt.state.connection_table.cursor(), None);
+    assert_only(&mut rt, "", "tree-folder-group-Lab");
+}
+
+#[test]
+fn search_result_for_the_same_group_clears_an_out_of_group_row() {
+    for switch_page in [false, true] {
+        let mut rt = layout(duplicates(), (1650., 1050.), 1.25);
+        interactions::click_label(&mut rt, "group-search-scope", crate::i18n::t("全局", "All"));
+        click(&mut rt, "manager-search");
+        rt.key(KeyEvent::from(Key::Text("文档".into())));
+        frames(&mut rt);
+        path_click(&mut rt, "/rows/demo-2/", "/name");
+        assert_only(&mut rt, "/branch-group-Other/", "tree-item-demo-2");
+        if switch_page {
+            click(&mut rt, "protocol-VNC");
+        }
+        click(&mut rt, "global-search");
+        click(&mut rt, "global-query");
+        rt.key(KeyEvent::from(Key::Text("Lab".into())));
+        frames(&mut rt);
+        interactions::click_label(&mut rt, "global-results", "Lab");
+        assert_eq!(rt.state.protocol_page, ProtocolPage::Ssh);
+        assert_eq!(rt.state.browse_scope, BrowseScope::Group("Lab".into()));
+        assert!(rt.state.session_search.text.is_empty());
+        assert!(rt.find("connect-demo-2").is_none());
+        assert!(rt.find("connect-demo-0").is_some());
+        assert_eq!(rt.state.connection_table.cursor(), None);
+        assert_eq!(rt.state.connection_table.anchor(), None);
+        assert_eq!(rt.state.connection_table.selected_len(), 0);
+        assert_only(&mut rt, "", "tree-folder-group-Lab");
+    }
+}
+
+fn forwarding_fixture(dir: &std::path::Path, count: u16) -> Runtime<State> {
     let mut state = duplicates();
     {
         let mut store = state.store.borrow_mut();
-        for port in [1080, 1081] {
+        store.path = dir.join("sessions.db");
+        store.saved_state = Mutex::new(SavedState::default()).into();
+        for port in 1080..1080 + count {
             store.cache.sessions[0]
                 .forwards
                 .push(crate::config::PortForward {
-                    name: format!("Local SOCKS {port}"),
+                    name: format!("SOCKS {port}"),
                     kind: "dynamic".into(),
                     bind_addr: "127.0.0.1".into(),
                     bind_port: port,
@@ -444,10 +492,125 @@ fn a_tunnel_rule_resolves_to_one_owner_and_an_interrupted_double_click_stays_clo
                     host_port: 0,
                 });
         }
+        store.save().unwrap();
     }
     state.refresh();
     state.set_protocol(ProtocolPage::Forward);
-    let mut rt = layout(state, (1650., 1050.), 1.25);
+    layout(state, (1650., 1050.), 1.25)
+}
+
+fn remove_first_rule(rt: &mut Runtime<State>) {
+    click(rt, "editor-高级设置");
+    interactions::click_label(
+        rt,
+        "tunnel-0",
+        crate::i18n::t("移除转发", "Remove forwarding rule"),
+    );
+    click(rt, "editor-save");
+    assert!(!rt.state.editor.open);
+}
+
+#[test]
+fn a_tree_click_keeps_a_tunnel_search_matching_a_non_first_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = forwarding_fixture(dir.path(), 3);
+    click(&mut rt, "manager-search");
+    rt.key(KeyEvent::from(Key::Text("1082".into())));
+    frames(&mut rt);
+    pick(&mut rt, "group-Lab", "demo-0");
+    assert_eq!(rt.state.session_search.text, "1082");
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0:forward:2"));
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+}
+
+#[test]
+fn reindexed_tunnel_keeps_the_same_rule_when_returning_from_ssh() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = forwarding_fixture(dir.path(), 3);
+    path_click(&mut rt, "/rows/demo-0:forward:1/", "/name");
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0:forward:1"));
+    click(&mut rt, "protocol-SSH");
+    click(&mut rt, "edit-demo-0");
+    remove_first_rule(&mut rt);
+    click(&mut rt, "protocol-隧道");
+    assert_eq!(
+        rt.state.store.borrow().get("demo-0").unwrap().forwards[0].bind_port,
+        1081
+    );
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0:forward:0"));
+    assert!(!rt.state.connection_table.is_selected("demo-0:forward:1"));
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+    path_click(&mut rt, "/rows/demo-0:forward:0/", "/name");
+    path_click(&mut rt, "/rows/demo-0:forward:0/", "/name");
+    assert!(rt.find("tunnel-editor").is_some());
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.path.contains("tunnel-editor") && e.text.as_deref() == Some("SOCKS 1081")));
+}
+
+#[test]
+fn deleting_the_cached_tunnel_never_selects_its_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = forwarding_fixture(dir.path(), 3);
+    path_click(&mut rt, "/rows/demo-0:forward:0/", "/name");
+    click(&mut rt, "protocol-SSH");
+    click(&mut rt, "edit-demo-0");
+    remove_first_rule(&mut rt);
+    click(&mut rt, "protocol-隧道");
+    assert_eq!(
+        rt.state
+            .store
+            .borrow()
+            .get("demo-0")
+            .unwrap()
+            .forwards
+            .len(),
+        2
+    );
+    assert_eq!(rt.state.connection_table.cursor(), None);
+    assert_eq!(rt.state.connection_table.selected_len(), 0);
+    assert_eq!(rt.state.connection_table.anchor(), None);
+    assert_only(&mut rt, "", "tree-all");
+}
+
+#[test]
+fn editing_a_tunnel_owner_from_the_tree_never_selects_a_bare_session_key() {
+    for remove in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = forwarding_fixture(dir.path(), 1);
+        path_click(&mut rt, "/rows/demo-0:forward:0/", "/name");
+        let (x, y) = rt.find("tree-item-demo-0").unwrap();
+        rt.pointer_move(x, y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        frames(&mut rt);
+        interactions::click_label(
+            &mut rt,
+            "connection-tree-context",
+            crate::i18n::t("编辑", "Edit"),
+        );
+        if remove {
+            remove_first_rule(&mut rt);
+        } else {
+            click(&mut rt, "editor-save");
+        }
+        assert_eq!(rt.state.protocol_page, ProtocolPage::Forward);
+        assert!(!rt.state.connection_table.is_selected("demo-0"));
+        let expected = (!remove).then_some("demo-0:forward:0");
+        assert_eq!(rt.state.connection_table.cursor(), expected);
+        assert_eq!(rt.state.connection_table.anchor(), expected);
+        assert_eq!(
+            rt.state.connection_table.selected_len(),
+            usize::from(!remove)
+        );
+    }
+}
+
+#[test]
+fn a_tunnel_rule_resolves_to_one_owner_and_an_interrupted_double_click_stays_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = forwarding_fixture(dir.path(), 2);
     pick(&mut rt, "recent", "demo-0");
     assert_only(&mut rt, "/branch-recent/", "tree-item-demo-0");
     path_click(&mut rt, "/rows/demo-0:forward:1/", "/name");

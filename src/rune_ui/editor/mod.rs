@@ -549,6 +549,7 @@ impl State {
             }
         };
         let id = session.id.clone();
+        let tunnel_focus = self.focused_tunnel();
         if self.store.borrow_mut().upsert_and_save(session).is_err() {
             self.editor.message = Some((
                 false,
@@ -564,6 +565,10 @@ impl State {
         self.close_editor();
         self.refresh();
         if self.workspace == Workspace::Terminal {
+            return;
+        }
+        if self.protocol_page == ProtocolPage::Forward {
+            self.reveal_tunnel_owner(&id, tunnel_focus, tx);
             return;
         }
         if new && !matches!(self.browse_scope, BrowseScope::Group(_)) {

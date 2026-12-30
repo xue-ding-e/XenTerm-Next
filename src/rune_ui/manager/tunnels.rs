@@ -16,7 +16,7 @@ pub(super) struct TunnelUi {
 }
 
 #[derive(Clone)]
-struct Rule {
+pub(in crate::rune_ui) struct Rule {
     owner: String,
     server: String,
     index: usize,
@@ -137,6 +137,63 @@ fn rows(s: &State, server: Option<&str>) -> Vec<Rule> {
 }
 
 impl State {
+    // Table keys contain a positional index for navigation. Keep the actual
+    // rule as well: deleting an earlier sibling can reuse a still-valid key.
+    pub(in crate::rune_ui) fn focused_tunnel(&self) -> Option<Rule> {
+        if self.protocol_page != ProtocolPage::Forward {
+            return None;
+        }
+        let table = &self.connection_table;
+        let key = table.cursor()?;
+        if !table.is_selected(key) || table.selected_len() != 1 {
+            return None;
+        }
+        rows(self, None).into_iter().find(|rule| rule.id() == key)
+    }
+
+    pub(super) fn visible_tunnel_for(&self, owner: &str) -> Option<String> {
+        rows(self, None)
+            .into_iter()
+            .find(|r| r.owner == owner)
+            .map(|r| r.id())
+    }
+
+    pub(super) fn restore_tunnel(&mut self, previous: Option<Rule>) {
+        let current = previous.and_then(|prior| {
+            let mut matching = rows(self, None)
+                .into_iter()
+                .filter(|r| r.owner == prior.owner && r.definition == prior.definition);
+            let first = matching.next()?;
+            // Imported profiles can contain duplicate definitions. A
+            // non-unique match is not a safe keyboard activation target.
+            matching.next().is_none().then(|| first.id())
+        });
+        if let Some(key) = current {
+            self.connection_table.select(key);
+        } else {
+            self.clear_checks();
+        }
+    }
+
+    pub(in crate::rune_ui) fn reveal_tunnel_owner(
+        &mut self,
+        id: &str,
+        previous: Option<Rule>,
+        tx: &mut Tx,
+    ) {
+        if previous.as_ref().is_some_and(|r| r.owner == id) {
+            self.restore_tunnel(previous);
+        } else {
+            self.clear_checks();
+            if let Some(key) = self.visible_tunnel_for(id) {
+                self.connection_table.select(key);
+            }
+        }
+        if let Some(key) = self.connection_table.cursor() {
+            tx.scroll_into_view_in("connection-table", key.to_owned());
+        }
+    }
+
     pub(in crate::rune_ui) fn open_forward_editor(&mut self) {
         let mut d = form::Draft::default();
         if let BrowseScope::Group(g) = &self.browse_scope {

@@ -391,6 +391,7 @@ impl State {
             Choice::Folder(page, name) => {
                 self.set_protocol(*page);
                 self.session_search.replace_text("");
+                self.manager.search_all_groups = false;
                 self.set_scope(BrowseScope::Group(name.clone()));
                 self.reveal_group(name);
             }
