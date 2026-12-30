@@ -470,6 +470,53 @@ fn native_command_shortcuts_target_the_active_panel_and_resize_one_tab() {
 }
 
 #[test]
+fn disconnect_clears_only_its_own_active_ime_composition() {
+    let mut s = fixture();
+    demo_terminal(&mut s);
+    let start = |s: &mut State, id: &str| {
+        let generation = uuid::Uuid::new_v4();
+        s.session_aux.entry(id.into()).or_default().generation = generation;
+        s.handles.insert(
+            id.into(),
+            SessionHandle {
+                tab_id: id.into(),
+                commands: tokio::sync::mpsc::unbounded_channel().0,
+                join: s.runtime.spawn(async {}),
+            },
+        );
+        generation
+    };
+    let current = start(&mut s, "demo-0");
+    let other = start(&mut s, "demo-1");
+    let mut rt = layout(s, (1480., 860.), 1.25);
+    click(&mut rt, "t-demo-1");
+    click(&mut rt, "t-demo-0");
+    let close = |rt: &mut Runtime<State>, id: &str, generation| {
+        rt.state
+            .apply_session_event(id, generation, SessionEvent::Closed("offline".into()));
+        frames(rt);
+    };
+    assert!(rt.state.handle_ime(&Ime::Preedit("zhong".into(), None, vec![])));
+    frames(&mut rt);
+    assert!(rt.find("ime-preview").is_some());
+    close(&mut rt, "demo-1", other);
+    assert_eq!(rt.state.ime_preedit, "zhong");
+    assert!(rt.find("ime-preview").is_some());
+    close(&mut rt, "demo-0", current);
+    assert!(rt.state.layout.disconnected.contains_key("demo-0"));
+    assert!(rt.state.ime_preedit.is_empty());
+    assert!(rt.find("ime-preview").is_none());
+    rt.state.handle_ime(&Ime::Disabled);
+    rt.state.layout.disconnected.remove("demo-0");
+    start(&mut rt.state, "demo-0");
+    click(&mut rt, "terminal-surface");
+    assert!(rt.state.handle_ime(&Ime::Preedit("wen".into(), None, vec![])));
+    close(&mut rt, "demo-0", current);
+    assert_eq!(rt.state.ime_preedit, "wen");
+    assert!(rt.find("ime-preview").is_some());
+}
+
+#[test]
 fn session_tabs_keep_command_and_find_drafts_with_their_terminal() {
     let mut s = fixture();
     demo_terminal(&mut s);

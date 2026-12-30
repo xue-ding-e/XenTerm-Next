@@ -851,6 +851,12 @@ impl State {
                 }
             }
             SessionEvent::Closed(reason) => {
+                // A background tab must not cancel composition in the active
+                // one. A delayed IME Disabled cannot clear it after teardown.
+                if self.selected.as_deref() == Some(tab_id) {
+                    self.ime_preedit.clear();
+                    self.cancel_clipboard_reads();
+                }
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
                     aux.connected = false;
                 }
