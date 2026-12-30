@@ -25,6 +25,15 @@ pub struct Start {
     pub read_only: bool,
 }
 
+// Cover early errors too, including an unavailable worker or an incompatible
+// pipe version before the first request can be sent.
+impl Drop for Start {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Start(Start),

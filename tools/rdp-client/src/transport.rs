@@ -14,6 +14,8 @@ use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 mod input;
+#[cfg(test)]
+mod tests;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid RDP pipe message")
@@ -80,7 +82,7 @@ pub(super) async fn run() -> io::Result<()> {
     pipe.write_all(&[wire::HELLO, wire::VERSION]).await?;
     pipe.flush().await?;
     let mut commands = requests();
-    let Some(Request::Start(open)) = commands.recv().await else {
+    let Some(Request::Start(mut open)) = commands.recv().await else {
         return Err(invalid());
     };
     if open.port == 0
@@ -100,7 +102,7 @@ pub(super) async fn run() -> io::Result<()> {
     let mut config = ConfigBuilder::new()
         .with_destination(endpoint)
         .with_username(user)
-        .with_password(open.password)
+        .with_password(std::mem::take(&mut open.password))
         .with_client_name("XenTerm")
         .with_client_build(1)
         .with_client_dir("C:\\")

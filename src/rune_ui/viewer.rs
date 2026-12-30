@@ -62,6 +62,26 @@ pub(super) fn test_pattern(state: &mut State, crop: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_workers_never_fall_back_to_direct_for_a_routed_session() {
+        for kind in [SessionKind::Rdp, SessionKind::Vnc] {
+            let mut session = Session::new_empty();
+            session.kind = kind;
+            assert!(desktop_route_error(&session).is_none());
+            session.proxy = "socks5://127.0.0.1:1080".into();
+            assert!(desktop_route_error(&session).is_some());
+            session.proxy.clear();
+            session.jump_session_id = "single-hop".into();
+            assert!(desktop_route_error(&session).is_some());
+            session.jump_session_id.clear();
+            session.jump_session_ids = vec!["one".into(), "two".into()];
+            assert!(desktop_route_error(&session).is_some());
+            session.kind = SessionKind::Ssh;
+            assert!(desktop_route_error(&session).is_none());
+        }
+    }
+
     #[test]
     fn narrow_toolbar_keeps_display_mode_order() {
         assert_eq!(mode_labels(319., false), ["适应", "1:1", "裁剪"]);
@@ -328,6 +348,10 @@ impl State {
     }
 
     fn connect_desktop(&mut self, session: Session) {
+        if let Some(reason) = desktop_route_error(&session) {
+            self.status = reason.into();
+            return;
+        }
         let id = session.id.clone();
         let display = session.remote_display;
         let rdp = session.kind == SessionKind::Rdp;
@@ -335,8 +359,20 @@ impl State {
             Box<dyn RemoteDesktopSession>,
             tokio::sync::mpsc::UnboundedReceiver<Output>,
         ) = if rdp {
-            let (handle, rx) =
-                crate::remote_desktop::rdp::spawn_rdp(self.runtime.handle(), id.clone(), session);
+            // A worker receives only the endpoint and display parameters.
+            // Never forward the rest of a saved profile across this boundary.
+            use crate::remote_desktop::rdp::{spawn_rdp, RdpStart};
+            let connection = RdpStart {
+                host: session.host,
+                port: session.port,
+                user: session.user,
+                password: session.password.as_str().to_owned(),
+                width: display.width,
+                height: display.height,
+                scale: display.scale.into(),
+                read_only: display.read_only,
+            };
+            let (handle, rx) = spawn_rdp(self.runtime.handle(), id.clone(), connection);
             (Box::new(handle), rx)
         } else {
             let options = VncOptions {

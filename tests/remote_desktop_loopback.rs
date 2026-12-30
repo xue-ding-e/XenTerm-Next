@@ -1,9 +1,8 @@
 //! Offscreen loopback coverage for the remote-desktop session boundary.
 //!
-//! The module is included by path because the current application is a binary
-//! crate and has not wired `remote_desktop` into its main module tree yet.
-//! These tests therefore exercise exactly the source contract without touching
-//! Rune UI or requiring a real server.
+//! The application is a binary crate. Include its worker module directly to
+//! verify that the protocol layer does not depend on an application profile
+//! or a UI runtime. The RFB case binds only an ephemeral loopback socket.
 
 #[path = "../src/remote_desktop/mod.rs"]
 mod remote_desktop;

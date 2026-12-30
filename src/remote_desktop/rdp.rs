@@ -1,6 +1,7 @@
 //! Pipe adapter for the independently resolved IronRDP client. The child
 //! has no listening socket and receives its connection details over stdin.
-use super::rdp_ipc::{self as wire, Request, Start};
+pub(crate) use super::rdp_ipc::Start as RdpStart;
+use super::rdp_ipc::{self as wire, Request};
 use super::{
     DesktopFrame, DesktopSize, PixelFormat, PointerButton, RemoteDesktopError as Error,
     RemoteDesktopInfo, RemoteDesktopInput as Input, RemoteDesktopOutput as Output,
@@ -12,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub struct RdpSession {
     id: SessionId,
@@ -61,17 +62,17 @@ impl RemoteDesktopSession for RdpSession {
     }
 }
 
-pub fn spawn_rdp(
+pub(crate) fn spawn_rdp(
     runtime: &Handle,
     id: impl Into<SessionId>,
-    session: crate::config::Session,
+    connection: RdpStart,
 ) -> (RdpSession, UnboundedReceiver<Output>) {
     let id = id.into();
     let (tx, rx) = unbounded_channel();
     let (events, outputs) = unbounded_channel();
     let worker = id.clone();
     runtime.spawn(async move {
-        if let Err(error) = run(worker, session, rx, &events).await {
+        if let Err(error) = run(worker, connection, rx, &events).await {
             let _ = events.send(Output::Error(error));
         }
         let _ = events.send(Output::Disconnected);
@@ -86,11 +87,12 @@ fn invalid() -> Error {
     Error::Protocol("RDP 画面数据格式不正确".into())
 }
 
-async fn send(pipe: &mut (impl AsyncWrite + Unpin), mut request: Request) -> Result<(), Error> {
+#[cfg(test)]
+mod tests;
+
+async fn send(pipe: &mut (impl AsyncWrite + Unpin), request: Request) -> Result<(), Error> {
     let bytes = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| invalid())?);
-    if let Request::Start(start) = &mut request {
-        start.password.zeroize();
-    }
+    drop(request);
     if bytes.len() > wire::MAX_REQUEST {
         return Err(invalid());
     }
@@ -103,16 +105,10 @@ async fn send(pipe: &mut (impl AsyncWrite + Unpin), mut request: Request) -> Res
 
 async fn run(
     id: SessionId,
-    session: crate::config::Session,
+    connection: RdpStart,
     mut input: UnboundedReceiver<Request>,
     events: &UnboundedSender<Output>,
 ) -> Result<(), Error> {
-    if !session.proxy.trim().is_empty()
-        || !session.jump_session_id.trim().is_empty()
-        || !session.jump_session_ids.is_empty()
-    {
-        return Err(Error::Unsupported("无法通过此路由连接 RDP".into()));
-    }
     let exe = std::env::current_exe()
         .map_err(stopped)?
         .with_file_name(format!("xenterm-rdp{}", std::env::consts::EXE_SUFFIX));
@@ -143,18 +139,7 @@ async fn run(
     if hello != [wire::HELLO, wire::VERSION] {
         return Err(Error::Protocol("RDP 引擎版本不匹配".into()));
     }
-    let prefs = session.remote_display;
-    let first = Request::Start(Start {
-        host: session.host,
-        port: session.port,
-        user: session.user,
-        password: session.password.as_str().to_owned(),
-        width: prefs.width,
-        height: prefs.height,
-        scale: prefs.scale.into(),
-        read_only: prefs.read_only,
-    });
-    send(&mut pipe, first).await?;
+    send(&mut pipe, Request::Start(connection)).await?;
     let mut stream = Box::pin(read_frames(id, output, events));
     let result = loop {
         tokio::select! {

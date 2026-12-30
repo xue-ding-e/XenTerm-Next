@@ -524,16 +524,8 @@ impl State {
             return;
         }
 
-        if matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp)
-            && (!session.proxy.trim().is_empty()
-                || !session.jump_session_id.trim().is_empty()
-                || !session.jump_session_ids.is_empty())
-        {
-            self.status = t(
-                "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。",
-                "This desktop cannot use that proxy or jump route. Direct connection blocked.",
-            )
-            .into();
+        if let Some(reason) = desktop_route_error(&session) {
+            self.status = reason.into();
             return;
         }
         if matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp) {
@@ -1135,6 +1127,19 @@ impl State {
         }
         self.workspace = Workspace::Terminal;
     }
+}
+
+// Desktop workers currently accept a direct endpoint only. Check before
+// asking for credentials and again when converting a login into a request.
+fn desktop_route_error(session: &Session) -> Option<&'static str> {
+    (matches!(session.kind, SessionKind::Vnc | SessionKind::Rdp)
+        && (!session.proxy.trim().is_empty()
+            || !session.jump_session_id.trim().is_empty()
+            || !session.jump_session_ids.is_empty()))
+        .then(|| t(
+            "当前远程桌面尚不支持此代理或跳板路由，已阻止直连。",
+            "This desktop cannot use that proxy or jump route. Direct connection blocked.",
+        ))
 }
 
 fn parent_remote_path(path: &str) -> String {
