@@ -8,6 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ID: &str = "rune-vnc-fixture";
 
+mod x11vnc;
+
 // Return the live socket so the peer cannot disconnect before tab closure.
 async fn peer(listener: TcpListener) -> std::io::Result<tokio::net::TcpStream> {
     let listener = tokio::net::TcpListener::from_std(listener)?;

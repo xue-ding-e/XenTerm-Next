@@ -49,12 +49,12 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def append_loopback_views(visual, ssh):
+def append_loopback_views(visual, trace):
     """Expose only the named test frames from this run in the offline gallery."""
     path = visual / "scenes.json"
     scenes = json.loads(path.read_text(encoding="utf-8"))
     screens = {name: float(scale) for name, scale in re.findall(
-        r"SSH frame (ssh-e2e-[a-z0-9-]+) \d+x\d+ scale=([0-9.]+)", ssh)}
+        r"(?:SSH|VNC) frame ((?:ssh|vnc)-e2e-[a-z0-9-]+) \d+x\d+ scale=([0-9.]+)", trace)}
     screens.update({"vnc-e2e-raw": 1, "sftp-e2e-queue": 1.5})
     for name, scale in screens.items():
         with (visual / (name + ".png")).open("rb") as png:
@@ -187,8 +187,12 @@ def run_checks(args, output, data):
         max(abs(int(f[i]) - int(f[i + 2])) for f in frames) for i in (0, 1)
     ]
     execute("vnc", [exe, *one, VNC_TEST], rust=True, exact=1)
+    vnc = ""
+    if args.linux_vnc:
+        vnc = execute("linux-x11vnc", [sys.executable, "-B", "-u",
+            ROOT / "tests" / "rune_linux_vnc_e2e.py", "--test-exe", exe], rust=True, exact=1)
     execute("telnet", [exe, *one, TELNET_TEST], rust=True, exact=1)
-    data["loopback_scenes"] = append_loopback_views(visual, ssh)
+    data["loopback_scenes"] = append_loopback_views(visual, ssh + "\n" + vnc)
     require("headless CLI/MCP requires --data-dir" in subprocess.run(
         [binary, "--config-info"], cwd=ROOT, env=env, capture_output=True,
         timeout=15, text=True).stderr, "Expected an explicit-profile-only Rune binary")
@@ -215,6 +219,8 @@ def main():
     parser.add_argument("--check-debug", action="store_true", help="verify both mirrored executables")
     parser.add_argument("--linux-ssh", action="store_true",
                         help="also run CLI, MCP and the Rune UI against the local OpenSSH container")
+    parser.add_argument("--linux-vnc", action="store_true",
+                        help="verify VNC authentication, click and keyboard over a local virtual X display")
     parser.add_argument("--rdp-cargo-home", type=Path, help="offline registry for the helper workspace")
     parser.add_argument("--rdp-build-dir", type=Path, help="helper workspace build cache")
     args = parser.parse_args()

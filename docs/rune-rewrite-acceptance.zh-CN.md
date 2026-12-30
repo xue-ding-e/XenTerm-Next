@@ -31,14 +31,15 @@ python -B .\scripts\test-rune-windows.py --check-debug
 python -B .\scripts\package-rune-windows.py .\target\rune-checks\<run>\report.json
 ```
 
-本地 Docker 正在使用 Linux 引擎时，还可增加真实 OpenSSH 服务端。首次准备镜像需要从 Alpine 仓库安装 OpenSSH、Bash 和系统工具。构建只发送 Dockerfile，测试进程不会自动拉取镜像。
+本地 Docker 正在使用 Linux 引擎时，还可用真实 OpenSSH、Bash 和 x11vnc 服务端复验。首次构建两个测试镜像需要访问 Alpine 软件源。构建只发送 Dockerfile，测试进程不会自动拉取镜像。
 
 ```powershell
 Get-Content -Raw .\tests\fixtures\rune-linux.Dockerfile | docker build --pull=false --tag xenterm-rune-lab:alpine-sshd -
-python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh
+Get-Content -Raw .\tests\fixtures\rune-vnc.Dockerfile | docker build --pull=false --tag xenterm-rune-lab:alpine-vnc -
+python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh --linux-vnc
 ```
 
-测试脚本只接受本机 Docker 管道或 Unix 套接字。每轮创建独立的 Linux 容器、配置目录和一次性公钥，SSH 仅发布到 127.0.0.1 随机端口。主机公钥从本轮容器中直接取得，写入临时 known_hosts。测试结束后移除本轮容器。镜像可供复测使用。
+测试脚本只接受本机 Docker 管道或 Unix 套接字。每轮创建独立的 Linux 容器、配置目录和一次性公钥，SSH 仅发布到 127.0.0.1 随机端口。主机公钥从本轮容器中直接取得，写入临时 known_hosts。VNC 测试端在独立的 Xvfb 虚拟显示器上运行 Tk 测试应用，使用一次性密码。两种镜像都不挂载工作目录，测试结束后移除本轮容器。镜像可供复测使用。
 
 每次运行会创建独立的 `target\rune-checks\<run>` 目录。先核对提交、程序版本、两份程序的 SHA-256 和临时配置，再运行常规测试。需要 GPU 或独立配置的测试单独启动。任意一步失败后保留已生成的日志，`report.json` 的状态为 `failed`。报告只适用于记录的提交和可执行文件。
 
@@ -101,14 +102,14 @@ python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh
 | Telnet | 本机 TCP 测试端验证选项协商、NAWS 尺寸、被协商报文分开的 GBK 中文、按键回传和正常关闭。 |
 | 剪贴板 | 在离屏宿主中注入测试文本，验证异步粘贴的顺序、多行确认与取消、括号粘贴编码以及切换标签后丢弃迟到回调。不会访问系统剪贴板。 |
 | SFTP | 使用内存远端文件和临时下载目录。验证打开、编辑、保存、改名、重读、确认删除、中文文件拖放、首次失败后重试、远端同名保护、下载保留两份、取消清理和 262,400 字节逐字节比对。队列截图中的失败来自故意重复上传。 |
-| VNC | 真实本机 RFB 3.8 无认证测试端发送 Raw 矩形。检查 GPU 像素、只读拦截、键鼠坐标与关闭标签。 |
+| VNC | 本机 RFB 3.8 端验证免密登录、Raw 更新、只读、增量刷新、整屏刷新和关闭握手。`--linux-vnc` 通过实际 x11vnc 验证弹窗登录、数据库未留密码、真实点击与回车后的远程画面变化。只捕获空白登录框。 |
 | RDP | 独立 IronRDP 工作区验证输入、颜色、帧合成、调整尺寸和启动错误。需要服务端 NLA 与可信证书。未用真实 Windows 账户登录。 |
 | CLI 与 MCP | 测试实际预览程序的命令、代理、两级跳板、阶段超时、动态 SOCKS、配置迁移、执行历史、权限撤销、stdio 和两个 HTTP MCP 协议版本。只用本机回环和临时身份。 |
 
 ## 尚需在专门环境验证的项目
 
 - Windows 真实桌面焦点、原生输入法候选窗、跨显示器拖动和系统剪贴板。离屏测试使用真实 Rune 渲染与合成事件。
-- 更多 Linux 发行版、用户自定义登录脚本和复杂的全屏应用。实体串口、交换机 Telnet、VNC 密码认证和完整 RDP 登录尚未完成外部设备验收。
+- 更多 Linux 发行版、用户自定义登录脚本和复杂的全屏应用。实体串口、交换机 Telnet 和完整 RDP 登录尚未完成外部设备验收。
 - RDP 和 VNC 暂不支持 SSH 跳板或代理。配置了这些路由时会阻止直连。SSH、多级跳板与 SOCKS 保留独立实现。
 - 开发包无正式更新渠道。进度、重启和失败恢复使用离线测试覆盖，真实下载安装和重启需在对应发布渠道单独验证。
 - 保留 XenTerm 的自动化入口和品牌。XTerminal 的商业账号、云服务、特定字体及所有平台交互未作等同声明。
