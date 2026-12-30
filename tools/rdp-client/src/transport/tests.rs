@@ -12,6 +12,39 @@ fn key(k: &mut input::Keyboard, code: u32, pressed: bool) -> Vec<Event> {
 }
 
 #[test]
+fn desktop_request_builds_a_real_strict_nla_config() {
+    use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+    for (host, username, domain) in [
+        ("127.0.0.1", "test-user", None),
+        ("::1", "LAB\\test-user", Some("LAB")),
+    ] {
+        let mut start = wire::Start {
+            host: host.into(),
+            port: 3390,
+            user: username.into(),
+            password: "fixture-only".into(),
+            width: 960,
+            height: 600,
+            scale: 125,
+            read_only: false,
+        };
+        let cfg = session_config(&mut start).expect("all required client fields must be provided");
+        assert_eq!(cfg.destination().name(), host);
+        assert_eq!(cfg.destination().port(), 3390);
+        assert!(start.password.is_empty());
+        assert!(cfg.connector().enable_credssp);
+        assert!(!cfg.connector().enable_tls);
+        assert_eq!(cfg.connector().domain.as_deref(), domain);
+        assert_ne!(cfg.connector().platform, MajorPlatformType::UNSPECIFIED);
+        assert!(matches!(
+            cfg.certificate_validation(),
+            CertificateValidation::Strict
+        ));
+        assert!(cfg.certificate_validation_callback().is_none());
+    }
+}
+
+#[test]
 fn shortcuts_release_modifiers_and_plain_text_remains_unicode() {
     let mut k = input::Keyboard::default();
     assert!(matches!(&key(&mut k, 0xffe3, true)[..],

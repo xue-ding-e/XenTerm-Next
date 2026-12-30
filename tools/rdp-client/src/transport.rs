@@ -1,9 +1,10 @@
 use crate::wire::{self, Request};
 use ironrdp_client::{
-    config::{ConfigBuilder, Destination},
+    config::{Config, ConfigBuilder, Destination},
     output_channel,
     rdp::{RdpClient, RdpInputEvent, RdpOutputEvent},
 };
+use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_tls::CertificateValidation;
 use std::{
     io::{self, Read},
@@ -77,14 +78,7 @@ async fn frame(
     pipe.write_all(&data).await
 }
 
-pub(super) async fn run() -> io::Result<()> {
-    let mut pipe = tokio::io::stdout();
-    pipe.write_all(&[wire::HELLO, wire::VERSION]).await?;
-    pipe.flush().await?;
-    let mut commands = requests();
-    let Some(Request::Start(mut open)) = commands.recv().await else {
-        return Err(invalid());
-    };
+fn session_config(open: &mut wire::Start) -> io::Result<Config> {
     if open.port == 0
         || open.host.is_empty()
         || open.user.trim().is_empty()
@@ -92,15 +86,18 @@ pub(super) async fn run() -> io::Result<()> {
     {
         return Err(invalid());
     }
-    let addr = if open.host.contains(':') {
-        format!("[{}]:{}", open.host, open.port)
+    let platform = if cfg!(windows) {
+        MajorPlatformType::WINDOWS
+    } else if cfg!(target_os = "macos") {
+        MajorPlatformType::OSX
     } else {
-        format!("{}:{}", open.host, open.port)
+        MajorPlatformType::UNIX
     };
-    let endpoint = Destination::new(addr).map_err(|_| invalid())?;
+    let endpoint = Destination::from_parts(open.host.clone(), open.port);
     let (domain, user) = open.user.split_once('\\').unwrap_or(("", &open.user));
     let mut config = ConfigBuilder::new()
         .with_destination(endpoint)
+        .with_platform(platform)
         .with_username(user)
         .with_password(std::mem::take(&mut open.password))
         .with_client_name("XenTerm")
@@ -118,7 +115,18 @@ pub(super) async fn run() -> io::Result<()> {
     if !domain.is_empty() {
         config = config.with_domain(domain);
     }
-    let cfg = config.build().map_err(|_| invalid())?;
+    config.build().map_err(|_| invalid())
+}
+
+pub(super) async fn run() -> io::Result<()> {
+    let mut pipe = tokio::io::stdout();
+    pipe.write_all(&[wire::HELLO, wire::VERSION]).await?;
+    pipe.flush().await?;
+    let mut commands = requests();
+    let Some(Request::Start(mut open)) = commands.recv().await else {
+        return Err(invalid());
+    };
+    let cfg = session_config(&mut open)?;
     let (sink, mut output) = output_channel::output_channel(8);
     let client = RdpClient::new(cfg, sink).with_desktop_updates();
     let input = client.input_sender();
