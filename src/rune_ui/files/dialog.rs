@@ -19,13 +19,13 @@ pub(super) enum FileAction {
 impl FileAction {
     fn title(self) -> &'static str {
         match self {
-            Self::NewFile => "新建文件",
-            Self::NewFolder => "新建文件夹",
-            Self::Rename => "重命名",
-            Self::Permissions => "修改权限",
-            Self::Delete => "删除远程条目",
-            Self::Read => "查看文件",
-            Self::Edit => "在线编辑",
+            Self::NewFile => t("新建文件", "New file"),
+            Self::NewFolder => t("新建文件夹", "New folder"),
+            Self::Rename => t("重命名", "Rename"),
+            Self::Permissions => t("修改权限", "Change permissions"),
+            Self::Delete => t("删除远程条目", "Delete remote item"),
+            Self::Read => t("查看文件", "View file"),
+            Self::Edit => t("在线编辑", "Edit remote file"),
         }
     }
 }
@@ -58,16 +58,19 @@ impl FileDialog {
     fn to_operation(&self, view: &SftpTabState) -> Result<Operation, &'static str> {
         let path = &self.path;
         if path.is_empty() || path.contains('\0') {
-            return Err("目标路径不可用。");
+            return Err(t("目标路径不可用。", "The target path is unavailable."));
         }
         if !matches!(self.kind, FileAction::NewFile | FileAction::NewFolder)
             && (path == "/" || !view.entries.iter().any(|e| e.full_path == *path))
         {
-            return Err("目录已变化，请刷新后重试。");
+            return Err(t(
+                "目录已变化，请刷新后重试。",
+                "The directory changed. Refresh and try again.",
+            ));
         }
         let input = self.value.text.trim();
         match self.kind {
-            FileAction::Read => Err("当前文件为只读预览。"),
+            FileAction::Read => Err(t("当前文件为只读预览。", "This preview is read-only.")),
             FileAction::Edit => Ok(Operation::WriteText {
                 remote: path.clone(),
                 content: self.value.text.clone(),
@@ -77,9 +80,13 @@ impl FileDialog {
                 if !(3..=4).contains(&input.len())
                     || !input.bytes().all(|n| (b'0'..=b'7').contains(&n))
                 {
-                    return Err("请输入 3 或 4 位八进制权限，例如 0644。");
+                    return Err(t(
+                        "请输入 3 或 4 位八进制权限，例如 0644。",
+                        "Enter 3 or 4 octal digits, such as 0644.",
+                    ));
                 }
-                let mode = u32::from_str_radix(input, 8).map_err(|_| "权限格式无效。")?;
+                let mode = u32::from_str_radix(input, 8)
+                    .map_err(|_| t("权限格式无效。", "Invalid permission mode."))?;
                 Ok(Operation::Chmod {
                     path: path.clone(),
                     mode,
@@ -90,7 +97,10 @@ impl FileDialog {
                     || input.contains(['/', '\\'])
                     || input.chars().any(char::is_control)
                 {
-                    return Err("名称不能为空，也不能包含路径分隔符或控制字符。");
+                    return Err(t(
+                        "名称不能为空，也不能包含路径分隔符或控制字符。",
+                        "Enter a valid name without path separators or control characters.",
+                    ));
                 }
                 let parent = if self.kind == FileAction::Rename {
                     parent_remote_path(path)
@@ -98,11 +108,17 @@ impl FileDialog {
                     path.clone()
                 };
                 if parent != view.directory() {
-                    return Err("当前目录已变化，请重新选择。");
+                    return Err(t(
+                        "当前目录已变化，请重新选择。",
+                        "The directory changed. Select the item again.",
+                    ));
                 }
                 let dest = format!("{}/{input}", parent.trim_end_matches('/'));
                 if view.entries.iter().any(|e| e.full_path == dest) {
-                    return Err("已存在同名条目。");
+                    return Err(t(
+                        "已存在同名条目。",
+                        "An item with this name already exists.",
+                    ));
                 }
                 match self.kind {
                     FileAction::NewFolder => Ok(Operation::MkDir(dest)),
@@ -234,7 +250,13 @@ impl State {
             }
         };
         let Some((handle, app)) = self.sftp_handles.get(&id).zip(self.app_handle.clone()) else {
-            dialog.failure = Some("连接已断开，未提交更改。".into());
+            dialog.failure = Some(
+                t(
+                    "连接已断开，未提交更改。",
+                    "Disconnected. Changes were not submitted.",
+                )
+                .into(),
+            );
             return;
         };
         let (reply, response) = tokio::sync::oneshot::channel();
@@ -246,7 +268,13 @@ impl State {
             })
             .is_err()
         {
-            dialog.failure = Some("文件服务已关闭，未提交更改。".into());
+            dialog.failure = Some(
+                t(
+                    "文件服务已关闭，未提交更改。",
+                    "The file service stopped. Changes were not submitted.",
+                )
+                .into(),
+            );
             return;
         }
         let request = Uuid::new_v4();
@@ -270,9 +298,9 @@ impl State {
                 match result {
                     Ok(Ok(_)) => {
                         view.status = if d.kind == FileAction::Edit {
-                            "文件已保存".into()
+                            t("文件已保存", "File saved").into()
                         } else {
-                            "操作已完成".into()
+                            t("操作已完成", "Operation complete").into()
                         };
                         view.ui.dialog = None;
                         view.ui.selected = None;
@@ -281,7 +309,13 @@ impl State {
                         }
                     }
                     Ok(Err(error)) => d.failure = Some(error),
-                    Err(_) => d.failure = Some("连接中断，操作结果未知。请先核对远程文件。".into()),
+                    Err(_) => d.failure = Some(
+                        t(
+                            "连接中断，操作结果未知。请先核对远程文件。",
+                            "Connection lost. The result is unknown. Check the remote file first.",
+                        )
+                        .into(),
+                    ),
                 }
             });
         });
@@ -296,22 +330,26 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
     let document = matches!(d.kind, FileAction::Edit | FileAction::Read) && !d.discard;
     let title = if document {
         let dirty = d.kind == FileAction::Edit && d.value.text != d.original;
-        let marker = if dirty { "  • 未保存" } else { "" };
+        let marker = if dirty {
+            t("  • 未保存", "  • Unsaved")
+        } else {
+            ""
+        };
         if d.name.chars().count() <= 24 && !d.name.chars().any(char::is_control) {
             format!("{} · {}{marker}", d.kind.title(), d.name)
         } else {
             format!("{}{marker}", d.kind.title())
         }
     } else if d.discard {
-        "放弃未保存的更改？".to_string()
+        t("放弃未保存的更改？", "Discard unsaved changes?").to_string()
     } else {
         d.kind.title().to_string()
     };
-    let mut path = row().w_full().center_y().gap(6.);
+    let mut path = row().w_full().min_w(0.).center_y().gap(6.);
     if document {
         path = path.child(document_icon(&d.name));
     }
-    let mut body = col().w_full().gap(10.).child(
+    let mut body = col().w_full().min_w(0.).gap(10.).pb(8.).child(
         path.child(
             text(d.path.clone())
                 .font(kit.ty.ui)
@@ -325,13 +363,18 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
     let id = state.selected.clone().unwrap_or_default();
     if d.discard {
         body = body.child(
-            text("未保存的内容会丢失。")
-                .font(kit.ty.ui)
-                .color(theme::ink()),
+            text(t(
+                "未保存的内容会丢失。",
+                "You will lose your unsaved changes.",
+            ))
+            .w_full()
+            .wrap()
+            .font(kit.ty.ui)
+            .color(theme::ink()),
         );
     } else if d.kind == FileAction::Delete {
         body = body.child(
-            text("将从远程服务器删除该条目。删除目录会同时删除其中的内容，无法撤销。")
+            text(t("将从远程服务器删除该条目。删除目录会同时删除其中的内容，无法撤销。", "This will delete the remote item and any directory contents. You cannot undo this action."))
                 .font(kit.ty.ui)
                 .w_full()
                 .wrap()
@@ -345,7 +388,7 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
         });
         let editor = TextArea::new(&d.value)
             .plain()
-            .label("文件内容")
+            .label(t("文件内容", "File contents"))
             .rows(20)
             .max_height(380.)
             .scroll_bar(true)
@@ -360,19 +403,17 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
             .radius(4.)
             .fill(Color::srgb(0x101218))
             .border(
-                theme::HAIRLINE,
-                if d.value.focused && d.kind == FileAction::Edit {
-                    theme::accent()
-                } else {
-                    Color::srgb(0x383838)
-                },
+                1.,
+                field_border(d.value.focused && d.kind == FileAction::Edit),
             );
         body = body.child(editor);
     } else {
         let label = if d.kind == FileAction::Permissions {
-            "权限模式"
+            t("权限模式", "Permission mode")
+        } else if d.kind == FileAction::Rename {
+            t("新名称", "New name")
         } else {
-            "名称"
+            t("名称", "Name")
         };
         let field = TextInput::new(&d.value)
             .plain()
@@ -382,7 +423,7 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
             .placeholder(if d.kind == FileAction::Permissions {
                 "0644"
             } else {
-                "请输入名称"
+                t("请输入名称", "Enter a name")
             })
             .on_edit_opt(move |s: &mut State| {
                 Some(&mut s.sftp_views.get_mut(&id)?.ui.dialog.as_mut()?.value)
@@ -398,15 +439,8 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
             .build(kit)
             .key("remote-file-value")
             .radius(4.)
-            .fill(Color::srgb(0x262626))
-            .border(
-                theme::HAIRLINE,
-                if d.value.focused {
-                    theme::accent()
-                } else {
-                    Color::srgb(0x454545)
-                },
-            )
+            .fill(Color::srgb(0x101218))
+            .border(1., field_border(d.value.focused))
             .disabled(busy);
         body = body
             .child(text(label).font(kit.ty.ui).color(theme::ink()))
@@ -416,22 +450,23 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
         body = body.child(
             text(error)
                 .w_full()
-                .wrap()
+                .min_w(0.)
+                .wrap_anywhere()
                 .font(kit.ty.ui)
                 .color(kit.c.danger.fg),
         );
     }
     let label = if busy {
-        "处理中…"
+        t("处理中…", "Working…")
     } else if d.discard {
-        "放弃更改"
+        t("放弃更改", "Discard changes")
     } else {
         match d.kind {
-            FileAction::NewFile | FileAction::NewFolder => "创建",
-            FileAction::Delete => "删除",
-            FileAction::Rename => "重命名",
-            FileAction::Read => "编辑",
-            FileAction::Edit | FileAction::Permissions => "保存",
+            FileAction::NewFile | FileAction::NewFolder => t("创建", "Create"),
+            FileAction::Delete => t("删除", "Delete"),
+            FileAction::Rename => t("重命名", "Rename"),
+            FileAction::Read => t("编辑", "Edit"),
+            FileAction::Edit | FileAction::Permissions => t("保存", "Save"),
         }
     };
     let mut ok = theme::action(label);
@@ -444,13 +479,17 @@ pub(super) fn show(state: &State, kit: &Kit, layer: &mut Vec<El>) -> bool {
         .items_center()
         .child(el().grow(1.))
         .child(
-            Button::new(if d.discard { "继续编辑" } else { "取消" })
-                .variant(ButtonVariant::Outline)
-                .disabled(busy)
-                .on_press(State::close_file_dialog)
-                .build(kit)
-                .min_w(60.)
-                .h(32.),
+            Button::new(if d.discard {
+                t("继续编辑", "Keep editing")
+            } else {
+                t("取消", "Cancel")
+            })
+            .variant(ButtonVariant::Outline)
+            .disabled(busy)
+            .on_press(State::close_file_dialog)
+            .build(kit)
+            .min_w(60.)
+            .h(32.),
         )
         .child(
             ok.disabled(busy)

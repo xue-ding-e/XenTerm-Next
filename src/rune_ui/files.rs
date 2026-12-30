@@ -9,11 +9,24 @@ use super::{
     icons, local_download_dir, parent_remote_path, DownloadConflict, RemoteEntry, SftpTabState,
     State,
 };
+use crate::i18n::{is_en, t};
 use crate::sftp::browser_state::normalize_remote_path;
 use crate::ssh::{format_mtime, format_size};
 use dialog::FileAction;
 use rune::{col, el, icon, row, text, Color, El, Icon, Key, ScrollSpec, TextEdit};
 use rune_kit::{glyphs, Kit, Menu, MenuItem, Progress, ScrollBar, TextInput};
+
+fn edge() -> Color {
+    Color::srgb(0x505459)
+}
+
+fn field_border(focused: bool) -> Color {
+    if focused {
+        theme::accent()
+    } else {
+        Color::srgb(0x64696f)
+    }
+}
 
 const HOME: Icon = Icon {
     name: "sftp-home",
@@ -162,7 +175,7 @@ impl State {
             handle.read_text(path.into(), edit);
             if let Some(view) = self.active_sftp_view_mut() {
                 view.ui.pending_read = Some((path.to_string(), edit));
-                view.status = "正在读取文件…".into();
+                view.status = t("正在读取文件…", "Reading file…").into();
             }
         }
     }
@@ -180,7 +193,7 @@ impl State {
         if let Some(handle) = self.active_sftp_handle() {
             handle.download(path.into(), local, DownloadConflict::KeepBoth);
         }
-        self.status = format!("已加入下载队列 {job}");
+        self.status = format!("{} {job}", t("已加入下载队列", "Download queued"));
     }
 }
 
@@ -197,7 +210,8 @@ fn location(view: &SftpTabState, kit: &Kit, tab: &str, width: f32) -> El {
     };
     let id = tab.to_owned();
     TextInput::new(edit)
-        .label("远程路径")
+        .label(t("远程路径", "Remote path"))
+        .leading_icon(&glyphs::FOLDER)
         .plain()
         .text_style(kit.ty.ui)
         .height(32.)
@@ -235,23 +249,17 @@ fn location(view: &SftpTabState, kit: &Kit, tab: &str, width: f32) -> El {
         })
         .build(kit)
         .key(format!("sftp-path-{tab}"))
-        .radius(2.)
-        .fill(Color::srgb(0x151515))
-        .border(
-            theme::HAIRLINE,
-            if edit.focused {
-                theme::accent()
-            } else {
-                Color::srgb(0x454545)
-            },
-        )
+        .radius(4.)
+        .fill(Color::srgb(0x101214))
+        .border(1., field_border(edit.focused))
 }
 
 fn search_box(kit: &Kit, view: &SftpTabState, tab: &str, width: f32) -> El {
     let id = tab.to_owned();
     TextInput::new(&view.ui.search)
         .height(28.)
-        .placeholder("搜索文件名或路径")
+        .label(t("搜索文件名或路径", "Search by name or path"))
+        .placeholder(t("搜索文件名或路径", "Search by name or path"))
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
         .width(Some(width))
@@ -268,6 +276,7 @@ fn search_box(kit: &Kit, view: &SftpTabState, tab: &str, width: f32) -> El {
         })
         .build(kit)
         .key(format!("sftp-search-{tab}"))
+        .border(1., field_border(view.ui.search.focused))
 }
 
 fn menu_key(tab: &str, path: &str) -> String {
@@ -280,7 +289,7 @@ fn more(view: &SftpTabState, kit: &Kit, tab: &str, entry: &RemoteEntry) -> El {
     Menu::new(menu_key(tab, &path))
         .open(open)
         .trigger(
-            theme::icon_button("更多", &icons::MORE)
+            theme::icon_button(t("更多", "More actions"), &icons::MORE)
                 .build(kit)
                 .on_press(move |s: &mut State| {
                     if let Some(v) = s.active_sftp_view_mut() {
@@ -323,9 +332,9 @@ pub(super) fn overlays(state: &State, kit: &Kit, layer: &mut Vec<El>) {
     let id = tab.to_owned();
     let mut menu = Menu::new(menu_key(tab, path))
         .open(true)
-        .min_width(144.)
+        .min_width(if is_en() { 196. } else { 144. })
         .surface_fill(Color::srgb(0x303030))
-        .border_color(Color::srgb(0x444444))
+        .border_color(edge())
         .padding(4.)
         .on_close(move |s: &mut State| {
             if let Some(view) = s.sftp_views.get_mut(&id) {
@@ -355,28 +364,41 @@ pub(super) fn overlays(state: &State, kit: &Kit, layer: &mut Vec<El>) {
         })
     };
     menu = menu
-        .item(action("刷新", |s, _| s.refresh_sftp()).icon(&icons::REFRESH))
+        .item(action(t("刷新", "Refresh"), |s, _| s.refresh_sftp()).icon(&icons::REFRESH))
         .item(
-            action("新建文件", |s, _| {
+            action(t("新建文件", "New file"), |s, _| {
                 s.request_file_action(FileAction::NewFile, None)
             })
             .icon(&glyphs::FILE),
         )
         .item(
-            action("新建文件夹", |s, _| {
+            action(t("新建文件夹", "New folder"), |s, _| {
                 s.request_file_action(FileAction::NewFolder, None)
             })
             .icon(&glyphs::FOLDER),
         );
     if !entry.is_dir {
         menu = menu
-            .item(action("下载", |s, e| s.files_download(&e.full_path)).icon(&icons::DOWNLOAD))
-            .item(action("编辑", |s, e| s.files_open(&e.full_path, false, true)).icon(&icons::EDIT))
+            .item(
+                action(t("下载", "Download"), |s, e| {
+                    s.files_download(&e.full_path)
+                })
+                .icon(&icons::DOWNLOAD),
+            )
+            .item(
+                action(t("编辑", "Edit"), |s, e| {
+                    s.files_open(&e.full_path, false, true)
+                })
+                .icon(&icons::EDIT),
+            )
             .separator();
     }
     for (label, value) in [
-        ("复制文件名", entry.name.clone()),
-        ("复制绝对路径", entry.full_path.clone()),
+        (t("复制文件名", "Copy file name"), entry.name.clone()),
+        (
+            t("复制绝对路径", "Copy absolute path"),
+            entry.full_path.clone(),
+        ),
     ] {
         menu = menu.item(MenuItem::new(label).icon(&glyphs::COPY).on_select_tx(
             move |s: &mut State, tx| {
@@ -389,19 +411,19 @@ pub(super) fn overlays(state: &State, kit: &Kit, layer: &mut Vec<El>) {
     }
     menu.separator()
         .item(
-            action("重命名", |s, e| {
+            action(t("重命名", "Rename"), |s, e| {
                 s.request_file_action(FileAction::Rename, Some(e))
             })
             .icon(&icons::EDIT),
         )
         .item(
-            action("修改权限", |s, e| {
+            action(t("修改权限", "Change permissions"), |s, e| {
                 s.request_file_action(FileAction::Permissions, Some(e))
             })
             .icon(&glyphs::LOCK),
         )
         .item(
-            action("删除", |s, e| {
+            action(t("删除", "Delete"), |s, e| {
                 s.request_file_action(FileAction::Delete, Some(e))
             })
             .icon(&icons::TRASH)
@@ -474,7 +496,7 @@ fn branch(mut body: El, view: &SftpTabState, kit: &Kit, width: f32) -> (El, f32)
                 .h(TREE_ROW - 4.)
                 .radius(4.)
                 .fill(if current && view.ui.selected.is_none() {
-                    theme::green()
+                    theme::selected()
                 } else {
                     Color::TRANSPARENT
                 })
@@ -555,11 +577,7 @@ fn entry_row(
         .child(
             text(entry.name.clone())
                 .font(kit.ty.ui)
-                .color(if selected {
-                    theme::green()
-                } else {
-                    kit.c.text_base
-                })
+                .color(kit.c.text_base)
                 .min_w(0.)
                 .shrink()
                 .truncate()
@@ -586,7 +604,7 @@ fn entry_row(
         .center_y()
         .hover_fill(kit.c.hover);
     if selected {
-        item = item.fill(theme::green().alpha(0.16));
+        item = item.fill(theme::selected());
     }
     item.child(content.on_press(move |s: &mut State| s.files_open(&path, directory, false)))
         .child(more(view, kit, tab, entry).group_opacity(
@@ -616,13 +634,16 @@ fn listing(view: &SftpTabState, kit: &Kit, tab: &str, available: f32) -> El {
         }
         if empty {
             let msg = if !query.is_empty() {
-                "没有匹配的文件"
+                t("没有匹配的文件", "No matching files")
             } else if !view.entries.is_empty() {
-                "隐藏文件已过滤"
+                t("隐藏文件已过滤", "Hidden files filtered out")
             } else if view.path.is_empty() {
-                "连接 SSH 后将显示远程目录"
+                t(
+                    "连接 SSH 后将显示远程目录",
+                    "Connect via SSH to browse files",
+                )
             } else {
-                "暂无文件"
+                t("暂无文件", "No files")
             };
             body = body.child(
                 row()
@@ -655,11 +676,18 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
         .min_h(0.)
         .pl(9.)
         .pr(9.)
-        .fill(Color::srgb(0x141414))
-        .clip_soft(0.);
+        .fill(Color::srgb(0x202225))
+        .clip_soft(0.)
+        .child(theme::right_rule().w(1.).fill(edge()));
     let inner = (width - 18.).max(0.);
     let Some(view) = state.active_sftp_view() else {
-        return panel.child(cell("连接 SSH 后将显示远程目录", inner));
+        return panel.child(cell(
+            t(
+                "连接 SSH 后将显示远程目录",
+                "Connect via SSH to browse files",
+            ),
+            inner,
+        ));
     };
     let tab = state.selected.as_deref().unwrap_or_default();
     panel = panel
@@ -669,7 +697,10 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
         })
         .on_drop_hover(|s: &mut State, over, _| {
             s.status = if over {
-                "松开以上传到当前远程目录"
+                t(
+                    "松开以上传到当前远程目录",
+                    "Drop to upload to the current remote directory",
+                )
             } else {
                 ""
             }
@@ -689,7 +720,16 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
     panel = panel.child(if view.ui.list {
         list::table(state, view, kit, tab)
     } else {
-        listing(view, kit, tab, inner)
+        col()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .fill(Color::srgb(0x16181a))
+            .clip_rounded(4.)
+            .border(1., edge())
+            .px(3.)
+            .py(3.)
+            .child(listing(view, kit, tab, inner - 6.))
     });
     let jobs = &view.transfers;
     #[cfg(test)]
@@ -703,14 +743,28 @@ pub(super) fn panel(state: &State, kit: &Kit, width: f32) -> El {
         0
     };
     if count > 0 || !view.status.is_empty() {
-        let status = if count > 0 && view.status.is_empty() {
-            format!("{count} 个传输")
-        } else if count > 0 {
-            format!("{count} 个传输 · {}", view.status)
-        } else {
+        let status = if count == 0 {
             view.status.clone()
+        } else {
+            let unit = if count == 1 {
+                t("个传输", "transfer")
+            } else {
+                t("个传输", "transfers")
+            };
+            if view.status.is_empty() {
+                format!("{count} {unit}")
+            } else {
+                format!("{count} {unit} · {}", view.status)
+            }
         };
-        panel = panel.child(row().w_full().h(22.).center_y().child(cell(status, inner)));
+        panel = panel.child(
+            row()
+                .key("sftp-status")
+                .w_full()
+                .h(22.)
+                .center_y()
+                .child(cell(status, inner)),
+        );
     }
     panel
 }

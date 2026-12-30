@@ -1,7 +1,7 @@
 //! A draft test only runs when the user presses its button. Use the existing
 //! SSH / Telnet transports without starting a shell or persisting the draft.
 use super::*;
-use crate::rune_ui::prompts::view::{login_field, target, warning};
+use crate::rune_ui::prompts::view::{target, warning};
 use crate::session::protocol::HostKeyDecision;
 use crate::ssh::LoginTestError;
 
@@ -22,7 +22,7 @@ impl Drop for Attempt {
 impl State {
     pub(super) fn check_draft(&mut self) {
         if self.editor.probe.take().is_some() {
-            self.editor.message = Some((false, "已停止测试。".into()));
+            self.editor.message = Some((false, t("已停止测试。", "Test stopped.").into()));
             return;
         }
         let draft = self.editor.compose(&self.store.borrow());
@@ -34,11 +34,21 @@ impl State {
             }
         };
         if !matches!(session.kind, SessionKind::Ssh | SessionKind::Telnet) {
-            self.editor.message = Some((true, "配置格式正确，未发起连接。".into()));
+            self.editor.message = Some((
+                true,
+                t(
+                    "配置格式正确，未发起连接。",
+                    "Settings are valid. No connection was made.",
+                )
+                .into(),
+            ));
             return;
         }
         let Ok(hops) = self.store.borrow().resolve_jump_chain(&session) else {
-            self.editor.message = Some((false, "请检查跳板链。".into()));
+            self.editor.message = Some((
+                false,
+                t("请检查跳板链。", "Check the jump host chain.").into(),
+            ));
             return;
         };
         let Some(app) = self.app_handle.clone() else {
@@ -50,14 +60,14 @@ impl State {
             let login=async{
                 match session.kind{
                     SessionKind::Ssh=>crate::ssh::test_ssh_login(&session,&hops,&tx).await
-                        .map(|_|"SSH 认证通过。")
+                        .map(|_|t("SSH 认证通过。", "SSH authentication succeeded."))
                         .map_err(|error|match error{
-                            LoginTestError::Connect=>"连接失败，请检查主机、路由和主机密钥。",
-                            LoginTestError::Authentication=>"认证失败，请核对登录凭据。",
-                            LoginTestError::Timeout=>"SSH 连接超时。",
+                            LoginTestError::Connect=>t("连接失败，请检查主机、路由和主机密钥。", "Connection failed. Check the host, route and host key."),
+                            LoginTestError::Authentication=>t("认证失败，请核对登录凭据。", "Authentication failed. Check your credentials."),
+                            LoginTestError::Timeout=>t("SSH 连接超时。", "SSH connection timed out."),
                         }),
                     SessionKind::Telnet=>crate::terminal::telnet::connect_telnet(&session,&tx).await
-                        .map(|_|"Telnet 端口可达，未验证登录。").map_err(|_|"Telnet 端口无法连接。"),
+                        .map(|_|t("Telnet 端口可达，未验证登录。", "Telnet port reached. Login was not verified.")).map_err(|_|t("Telnet 端口无法连接。", "Could not reach the Telnet port.")),
                     _=>unreachable!(),
                 }
             };
@@ -65,7 +75,7 @@ impl State {
             tokio::pin!(session_timeout);
             let result=loop{
                 tokio::select!{
-                    result=&mut session_timeout=>break result.unwrap_or(Err("测试连接超时。")),
+                    result=&mut session_timeout=>break result.unwrap_or(Err(t("测试连接超时。", "Connection test timed out."))),
                     Some(event)=rx.recv()=>{
                         if !matches!(&event,SessionEvent::HostKeyPrompt{..}|SessionEvent::CredentialPrompt{..}|SessionEvent::MfaPrompt{..}){continue;}
                         app.update(move |s:&mut State,_|{
@@ -92,7 +102,7 @@ impl State {
             username: TextEdit::default(),
             secret: TextEdit::default(),
         });
-        self.editor.message = Some((true, "正在测试连接…".into()));
+        self.editor.message = Some((true, t("正在测试连接…", "Testing connection…").into()));
     }
 
     fn answer_draft(&mut self) {
@@ -126,7 +136,7 @@ impl State {
 
     fn cancel_draft(&mut self) {
         self.editor.probe = None;
-        self.editor.message = Some((false, "已取消测试。".into()));
+        self.editor.message = Some((false, t("已取消测试。", "Test canceled.").into()));
     }
 }
 
@@ -135,8 +145,8 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
     let name = state.editor.name.text.trim();
     let mut content = col().w_full().gap(14.);
     let mut allow = true;
-    let mut accept = "继续";
-    let mut dismiss = "取消";
+    let mut accept = t("继续", "Continue");
+    let mut dismiss = t("取消", "Cancel");
     let mut width = 456.;
     let title = match attempt.request.as_ref()? {
         SessionEvent::HostKeyPrompt {
@@ -148,16 +158,16 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
             ..
         } => {
             width = 520.;
-            accept = "仅本次信任";
-            dismiss = "拒绝";
+            accept = t("仅本次信任", "Trust once");
+            dismiss = t("拒绝", "Reject");
             allow = !*changed;
             content = content
                 .child(target(name, &format!("{host}:{port}"), kit))
                 .child(warning(
                     if *changed {
-                        "主机密钥与上次记录不同，无法继续测试。请通过可信渠道核对指纹。"
+                        t("主机密钥与上次记录不同，无法继续测试。请通过可信渠道核对指纹。", "The host key differs from the saved key. The test cannot continue. Verify the fingerprint through a trusted channel.")
                     } else {
-                        "首次连接这台主机，请与管理员提供的指纹核对。"
+                        t("首次连接这台主机，请与管理员提供的指纹核对。", "First connection to this host. Compare the fingerprint with the one supplied by your administrator.")
                     },
                     *changed,
                     kit,
@@ -167,7 +177,7 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
                         .w_full()
                         .gap(6.)
                         .child(
-                            text(format!("主机指纹  ·  {key_type}"))
+                            text(format!("{}  ·  {key_type}", t("主机指纹", "Host fingerprint")))
                                 .font(kit.ty.ui_medium)
                                 .color(ink())
                                 .w_full()
@@ -190,9 +200,9 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
                         ),
                 );
             if *changed {
-                "主机密钥已更改"
+                t("主机密钥已更改", "Host key changed")
             } else {
-                "确认主机身份"
+                t("确认主机身份", "Verify host identity")
             }
         }
         SessionEvent::CredentialPrompt {
@@ -204,14 +214,14 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
             content = content.child(target(name, host, kit));
             if *need_user {
                 content = content.child(login_field(
-                    "登录用户",
+                    t("登录用户", "Username"),
                     TextInput::new(&attempt.username)
                         .plain()
                         .width(None)
                         .height(32.)
                         .text_style(kit.ty.ui)
-                        .label("登录用户")
-                        .placeholder("请输入用户名")
+                        .label(t("登录用户", "Username"))
+                        .placeholder(t("请输入用户名", "Enter username"))
                         .on_edit_opt(|s: &mut State| Some(&mut s.editor.probe.as_mut()?.username))
                         .build(kit)
                         .key("probe-user"),
@@ -223,12 +233,12 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
                 content = content.child(answer_field(
                     attempt,
                     kit,
-                    "登录密码",
-                    "仅用于本次测试",
+                    t("登录密码", "Password"),
+                    t("仅用于本次测试", "For this test only"),
                     true,
                 ));
             }
-            "测试连接凭据"
+            t("测试连接凭据", "Test credentials")
         }
         SessionEvent::MfaPrompt {
             host, prompt, echo, ..
@@ -245,11 +255,11 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
                 .child(answer_field(
                     attempt,
                     kit,
-                    "验证信息",
-                    "请输入验证信息",
+                    t("验证信息", "Reply"),
+                    t("请输入验证信息", "Enter response"),
                     !echo,
                 ));
-            "交互认证"
+            t("交互认证", "Interactive authentication")
         }
         _ => return None,
     };
@@ -263,7 +273,7 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
                 .variant(ButtonVariant::Outline)
                 .on_press(State::cancel_draft)
                 .build(kit)
-                .size(60., 32.),
+                .size(if is_en() { 74. } else { 60. }, 32.),
         )
         .children(allow.then(|| {
             action(accept)
@@ -290,6 +300,24 @@ pub(super) fn prompt(state: &State, kit: &Kit) -> Option<El> {
         el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .children(layers),
     )
+}
+
+fn login_field(title: &str, field: El, focused: bool, kit: &Kit) -> El {
+    if !is_en() {
+        return crate::rune_ui::prompts::view::login_field(title, field, focused, kit);
+    }
+    col()
+        .w_full()
+        .gap(5.)
+        .child(text(title).font(kit.ty.ui).color(ink()))
+        .child(field.radius(5.).fill(Color::srgb(0x292929)).border(
+            1.,
+            if focused {
+                accent()
+            } else {
+                Color::srgb(0x505050)
+            },
+        ))
 }
 
 fn answer_field(attempt: &Attempt, kit: &Kit, label: &str, placeholder: &str, secure: bool) -> El {

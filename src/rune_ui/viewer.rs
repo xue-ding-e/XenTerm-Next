@@ -3,6 +3,7 @@
 use super::theme::*;
 use super::*;
 use crate::config::{DesktopEncoding, DisplayMode, RemoteDisplay};
+use crate::i18n::{is_en, t};
 use crate::remote_desktop::vnc::{spawn_vnc_with_options, VncEncodingPreference, VncOptions};
 use crate::remote_desktop::{
     DesktopFrame, KeyEvent as DesktopKey, KeyModifiers, PixelFormat, PointerButton, PointerEvent,
@@ -62,6 +63,17 @@ pub(super) fn test_pattern(state: &mut State, crop: bool) {
 mod tests {
     use super::*;
     #[test]
+    fn narrow_toolbar_keeps_display_mode_order() {
+        assert_eq!(mode_labels(319., false), ["适应", "1:1", "裁剪"]);
+        assert_eq!(mode_labels(499., true), ["Fit", "1:1", "Crop"]);
+        assert_eq!(
+            mode_labels(500., false),
+            ["适应窗口", "原始比例", "填充裁剪"]
+        );
+        assert_eq!(mode_labels(780., true), ["Fit", "Actual size", "Crop"]);
+    }
+
+    #[test]
     fn viewport_modes_keep_native_aspect_and_use_device_pixels() {
         for (width, height) in [(1400., 800.), (618., 855.), (512., 384.)] {
             for mode in [DisplayMode::Fit, DisplayMode::Crop, DisplayMode::Original] {
@@ -92,6 +104,7 @@ pub(super) fn preview_rdp(state: &mut State, login: bool) {
     state.set_protocol(ProtocolPage::Rdp);
     if login {
         state.desktop_login = Some(Login {
+            hide_addresses: state.manager.hide_addresses,
             user: TextEdit::new(&session.user),
             secret: TextEdit::default(),
             session,
@@ -135,6 +148,7 @@ impl Desktop {
 }
 
 pub(super) struct Login {
+    hide_addresses: bool,
     session: Session,
     user: TextEdit,
     secret: TextEdit,
@@ -148,14 +162,51 @@ impl Login {
 }
 
 pub(super) fn login_view(prompt: &Login, kit: &Kit, (_, height): (f32, f32), layers: &mut Vec<El>) {
-    use super::prompts::view::{login_field, target};
-    let user = TextInput::new(&prompt.user)
+    use super::prompts::view::target;
+    let english = is_en();
+    let button_width = if english { 88. } else { 60. };
+    let login_field = |title: &'static str, field: El, focused: bool| {
+        if !english {
+            return super::prompts::view::login_field(title, field, focused, kit);
+        }
+        let border = if focused {
+            accent()
+        } else {
+            Color::srgb(0x505050)
+        };
+        row()
+            .w_full()
+            .items_center()
+            .gap(8.)
+            .child(
+                text(title)
+                    .font(kit.ty.ui)
+                    .color(ink())
+                    .w(80.)
+                    .single_line(),
+            )
+            .child(
+                el().grow(1.).min_w(0.).child(
+                    field
+                        .radius(5.)
+                        .fill(Color::srgb(0x292929))
+                        .border(1., border),
+                ),
+            )
+    };
+    let user = TextInput::new(&prompt.user);
+    let user = if prompt.hide_addresses {
+        user.secure()
+    } else {
+        user
+    };
+    let user = user
         .plain()
         .text_style(kit.ty.ui)
         .height(32.)
         .width(None)
-        .label("登录用户")
-        .placeholder("用户名或域名\\用户名")
+        .label(t("登录用户", "Username"))
+        .placeholder(t("用户名或域名\\用户名", "Username or DOMAIN\\username"))
         .on_edit_opt(|s: &mut State| Some(&mut s.desktop_login.as_mut()?.user))
         .on_key_preview(|_: &mut State, e, tx| {
             if e.key != Key::Enter {
@@ -171,12 +222,12 @@ pub(super) fn login_view(prompt: &Login, kit: &Kit, (_, height): (f32, f32), lay
         .text_style(kit.ty.ui)
         .height(32.)
         .width(None)
-        .label("登录密码")
+        .label(t("登录密码", "Password"))
         .secure()
         .placeholder(if prompt.session.password.is_empty() {
-            "仅用于本次连接"
+            t("仅用于本次连接", "For this connection only")
         } else {
-            "留空使用已保存的密码"
+            t("留空使用已保存的密码", "Leave blank to use saved password")
         })
         .on_edit_opt(|s: &mut State| Some(&mut s.desktop_login.as_mut()?.secret))
         .on_key_preview(|s: &mut State, e, _| {
@@ -196,23 +247,27 @@ pub(super) fn login_view(prompt: &Login, kit: &Kit, (_, height): (f32, f32), lay
         .items_center()
         .child(el().grow(1.))
         .child(
-            Button::new("取消")
+            Button::new(t("取消", "Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(cancel)
                 .build(kit)
-                .size(60., 32.)
+                .size(button_width, 32.)
                 .key("prompt-dismiss"),
         )
         .child(
-            action("连接")
+            action(t("连接", "Connect"))
                 .disabled(!prompt.ready())
                 .on_press(State::submit_login)
                 .build(kit)
-                .size(60., 32.)
+                .size(button_width, 32.)
                 .key("prompt-accept"),
         );
-    let endpoint = session_detail(&prompt.session);
-    rune_kit::Dialog::new("rdp-login", "远程桌面登录")
+    let summary = if prompt.hide_addresses {
+        target("", "rdp://••••••••", kit)
+    } else {
+        target(&prompt.session.name, &session_detail(&prompt.session), kit)
+    };
+    rune_kit::Dialog::new("rdp-login", t("远程桌面登录", "Remote desktop sign-in"))
         .content_key("rdp-login-overlay")
         .width(456.)
         .fit()
@@ -225,9 +280,17 @@ pub(super) fn login_view(prompt: &Login, kit: &Kit, (_, height): (f32, f32), lay
             col()
                 .w_full()
                 .gap(if height < 400. { 8. } else { 14. })
-                .child(target(&prompt.session.name, &endpoint, kit))
-                .child(login_field("登录用户", user, prompt.user.focused, kit))
-                .child(login_field("登录密码", secret, prompt.secret.focused, kit)),
+                .child(summary)
+                .child(login_field(
+                    t("登录用户", "Username"),
+                    user,
+                    prompt.user.focused,
+                ))
+                .child(login_field(
+                    t("登录密码", "Password"),
+                    secret,
+                    prompt.secret.focused,
+                )),
         )
         .footer(footer)
         .on_close(cancel)
@@ -241,6 +304,7 @@ impl State {
         {
             let user = TextEdit::new(&session.user);
             self.desktop_login = Some(Login {
+                hide_addresses: self.manager.hide_addresses,
                 session,
                 user,
                 secret: TextEdit::default(),
@@ -649,58 +713,119 @@ fn image_surface(view: &Desktop, frame: &rune::Pixels, width: f32, height: f32, 
     }
 }
 
+const COMPACT_BAR_WIDTH: f32 = 500.;
+
+fn mode_labels(width: f32, english: bool) -> [&'static str; 3] {
+    match (english, width < COMPACT_BAR_WIDTH) {
+        (true, true) => ["Fit", "1:1", "Crop"],
+        (true, false) => ["Fit", "Actual size", "Crop"],
+        (false, true) => ["适应", "1:1", "裁剪"],
+        (false, false) => ["适应窗口", "原始比例", "填充裁剪"],
+    }
+}
+
 fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
+    let compact = width < COMPACT_BAR_WIDTH;
+    let build_button = |button: Button| {
+        let button = button.build(kit);
+        if compact {
+            button.px(5.)
+        } else {
+            button
+        }
+    };
+    let [fit, original, crop] = mode_labels(width, is_en());
+    let boundary = Color::srgb(0x505050);
     let mut bar = row()
         .key("desktop-toolbar")
         .w_full()
         .h(BAR)
-        .gap(6.)
+        .gap(if compact { 3. } else { 6. })
         .items_center()
-        .px(10.)
-        .fill(Color::srgb(0x151515))
-        .child(rule());
-    for (mode, label) in [
-        (DisplayMode::Fit, "适应窗口"),
-        (DisplayMode::Original, "原始比例"),
-        (DisplayMode::Crop, "填充裁剪"),
+        .px(if compact { 4. } else { 10. })
+        .fill(Color::srgb(0x1b1b1b))
+        .child(rule().h(1.).fill(boundary));
+    if width < 320. {
+        bar = bar.scroll_x().scroll_x_wheel(true);
+    }
+    for (mode, label, help) in [
+        (DisplayMode::Fit, fit, t("适应窗口", "Fit to window")),
+        (
+            DisplayMode::Original,
+            original,
+            t("原始比例", "Actual size (1:1)"),
+        ),
+        (DisplayMode::Crop, crop, t("填充裁剪", "Fill and crop")),
     ] {
         let active = view.preferences.mode == mode;
         bar = bar.child(
-            Button::new(label)
-                .variant(ButtonVariant::Ghost)
-                .skin_with(move |b| {
-                    if active {
-                        b.fill(selected()).ink(accent())
-                    } else {
-                        b
-                    }
-                })
-                .on_press(move |s: &mut State| {
-                    if let Some(d) = s.selected.as_ref().and_then(|id| s.desktops.get_mut(id)) {
-                        d.preferences.mode = mode;
-                    }
-                })
-                .build(kit)
-                .key(format!("display-{mode:?}")),
+            build_button(
+                Button::new(label)
+                    .help(help)
+                    .pressed(active)
+                    .variant(ButtonVariant::Ghost)
+                    .skin_with(move |b| {
+                        if active {
+                            b.fill(selected()).ink(accent())
+                        } else {
+                            b
+                        }
+                    })
+                    .on_press(move |s: &mut State| {
+                        if let Some(d) = s.selected.as_ref().and_then(|id| s.desktops.get_mut(id)) {
+                            d.preferences.mode = mode;
+                        }
+                    }),
+            )
+            .key(format!("display-{mode:?}")),
         );
     }
     if width >= 780. {
         if let Some(frame) = &view.image {
             let (w, h) = frame.size();
-            bar = bar.child(text(format!("{w} × {h}")).font(kit.ty.ui).color(quiet()));
+            bar = bar.child(
+                text(format!("{w} × {h}"))
+                    .font(kit.ty.ui)
+                    .color(quiet())
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            );
         }
     }
     let read_only = view.preferences.read_only;
-    bar = bar.child(el().grow(1.)).child(
-        tool(if read_only { "只读" } else { "可控制" }, &glyphs::LOCK)
-            .on_press(State::readonly_desktop)
-            .build(kit)
+    let access = if read_only {
+        t("只读", "Read-only")
+    } else {
+        t("可控制", "Control")
+    };
+    let hint = if read_only {
+        t("启用控制", "Enable control")
+    } else {
+        t("切换为只读", "Switch to read-only")
+    };
+    bar = bar
+        .child(el().grow(1.))
+        .child(el().w(1.).h(20.).fill(boundary).a11y_hidden())
+        .child(
+            build_button(
+                tool(
+                    access,
+                    if read_only {
+                        &glyphs::LOCK
+                    } else {
+                        &icons::EDIT
+                    },
+                )
+                .help(hint)
+                .on_press(State::readonly_desktop),
+            )
             .key("desktop-read-only"),
-    );
+        );
     if width >= 555. && !view.rdp {
         bar = bar
             .child(
-                icon_tool("读取远端剪贴板", &glyphs::COPY)
+                icon_tool(t("读取远端剪贴板", "Copy remote clipboard"), &glyphs::COPY)
                     .disabled(view.clipboard.is_none())
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         if let Some(content) = s
@@ -715,22 +840,25 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
                     .build(kit),
             )
             .child(
-                icon_tool("发送本机剪贴板文本", &icons::SEND)
-                    .disabled(read_only)
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        let id = s.selected.clone();
-                        tx.read_clipboard(move |s: &mut State, data, _| {
-                            if s.selected == id && !data.text().is_empty() {
-                                s.send_desktop(Input::Clipboard(data.text().to_string()));
-                            }
-                        });
-                    })
-                    .build(kit),
+                icon_tool(
+                    t("发送本机剪贴板文本", "Send local clipboard text"),
+                    &icons::SEND,
+                )
+                .disabled(read_only)
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    let id = s.selected.clone();
+                    tx.read_clipboard(move |s: &mut State, data, _| {
+                        if s.selected == id && !data.text().is_empty() {
+                            s.send_desktop(Input::Clipboard(data.text().to_string()));
+                        }
+                    });
+                })
+                .build(kit),
             );
     }
     if !view.rdp {
         bar = bar.child(
-            icon_tool("刷新画面", &icons::REFRESH)
+            icon_tool(t("刷新画面", "Refresh screen"), &icons::REFRESH)
                 .on_press(|s: &mut State| {
                     s.send_desktop(Input::Refresh);
                 })
@@ -738,9 +866,16 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
         );
     }
     bar.child(
-        icon_tool(if full { "退出全屏" } else { "全屏" }, &glyphs::FIT)
-            .on_press(move |_: &mut State, tx: &mut Tx| tx.set_full_screen(!full))
-            .build(kit),
+        icon_tool(
+            if full {
+                t("退出全屏", "Exit full screen")
+            } else {
+                t("全屏", "Full screen")
+            },
+            &glyphs::FIT,
+        )
+        .on_press(move |_: &mut State, tx: &mut Tx| tx.set_full_screen(!full))
+        .build(kit),
     )
 }
 

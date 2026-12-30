@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{is_en, t};
 use rune::ScrollSpec;
 use rune_kit::glyphs;
 
@@ -50,9 +51,24 @@ enum Field {
 
 fn input(id: Uuid, kind: Field, value: &TextEdit, kit: &Kit) -> El {
     let (key, title, hint, secure) = match kind {
-        Field::Username { .. } => ("credential-user", "登录用户", "请输入用户名", false),
-        Field::Secret => ("credential-secret", "登录密码", "仅用于本次连接", true),
-        Field::Code { echo } => ("mfa-input", "验证信息", "请输入验证信息", !echo),
+        Field::Username { .. } => (
+            "credential-user",
+            t("登录用户", "Username"),
+            t("请输入用户名", "Enter username"),
+            false,
+        ),
+        Field::Secret => (
+            "credential-secret",
+            t("登录密码", "Password"),
+            t("仅用于本次连接", "For this connection only"),
+            true,
+        ),
+        Field::Code { echo } => (
+            "mfa-input",
+            t("验证信息", "Response"),
+            t("请输入验证信息", "Enter your response"),
+            !echo,
+        ),
     };
     let mut field = TextInput::new(value)
         .plain()
@@ -85,11 +101,16 @@ fn input(id: Uuid, kind: Field, value: &TextEdit, kit: &Kit) -> El {
 }
 
 pub(in crate::rune_ui) fn login_field(title: &str, field: El, focused: bool, kit: &Kit) -> El {
+    let label = text(title).font(kit.ty.ui).color(ink());
     row()
         .w_full()
         .items_center()
         .gap(8.)
-        .child(text(title).font(kit.ty.ui).color(ink()).w(54.))
+        .child(if is_en() {
+            label.w(80.).single_line()
+        } else {
+            label.w(54.)
+        })
         .child(
             el().grow(1.)
                 .min_w(0.)
@@ -119,27 +140,48 @@ pub(super) fn show(
         .find(|item| item.id == prompt.tab)
         .map(|item| item.name.as_str())
         .unwrap_or_default();
+    let english = is_en();
+    let margin = if height < 520. { TITLEBAR } else { 16. };
+    let compact = if english {
+        width - 2. * margin < 420.
+    } else {
+        width < 400.
+    };
     let mut content = col().w_full().gap(if height < 400. { 8. } else { 14. });
     let mut footer = row().key("prompt-actions").w_full().items_center().gap(6.);
     if state.prompts.len() > 1 && width > 490. {
         footer = footer.child(
-            text(format!("另有 {} 项等待处理", state.prompts.len() - 1))
-                .font(kit.ty.ui)
-                .color(quiet())
-                .min_w(0.)
-                .shrink()
-                .truncate(),
+            text(if english {
+                format!("{} pending", state.prompts.len() - 1)
+            } else {
+                format!("另有 {} 项等待处理", state.prompts.len() - 1)
+            })
+            .font(kit.ty.ui)
+            .color(quiet())
+            .min_w(0.)
+            .shrink()
+            .truncate(),
         );
     }
     footer = footer.child(el().grow(1.));
     let is_key = matches!(prompt.body, Body::HostKey { .. });
+    let dismiss_width = match (english, compact && is_key) {
+        (true, true) => 68.,
+        (true, false) => 88.,
+        (false, true) => 50.,
+        (false, false) => 60.,
+    };
     footer = footer.child(
-        Button::new(if is_key { "拒绝" } else { "取消" })
-            .variant(ButtonVariant::Outline)
-            .on_press(move |s: &mut State| s.dismiss_prompt(id))
-            .build(kit)
-            .size(if width < 400. && is_key { 50. } else { 60. }, 32.)
-            .key("prompt-dismiss"),
+        Button::new(if is_key {
+            t("拒绝", "Reject")
+        } else {
+            t("取消", "Cancel")
+        })
+        .variant(ButtonVariant::Outline)
+        .on_press(move |s: &mut State| s.dismiss_prompt(id))
+        .build(kit)
+        .size(dismiss_width, 32.)
+        .key("prompt-dismiss"),
     );
     let (key, title, confirm, w) = match &prompt.body {
         Body::HostKey {
@@ -154,9 +196,15 @@ pub(super) fn show(
                 .child(target(name, endpoint, kit))
                 .child(warning(
                     if *changed {
-                        "主机密钥与上次记录不同。请通过可信渠道核对指纹，无法确认时请拒绝连接。"
+                        t(
+                            "主机密钥与上次记录不同。请通过可信渠道核对指纹，无法确认时请拒绝连接。",
+                            "The host key has changed. Verify the fingerprint through a trusted channel. If you cannot verify it, reject the connection.",
+                        )
                     } else {
-                        "首次连接这台主机，请与管理员提供的指纹核对。"
+                        t(
+                            "首次连接这台主机，请与管理员提供的指纹核对。",
+                            "This is your first connection to this host. Check the fingerprint against the one provided by your administrator.",
+                        )
                     },
                     *changed,
                     kit,
@@ -171,7 +219,7 @@ pub(super) fn show(
                                 .items_center()
                                 .gap(8.)
                                 .child(
-                                    text(format!("主机指纹  ·  {algorithm}"))
+                                    text(format!("{}  ·  {algorithm}", t("主机指纹", "Host fingerprint")))
                                         .font(kit.ty.ui_medium)
                                         .color(ink())
                                         .min_w(0.)
@@ -180,7 +228,7 @@ pub(super) fn show(
                                 )
                                 .child(el().grow(1.))
                                 .child(
-                                    icon_button("复制指纹", &glyphs::COPY)
+                                    icon_button(t("复制指纹", "Copy fingerprint"), &glyphs::COPY)
                                         .on_press(move |s: &mut State, tx: &mut Tx| {
                                             if let Some(Body::HostKey { fingerprint, .. }) =
                                                 s.current_prompt(id)
@@ -211,7 +259,10 @@ pub(super) fn show(
             if *changed {
                 content = content.child(
                     Checkbox::new(*verified)
-                        .label("我已核对并确认新的指纹")
+                        .label(t(
+                            "我已核对并确认新的指纹",
+                            "I verified the new fingerprint",
+                        ))
                         .on_toggle(move |s: &mut State| {
                             if let Some(Body::HostKey { verified, .. }) = s.current_prompt(id) {
                                 *verified = !*verified;
@@ -222,10 +273,10 @@ pub(super) fn show(
                 );
             } else {
                 footer = footer.child(
-                    Button::new(if width < 400. {
-                        "仅本次"
+                    Button::new(if compact {
+                        t("仅本次", "Once")
                     } else {
-                        "仅此一次"
+                        t("仅此一次", "Trust once")
                     })
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut State| s.answer_prompt(id, true))
@@ -237,16 +288,16 @@ pub(super) fn show(
             (
                 "host-key-overlay",
                 if *changed {
-                    "主机密钥已更改"
+                    t("主机密钥已更改", "Host key changed")
                 } else {
-                    "确认主机身份"
+                    t("确认主机身份", "Verify host identity")
                 },
                 if *changed {
-                    "替换记录"
-                } else if width < 400. {
-                    "记住"
+                    t("替换记录", "Replace key")
+                } else if compact {
+                    t("记住", "Save")
                 } else {
-                    "接受并记住"
+                    t("接受并记住", "Trust and save")
                 },
                 520.,
             )
@@ -278,7 +329,12 @@ pub(super) fn show(
             if *need_secret {
                 content = content.child(input(id, Field::Secret, secret, kit));
             }
-            ("credential-overlay", "SSH 登录", "连接", 456.)
+            (
+                "credential-overlay",
+                t("SSH 登录", "SSH sign-in"),
+                t("连接", "Connect"),
+                456.,
+            )
         }
         Body::Challenge {
             host,
@@ -297,11 +353,16 @@ pub(super) fn show(
                         .color(ink()),
                 )
                 .child(input(id, Field::Code { echo: *echo }, answer, kit));
-            ("mfa-overlay", "交互认证", "提交", 456.)
+            (
+                "mfa-overlay",
+                t("交互认证", "Interactive authentication"),
+                t("提交", "Submit"),
+                456.,
+            )
         }
         Body::Paste { preview, count, .. } => {
             let location = if name.is_empty() {
-                "当前终端"
+                t("当前终端", "Current terminal")
             } else {
                 name
             };
@@ -312,15 +373,14 @@ pub(super) fn show(
             let lines = ((height - 295. - pad * 2.) / line_height)
                 .floor()
                 .clamp(2., 13.);
-            let stats = if *count > 4000 {
-                format!("共 {count} 个字符，仅预览前 4000 个")
-            } else {
-                format!("共 {count} 个字符")
-            };
+            let stats = paste_stats(*count, english);
             content = content
                 .child(target(location, &stats, kit))
                 .child(warning(
-                    "粘贴的内容可能会立即执行，请先核对目标会话和命令。",
+                    t(
+                        "粘贴的内容可能会立即执行，请先核对目标会话和命令。",
+                        "Pasted commands may run immediately. Check the session and commands first.",
+                    ),
                     false,
                     kit,
                 ))
@@ -349,7 +409,12 @@ pub(super) fn show(
                                 ),
                         ),
                 );
-            ("paste-overlay", "确认粘贴", "粘贴", 584.)
+            (
+                "paste-overlay",
+                t("确认粘贴", "Confirm paste"),
+                t("粘贴", "Paste"),
+                584.,
+            )
         }
     };
     let replacing = matches!(prompt.body, Body::HostKey { changed: true, .. });
@@ -362,7 +427,7 @@ pub(super) fn show(
             .on_press(move |s: &mut State| s.answer_prompt(id, false))
             .build(kit)
             .key("prompt-accept")
-            .min_w(60.)
+            .min_w(if english && !is_key { 88. } else { 60. })
             .h(32.),
     );
     Dialog::new(format!("question-{id}"), title)
@@ -370,7 +435,7 @@ pub(super) fn show(
         .open(true)
         .width(w)
         .fit()
-        .layer_margin(if height < 520. { TITLEBAR } else { 16. })
+        .layer_margin(margin)
         .body_padded(true)
         .body_scrollable(true)
         .click_outside(false)
@@ -378,4 +443,31 @@ pub(super) fn show(
         .child(content)
         .footer(footer)
         .build(kit, layers);
+}
+
+fn paste_stats(count: usize, english: bool) -> String {
+    match (english, count) {
+        (true, 1) => "1 character".into(),
+        (true, 4001..) => format!("{count} characters, showing the first 4000"),
+        (true, _) => format!("{count} characters"),
+        (false, 4001..) => format!("共 {count} 个字符，仅预览前 4000 个"),
+        (false, _) => format!("共 {count} 个字符"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paste_stats;
+
+    #[test]
+    fn paste_summary_marks_only_truncated_previews() {
+        assert_eq!(paste_stats(1, true), "1 character");
+        assert_eq!(paste_stats(4000, true), "4000 characters");
+        assert_eq!(
+            paste_stats(4001, true),
+            "4001 characters, showing the first 4000"
+        );
+        assert_eq!(paste_stats(4000, false), "共 4000 个字符");
+        assert_eq!(paste_stats(4001, false), "共 4001 个字符，仅预览前 4000 个");
+    }
 }

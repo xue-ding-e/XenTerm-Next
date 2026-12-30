@@ -4,12 +4,16 @@ use super::{
     theme::{self, accent, icon_button, ink, quiet, ui},
     State,
 };
+use crate::i18n::{is_en, t};
 use crate::session::protocol::SessionEvent;
 use rune::{col, el, icon, row, text, Color, El, Icon, ScrollSpec, Shape, Tx};
 use rune_kit::{glyphs, Kit, LineChart, Progress, ProgressCircle, ScrollBar};
 use std::collections::VecDeque;
 
-const WAIT: &str = "待采样";
+fn waiting() -> &'static str {
+    t("待采样", "Pending")
+}
+
 const HISTORY: usize = 60;
 
 #[derive(Default)]
@@ -161,7 +165,7 @@ fn tag(value: &str) -> El {
         )
 }
 
-fn card(title: &'static str, glyph: &'static Icon, right: El) -> El {
+fn card(title: &'static str, en: &'static str, glyph: &'static Icon, right: El) -> El {
     col()
         .key(title)
         .w_full()
@@ -169,16 +173,16 @@ fn card(title: &'static str, glyph: &'static Icon, right: El) -> El {
         .gap(6.)
         .radius(4.)
         .fill(Color::srgb(0x1f1f1f))
-        .border(theme::HAIRLINE, Color::srgb(0x393939))
+        .border(1., Color::srgb(0x505050))
         .child(
             row()
                 .w_full()
                 .center_y()
                 .gap(6.)
                 .child(icon(glyph, 16.).color(accent()))
-                .child(text(title).font(ui(13., 600.)).color(ink()))
+                .child(text(t(title, en)).font(ui(13., 600.)).color(ink()))
                 .child(el().grow(1.))
-                .child(right),
+                .child(right.min_w(0.).shrink()),
         )
 }
 
@@ -201,12 +205,12 @@ fn scroll_name(key: &str, name: &str, color: Color, kit: &Kit) -> El {
         .scroll_bar_styled(theme::scroll_style(kit).horizontal())
 }
 
-fn system_row(name: &str, value: &str, kit: &Kit) -> El {
+fn system_row(name: &'static str, en: &'static str, value: &str, kit: &Kit) -> El {
     row()
         .w_full()
         .center_y()
         .gap(5.)
-        .child(text(name.to_owned()).font(ui(12., 400.)).color(quiet()))
+        .child(text(t(name, en)).font(ui(12., 400.)).color(quiet()))
         .child(el().grow(1.))
         .child(scroll_name(name, value, ink(), kit))
 }
@@ -227,23 +231,23 @@ fn system(state: &State, data: &MonitorData, kit: &Kit) -> El {
         .border(theme::HAIRLINE, Color::srgb(0x28583c))
         .child(scroll_name(
             "os",
-            os.unwrap_or(WAIT),
+            os.unwrap_or(waiting()),
             Color::srgb(0x77d799),
             kit,
         ));
-    let mut body = card("系统", &icons::MONITOR, os);
+    let mut body = card("系统", "System", &icons::MONITOR, os);
     if state.manager.hide_addresses {
         return body
-            .child(pair("地址", "••••••••"))
-            .child(pair("主机名称", "••••••••"))
-            .child(pair("登录用户", "••••••••"));
+            .child(pair(t("地址", "Address"), "••••••••"))
+            .child(pair(t("主机名称", "Hostname"), "••••••••"))
+            .child(pair(t("登录用户", "User"), "••••••••"));
     }
     if let Some(addr) = session.and_then(|s| present(&s.address)) {
         let id = state.selected.clone();
         let kind = if addr.parse::<std::net::IpAddr>().is_ok() {
             "IP"
         } else {
-            "地址"
+            t("地址", "Address")
         };
         body = body.child(
             row()
@@ -254,7 +258,7 @@ fn system(state: &State, data: &MonitorData, kit: &Kit) -> El {
                 .child(el().grow(1.))
                 .child(scroll_name("address", addr, ink(), kit))
                 .child(
-                    icon_button("复制地址", &glyphs::COPY)
+                    icon_button(t("复制地址", "Copy address"), &glyphs::COPY)
                         .side(20.)
                         .skin_with(|s| s.icon(accent()))
                         .on_press(move |state: &mut State, tx: &mut Tx| {
@@ -271,18 +275,19 @@ fn system(state: &State, data: &MonitorData, kit: &Kit) -> El {
                 ),
         );
     } else {
-        body = body.child(pair("IP", WAIT));
+        body = body.child(pair("IP", waiting()));
     }
     body.child(system_row(
         "主机名称",
-        present(&data.hostname).unwrap_or(WAIT),
+        "Hostname",
+        present(&data.hostname).unwrap_or(waiting()),
         kit,
     ))
     .child(match present(&data.user) {
-        Some(user) => system_row("登录用户", user, kit),
+        Some(user) => system_row("登录用户", "User", user, kit),
         None => match session.and_then(|s| present(&s.login)) {
-            Some(login) => system_row("配置用户", login, kit),
-            None => pair("登录用户", WAIT),
+            Some(login) => system_row("配置用户", "Saved user", login, kit),
+            None => pair(t("登录用户", "User"), waiting()),
         },
     })
 }
@@ -295,10 +300,18 @@ fn bar(kit: &Kit, fraction: f32) -> El {
         .build(kit)
 }
 
+fn core_count(n: u32, english: bool) -> String {
+    match (english, n) {
+        (false, _) => format!("{n} 核"),
+        (true, 1) => "1 core".into(),
+        (true, _) => format!("{n} cores"),
+    }
+}
+
 fn cpu(data: &MonitorData, cores: Option<u32>, kit: &Kit) -> El {
     let mut head = row().center_y().gap(8.);
     let Some(&usage) = data.cpu.back() else {
-        return card("CPU", &icons::ACTIVITY, tag(WAIT));
+        return card("CPU", "CPU", &icons::ACTIVITY, tag(waiting()));
     };
     if data.cpu.len() > 1 {
         let dx = 94. / (data.cpu.len() - 1) as f32;
@@ -315,14 +328,15 @@ fn cpu(data: &MonitorData, cores: Option<u32>, kit: &Kit) -> El {
     }
     let info = cores
         .filter(|n| *n > 0)
-        .map(|n| format!("{n} 核"))
-        .unwrap_or_else(|| "核心数待采样".into());
+        .map(|n| core_count(n, is_en()))
+        .unwrap_or_else(|| t("核心数待采样", "Pending").into());
     card(
+        "CPU",
         "CPU",
         &icons::ACTIVITY,
         head.child(tag(&format!("{:.1}%", usage * 100.))),
     )
-    .child(pair("处理器", &info))
+    .child(pair(t("处理器", "Processor"), &info))
     .child(bar(kit, usage))
 }
 
@@ -343,16 +357,22 @@ fn memory(data: &MonitorData, kit: &Kit) -> El {
     let kib = |n: u64| bytes(n as f64 * 1024.);
     let mut body = if let Some((used, total)) = data.memory {
         let ratio = used as f32 / total as f32;
-        card("内存", &RAM, tag(&format!("{:.1}%", ratio * 100.))).child(
+        card(
+            "内存",
+            "Memory",
+            &RAM,
+            tag(&format!("{:.1}%", ratio * 100.)),
+        )
+        .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(18.)
+                .gap(if is_en() { 10. } else { 18. })
                 .child(
                     ProgressCircle::new(ratio)
                         .size(64.)
                         .thickness(6.)
-                        .label("内存占用")
+                        .label(t("内存占用", "Memory usage"))
                         .color(accent())
                         .track_color(Color::srgb(0x393939))
                         .build(kit),
@@ -362,31 +382,35 @@ fn memory(data: &MonitorData, kit: &Kit) -> El {
                         .grow(1.)
                         .min_w(0.)
                         .gap(6.)
-                        .child(pair("已用", &kib(used)))
-                        .child(pair("可用", &kib(total - used)))
-                        .child(pair("总计", &kib(total))),
+                        .child(pair(t("已用", "Used"), &kib(used)))
+                        .child(pair(t("可用", "Available"), &kib(total - used)))
+                        .child(pair(t("总计", "Total"), &kib(total))),
                 ),
         )
     } else {
-        card("内存", &RAM, tag(WAIT))
+        card("内存", "Memory", &RAM, tag(waiting()))
     };
     if let Some((used, total)) = data.swap {
         body = body
             .child(divider())
-            .child(pair("交换分区", &format!("{} / {}", kib(used), kib(total))))
+            .child(pair(
+                t("交换分区", "Swap"),
+                &format!("{} / {}", kib(used), kib(total)),
+            ))
             .child(bar(kit, used as f32 / total as f32));
     }
     body
 }
 
 fn divider() -> El {
-    el().w_full().h(theme::HAIRLINE).fill(Color::srgb(0x393939))
+    el().w_full().h(1.).fill(Color::srgb(0x484848))
 }
 
 fn disclosure(
     state: &State,
     kit: &Kit,
     name: &'static str,
+    en: &'static str,
     open: bool,
     field: fn(&mut MonitorData) -> &mut bool,
 ) -> El {
@@ -395,11 +419,16 @@ fn disclosure(
     };
     let generation = aux.generation;
     let (action, glyph) = if open {
-        ("收起", &glyphs::CHEVRON_UP)
+        (t("收起", "Collapse"), &glyphs::CHEVRON_UP)
     } else {
-        ("展开", &glyphs::CHEVRON_DOWN)
+        (t("展开", "Expand"), &glyphs::CHEVRON_DOWN)
     };
-    icon_button(format!("{action}{name}明细"), glyph)
+    let help = if is_en() {
+        format!("{action} {en} details")
+    } else {
+        format!("{action}{name}明细")
+    };
+    icon_button(help, glyph)
         .side(22.)
         .on_press(move |state: &mut State, _: &mut Tx| {
             if state.selected.as_ref() != Some(&id) {
@@ -418,24 +447,52 @@ fn disclosure(
         .key(format!("{generation}-{name}"))
 }
 
+fn interface_count(n: usize, english: bool) -> String {
+    match (english, n) {
+        (false, _) => format!("{n} 个接口合计"),
+        (true, 1) => "1 interface".into(),
+        (true, _) => format!("{n} interfaces"),
+    }
+}
+
+// Hidden rows keep their original Chinese key even when the visible alias changes.
+fn detail_name<'a>(
+    raw: &'a str,
+    index: usize,
+    hidden: bool,
+    zh: &str,
+    localized: &str,
+) -> (std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>) {
+    if hidden {
+        let number = index + 1;
+        (
+            format!("{zh} {number}").into(),
+            format!("{localized} {number}").into(),
+        )
+    } else {
+        (raw.into(), raw.into())
+    }
+}
+
 fn network(state: &State, data: &MonitorData, kit: &Kit) -> El {
     let Some(&(rx, tx)) = data.net.back() else {
-        return card("网络", &icons::NETWORK, tag(WAIT));
+        return card("网络", "Network", &icons::NETWORK, tag(waiting()));
     };
     let head = row()
         .center_y()
         .gap(4.)
-        .child(tag(&format!("{} 个接口合计", data.interfaces.len())))
+        .child(tag(&interface_count(data.interfaces.len(), is_en())))
         .child(disclosure(
             state,
             kit,
             "网卡",
+            "interface",
             data.show_interfaces,
             |d| &mut d.show_interfaces,
         ));
-    let body = card("网络", &icons::NETWORK, head);
-    let down = format!("下载 {}/s", bytes(rx as f64));
-    let up = format!("上传 {}/s", bytes(tx as f64));
+    let body = card("网络", "Network", &icons::NETWORK, head);
+    let down = format!("{} {}/s", t("下载", "Down"), bytes(rx as f64));
+    let up = format!("{} {}/s", t("上传", "Up"), bytes(tx as f64));
     let blue = Color::srgb(0x72b7fb);
     let mut body = if data.net.len() == 1 {
         body.child(
@@ -445,7 +502,7 @@ fn network(state: &State, data: &MonitorData, kit: &Kit) -> El {
                 .child(label(&down, accent()))
                 .child(label(&up, blue)),
         )
-        .child(label("趋势待采样", quiet()))
+        .child(label(t("趋势待采样", "Waiting for trend data"), quiet()))
     } else {
         let series = |i: fn(&(u64, u64)) -> f32| data.net.iter().map(i).collect::<Vec<_>>();
         body.child(
@@ -464,27 +521,34 @@ fn network(state: &State, data: &MonitorData, kit: &Kit) -> El {
     };
     if data.show_interfaces {
         for (index, (name, rx, tx)) in data.interfaces.iter().enumerate() {
-            let alias = format!("网卡 {}", index + 1);
-            let name = if state.manager.hide_addresses {
-                &alias
-            } else {
-                name
-            };
+            let (key, name) = detail_name(
+                name,
+                index,
+                state.manager.hide_addresses,
+                "网卡",
+                t("网卡", "Interface"),
+            );
             body = body.child(
                 col()
-                    .key(format!("interface-{index}-{name}"))
+                    .key(format!("interface-{index}-{key}"))
                     .w_full()
                     .gap(3.)
                     .child(divider())
-                    .child(scroll_name("interface", name, ink(), kit))
+                    .child(scroll_name("interface", &name, ink(), kit))
                     .child(
                         row()
                             .w_full()
                             .center_y()
                             .gap(6.)
-                            .child(label(&format!("下载 {}/s", bytes(*rx as f64)), accent()))
+                            .child(label(
+                                &format!("{} {}/s", t("下载", "Down"), bytes(*rx as f64)),
+                                accent(),
+                            ))
                             .child(el().grow(1.))
-                            .child(label(&format!("上传 {}/s", bytes(*tx as f64)), blue)),
+                            .child(label(
+                                &format!("{} {}/s", t("上传", "Up"), bytes(*tx as f64)),
+                                blue,
+                            )),
                     ),
             );
         }
@@ -515,7 +579,7 @@ fn volume(name: &str, used: u64, total: u64, kit: &Kit) -> El {
 fn disk(state: &State, data: &MonitorData, kit: &Kit) -> El {
     // Without a verified aggregate, show one actual mount. Overlapping filesystems cannot be summed.
     let (title, used, total, primary) = if let Some((used, total)) = data.local {
-        ("本地挂载", used, total, None)
+        (t("本地挂载", "Local mounts"), used, total, None)
     } else if let Some((i, (path, used, total))) = data
         .mounts
         .iter()
@@ -524,7 +588,7 @@ fn disk(state: &State, data: &MonitorData, kit: &Kit) -> El {
     {
         (
             if state.manager.hide_addresses {
-                "单个挂载点"
+                t("单个挂载点", "Single mount")
             } else {
                 path.as_str()
             },
@@ -533,35 +597,69 @@ fn disk(state: &State, data: &MonitorData, kit: &Kit) -> El {
             Some(i),
         )
     } else {
-        return card("磁盘", &DRIVE, tag(WAIT));
+        return card("磁盘", "Disk", &DRIVE, tag(waiting()));
     };
     let mut head = row()
         .center_y()
         .gap(4.)
         .child(tag(&format!("{:.1}%", 100. * used as f64 / total as f64)));
     if data.mounts.len() > usize::from(primary.is_some()) {
-        head = head.child(disclosure(state, kit, "挂载点", data.show_mounts, |d| {
-            &mut d.show_mounts
-        }));
+        head = head.child(disclosure(
+            state,
+            kit,
+            "挂载点",
+            "mount",
+            data.show_mounts,
+            |d| &mut d.show_mounts,
+        ));
     }
-    let mut body = card("磁盘", &DRIVE, head).child(volume(title, used, total, kit));
+    let mut body = card("磁盘", "Disk", &DRIVE, head).child(volume(title, used, total, kit));
     if data.show_mounts {
         for (i, (path, used, total)) in data.mounts.iter().enumerate() {
             if Some(i) == primary {
                 continue;
             }
-            let alias = format!("挂载点 {}", i + 1);
-            let path = if state.manager.hide_addresses {
-                &alias
-            } else {
-                path
-            };
+            let (key, path) = detail_name(
+                path,
+                i,
+                state.manager.hide_addresses,
+                "挂载点",
+                t("挂载点", "Mount"),
+            );
             body = body
                 .child(divider())
-                .child(volume(path, *used, *total, kit).key(format!("volume-{i}-{path}")));
+                .child(volume(&path, *used, *total, kit).key(format!("volume-{i}-{key}")));
         }
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_details_keep_private_names_out_of_keys_and_labels() {
+        for (zh, en) in [("网卡", "Interface"), ("挂载点", "Mount")] {
+            let (key, label) = detail_name("fixture", 2, true, zh, en);
+            assert_eq!(key, format!("{zh} 3"));
+            assert_eq!(label, format!("{en} 3"));
+            assert_eq!(key, detail_name("fixture", 2, true, zh, zh).0);
+            let (key, label) = detail_name("fixture", 2, false, zh, en);
+            assert_eq!(key, "fixture");
+            assert_eq!(label, "fixture");
+        }
+    }
+
+    #[test]
+    fn localized_counts_keep_units_and_plural_forms() {
+        assert_eq!(core_count(8, false), "8 核");
+        assert_eq!(core_count(1, true), "1 core");
+        assert_eq!(core_count(16, true), "16 cores");
+        assert_eq!(interface_count(2, false), "2 个接口合计");
+        assert_eq!(interface_count(0, true), "0 interfaces");
+        assert_eq!(interface_count(1, true), "1 interface");
+    }
 }
 
 pub(super) fn panel(state: &State, kit: &Kit) -> El {
@@ -577,7 +675,7 @@ pub(super) fn panel(state: &State, kit: &Kit) -> El {
         .w_full()
         .h_full()
         .min_h(0.)
-        .fill(Color::srgb(0x151515))
+        .fill(Color::srgb(0x121212))
         .scroll(ScrollSpec {
             stick_bottom: false,
         })

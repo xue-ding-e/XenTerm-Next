@@ -4,7 +4,13 @@ use super::*;
 use rune_kit::{Cell, Checkbox, CheckboxColors, Table, TableColumn, TableStyle};
 use std::{borrow::Cow, rc::Rc};
 
-const COLUMNS: [(&str, &str); 3] = [("size", "大小"), ("mode", "权限"), ("mtime", "修改时间")];
+fn optional_columns() -> [(&'static str, &'static str); 3] {
+    [
+        ("size", t("大小", "Size")),
+        ("mode", t("权限", "Permissions")),
+        ("mtime", t("修改时间", "Modified")),
+    ]
+}
 
 fn mode_string(mode: u32) -> String {
     if mode == 0 {
@@ -40,14 +46,14 @@ pub(super) fn columns(view: &SftpTabState, kit: &Kit, tab: &str, layers: &mut Ve
         .check_placement(rune_kit::MenuCheckPlacement::Leading)
         .check_color(theme::accent())
         .surface_fill(Color::srgb(0x303030))
-        .border_color(Color::srgb(0x444444))
-        .group_label("列显示设置")
+        .border_color(edge())
+        .group_label(t("列显示设置", "Choose columns"))
         .on_close(|s: &mut State| {
             if let Some(v) = s.active_sftp_view_mut() {
                 v.ui.columns_open = false;
             }
         });
-    for (key, label) in COLUMNS {
+    for (key, label) in optional_columns() {
         let visible = !view.ui.table.is_column_hidden(key);
         menu = menu.item(
             MenuItem::new(label)
@@ -60,18 +66,21 @@ pub(super) fn columns(view: &SftpTabState, kit: &Kit, tab: &str, layers: &mut Ve
         );
     }
     let mut bulk = row().key("columns-bulk").w_full().gap(6.).px(6.).py(4.);
-    for (label, hide) in [("全选", false), ("全不选", true)] {
+    for (label, hide) in [
+        (t("全选", "Show all"), false),
+        (t("全不选", "Hide all"), true),
+    ] {
         bulk = bulk.child(
             rune_kit::Button::new(label)
                 .variant(rune_kit::ButtonVariant::Outline)
                 .disabled(
-                    COLUMNS
+                    optional_columns()
                         .iter()
                         .all(|(key, _)| view.ui.table.is_column_hidden(key) == hide),
                 )
                 .on_press(move |s: &mut State| {
                     if let Some(v) = s.active_sftp_view_mut() {
-                        for (id, _) in COLUMNS {
+                        for (id, _) in optional_columns() {
                             v.ui.table.set_column_hidden(id, hide);
                         }
                     }
@@ -85,10 +94,11 @@ pub(super) fn columns(view: &SftpTabState, kit: &Kit, tab: &str, layers: &mut Ve
 }
 
 fn columns_button(view: &SftpTabState, kit: &Kit, tab: &str) -> El {
-    let mut button = theme::icon_tool("列显示设置", &icons::SETTINGS).side(theme::TOOL);
-    if view.ui.columns_open {
-        button = button.skin_with(|b| b.fill(theme::selected()).icon(theme::accent()));
-    }
+    let button = toolbar::tool(
+        t("列显示设置", "Choose columns"),
+        &icons::SETTINGS,
+        view.ui.columns_open,
+    );
     Menu::new(settings(tab))
         .open(view.ui.columns_open)
         .trigger(
@@ -124,7 +134,7 @@ fn columns_heading(
         let entries = Rc::clone(items);
         return Checkbox::new(all)
             .indeterminate(selected != 0 && !all)
-            .label("全选可见文件")
+            .label(t("全选可见文件", "Select all visible files"))
             .hide_label()
             .on_toggle(move |s: &mut State| {
                 if let Some(v) = s.active_sftp_view_mut() {
@@ -138,10 +148,10 @@ fn columns_heading(
             .build(kit);
     }
     let label = match id {
-        "name" => "文件名",
-        "size" => "大小",
-        "mode" => "权限",
-        "mtime" => "修改时间",
+        "name" => t("文件名", "Name"),
+        "size" => t("大小", "Size"),
+        "mode" => t("权限", "Permissions"),
+        "mtime" => t("修改时间", "Modified"),
         _ => "",
     };
     let mut header = row()
@@ -151,11 +161,12 @@ fn columns_heading(
         .child(icon(&icons::GRIP, 12.).color(theme::quiet()))
         .child(
             text(label)
-                .font(kit.ty.ui)
+                .font(kit.ty.ui_medium)
                 .color(theme::ink())
                 .min_w(0.)
                 .shrink()
-                .truncate(),
+                .truncate()
+                .help_when_truncated(label),
         );
     if !view.ui.table.sort().is_some_and(|(key, _)| key == id) {
         header = header
@@ -171,7 +182,7 @@ fn data_cell(view: &SftpTabState, kit: &Kit, tab: &str, entry: &RemoteEntry, id:
             let path = entry.full_path.clone();
             Cell::el(
                 Checkbox::new(view.browser.is_selected(&path))
-                    .label(format!("选择 {}", entry.name))
+                    .label(format!("{} {}", t("选择", "Select"), entry.name))
                     .hide_label()
                     .on_toggle(move |s: &mut State| {
                         if let Some(v) = s.active_sftp_view_mut() {
@@ -226,13 +237,13 @@ fn data_cell(view: &SftpTabState, kit: &Kit, tab: &str, entry: &RemoteEntry, id:
 
 pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) -> El {
     let mut kit = kit.clone();
-    kit.c.bg_base = Color::srgb(0x191919);
+    kit.c.bg_base = Color::srgb(0x282b2e);
     kit.metrics.checkbox = Some(CheckboxColors {
         size: 15.,
         radius: 4.,
         fill: theme::green(),
         mark: Color::WHITE,
-        unchecked_border: Some(Color::srgb(0x414141)),
+        unchecked_border: Some(Color::srgb(0x767b80)),
         ..CheckboxColors::kit(&kit)
     });
     let query = if view.ui.searching {
@@ -268,7 +279,7 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
     style.cell_pad = 7.;
     style.font = kit.ty.ui;
     style.mono = theme::ui(11., 400.).mono();
-    style.rule = Color::srgb(0x393939);
+    style.rule = edge();
     style.selected = theme::selected();
     let cell_kit = kit.clone();
     let head_kit = kit.clone();
@@ -284,39 +295,39 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
         move |_, i| Cow::Owned(keys[i].full_path.clone()),
     )
     .key(format!("remote-table-{tab}"))
-    .name("远程文件列表")
+    .name(t("远程文件列表", "Remote files"))
     .column(
-        TableColumn::new("check", "选择")
+        TableColumn::new("check", t("选择", "Select"))
             .width(34.)
             .min(34.)
             .resizable(false),
     )
     .column(
-        TableColumn::new("name", "文件名")
+        TableColumn::new("name", t("文件名", "Name"))
             .flex(1.)
             .min(126.)
             .sortable(),
     )
     .column(
-        TableColumn::new("size", "大小")
+        TableColumn::new("size", t("大小", "Size"))
             .width(88.)
             .min(80.)
             .sortable(),
     )
     .column(
-        TableColumn::new("mode", "权限")
-            .width(100.)
+        TableColumn::new("mode", t("权限", "Permissions"))
+            .width(if is_en() { 124. } else { 100. })
             .min(92.)
             .sortable(),
     )
     .column(
-        TableColumn::new("mtime", "修改时间")
+        TableColumn::new("mtime", t("修改时间", "Modified"))
             .width(135.)
             .min(120.)
             .sortable(),
     )
     .column(
-        TableColumn::new("actions", "操作")
+        TableColumn::new("actions", t("操作", "Actions"))
             .width(40.)
             .min(40.)
             .resizable(false),
@@ -339,7 +350,7 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
     .row(move |_, i, row| {
         let path = rows[i].full_path.clone();
         row.hover_group()
-            .child(theme::rule().fill(Color::srgb(0x303030)))
+            .child(theme::rule().fill(Color::srgb(0x34383b)))
             .on_secondary_press(move |s: &mut State, p, _| {
                 if let Some(v) = s.active_sftp_view_mut() {
                     v.ui.menu_position = Some((p.x, p.y));
@@ -370,16 +381,17 @@ pub(super) fn table(state: &State, view: &SftpTabState, kit: &Kit, tab: &str) ->
         .grow(1.)
         .min_h(0.)
         .clip_rounded(4.)
-        .border(1., Color::srgb(0x383838))
+        .fill(Color::srgb(0x16181a))
+        .border(1., edge())
         .child(table)
         .children((count == 0).then(|| {
             el().pin(Some(0.), Some(HEADER), Some(0.), Some(0.))
                 .center()
                 .child(
                     text(if query.is_empty() {
-                        "暂无文件"
+                        t("暂无文件", "No files")
                     } else {
-                        "没有匹配的文件"
+                        t("没有匹配的文件", "No matching files")
                     })
                     .font(kit.ty.ui)
                     .color(theme::quiet()),

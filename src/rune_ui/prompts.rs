@@ -212,7 +212,7 @@ impl State {
         if self.prompts.front().is_some_and(|p| p.id == id) {
             if let Some(prompt) = self.prompts.pop_front() {
                 prompt.cancel();
-                self.status = "已取消".into();
+                self.status = crate::i18n::t("已取消", "Canceled").into();
             }
         }
     }

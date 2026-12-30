@@ -22,7 +22,10 @@ pub(super) fn preview() -> Jobs {
             0,
             8192,
             2,
-            "无法写入目标目录，请检查目录权限后重试。",
+            t(
+                "无法写入目标目录，请检查目录权限后重试。",
+                "Cannot write to the destination. Check directory permissions and try again.",
+            ),
         ),
         ("config.toml", true, 1024, 1024, 1, ""),
     ]
@@ -52,27 +55,40 @@ fn bar(value: Option<f32>, kit: &Kit) -> El {
         .build(kit)
 }
 
-fn detail(t: &SftpTransferView, kit: &Kit) -> El {
-    let (phase, color) = match t.state {
-        0 => ("中", theme::accent()),
-        1 => ("已完成", theme::quiet()),
-        2 => ("失败", kit.c.danger.fg),
-        _ => ("等待", theme::quiet()),
+fn detail(job: &SftpTransferView, kit: &Kit) -> El {
+    let phase = match (job.is_upload, job.state) {
+        (true, 0) => t("上传中", "Uploading"),
+        (true, 1) => t("上传已完成", "Uploaded"),
+        (true, 2) => t("上传失败", "Upload failed"),
+        (true, _) => t("等待上传", "Upload queued"),
+        (false, 0) => t("下载中", "Downloading"),
+        (false, 1) => t("下载已完成", "Downloaded"),
+        (false, 2) => t("下载失败", "Download failed"),
+        (false, _) => t("等待下载", "Download queued"),
     };
-    let (direction, glyph) = if t.is_upload {
-        ("上传", &icons::UPLOAD)
+    let color = match job.state {
+        0 => theme::accent(),
+        2 => kit.c.danger.fg,
+        _ => theme::quiet(),
+    };
+    let glyph = if job.is_upload {
+        &icons::UPLOAD
     } else {
-        ("下载", &icons::DOWNLOAD)
+        &icons::DOWNLOAD
     };
-    let progress = (t.total > 0).then(|| (t.transferred as f64 / t.total as f64).min(1.));
+    let progress = (job.total > 0).then(|| (job.transferred as f64 / job.total as f64).min(1.));
     let bytes = match progress {
         Some(value) => format!(
             "{} / {}  ·  {}%",
-            format_size(t.transferred),
-            format_size(t.total),
+            format_size(job.transferred),
+            format_size(job.total),
             (value * 100.).floor() as u32
         ),
-        None => format!("已传输 {}", format_size(t.transferred)),
+        None => format!(
+            "{} {}",
+            t("已传输", "Transferred"),
+            format_size(job.transferred)
+        ),
     };
     let mut item = col()
         .w_full()
@@ -80,7 +96,7 @@ fn detail(t: &SftpTransferView, kit: &Kit) -> El {
         .py(6.)
         .px(8.)
         .radius(4.)
-        .fill(Color::srgb(0x202020))
+        .fill(Color::srgb(0x16181a))
         .child(
             row()
                 .w_full()
@@ -88,7 +104,11 @@ fn detail(t: &SftpTransferView, kit: &Kit) -> El {
                 .gap(5.)
                 .child(icon(glyph, 14.).color(color))
                 .child(
-                    text(format!("{direction}{phase}"))
+                    text(phase)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate()
+                        .help_when_truncated(phase)
                         .color(color)
                         .font(kit.ty.ui),
                 )
@@ -104,18 +124,18 @@ fn detail(t: &SftpTransferView, kit: &Kit) -> El {
                 ),
         )
         .child(
-            text(t.name.clone())
+            text(job.name.clone())
                 .w_full()
                 .wrap_anywhere()
                 .font(kit.ty.ui)
                 .color(theme::ink()),
         );
-    if t.state == 0 {
+    if job.state == 0 {
         item = item.child(bar(progress.map(|v| v as f32), kit));
     }
-    if !t.msg.is_empty() {
+    if !job.msg.is_empty() {
         item = item.child(
-            text(t.msg.clone())
+            text(job.msg.clone())
                 .w_full()
                 .wrap_anywhere()
                 .font(theme::ui(11., 400.))
@@ -127,33 +147,34 @@ fn detail(t: &SftpTransferView, kit: &Kit) -> El {
 
 pub(super) fn queue(view: &SftpTabState, kit: &Kit, tab: &str, jobs: &Jobs) -> El {
     let expanded = view.ui.transfers_expanded;
-    let active = jobs.values().filter(|t| t.state == 0).count();
-    let failed = jobs.values().filter(|t| t.state == 2).count();
-    let summary = format!("传输队列 ({})", jobs.len());
+    let active = jobs.values().filter(|job| job.state == 0).count();
+    let failed = jobs.values().filter(|job| job.state == 2).count();
+    let summary = format!("{} ({})", t("传输队列", "Transfers"), jobs.len());
     let mut header = row()
         .w_full()
         .h(TREE_ROW)
         .gap(6.)
         .px(6.)
         .center_y()
-        .fill(Color::srgb(0x212121))
+        .fill(Color::srgb(0x2b2e31))
         .hover_fill(kit.c.hover)
         .role("button")
         .label(if expanded {
-            "收起传输队列"
+            t("收起传输队列", "Collapse transfer queue")
         } else {
-            "展开传输队列"
+            t("展开传输队列", "Expand transfer queue")
         })
         .focusable(true)
         .focus_ring(1., -1., theme::accent())
         .child(arrow(expanded))
         .child(
-            text(summary)
+            text(summary.clone())
                 .font(kit.ty.ui_medium)
                 .color(theme::ink())
                 .min_w(0.)
                 .shrink()
-                .truncate(),
+                .truncate()
+                .help_when_truncated(summary),
         )
         .child(el().grow(1.))
         .on_press(|s: &mut State| {
@@ -163,19 +184,23 @@ pub(super) fn queue(view: &SftpTabState, kit: &Kit, tab: &str, jobs: &Jobs) -> E
         });
     if active > 0 {
         header = header.child(
-            text(format!("{active} 进行中"))
+            text(format!("{active} {}", t("进行中", "active")))
                 .font(kit.ty.ui)
                 .color(theme::accent()),
         );
     }
     if failed > 0 {
         header = header.child(
-            text(format!("{failed} 失败"))
+            text(format!("{failed} {}", t("失败", "failed")))
                 .font(kit.ty.ui)
                 .color(kit.c.danger.fg),
         );
-    } else if active == 0 && jobs.values().all(|t| t.state == 1) {
-        header = header.child(text("全部完成").font(kit.ty.ui).color(theme::quiet()));
+    } else if active == 0 && jobs.values().all(|job| job.state == 1) {
+        header = header.child(
+            text(t("全部完成", "All done"))
+                .font(kit.ty.ui)
+                .color(theme::quiet()),
+        );
     }
     let mut panel = col()
         .key("sftp-transfers")
@@ -185,9 +210,9 @@ pub(super) fn queue(view: &SftpTabState, kit: &Kit, tab: &str, jobs: &Jobs) -> E
         .child(header);
     if expanded {
         let mut ordered: Vec<_> = jobs.iter().collect();
-        ordered.sort_by_key(|(id, t)| {
+        ordered.sort_by_key(|(id, job)| {
             (
-                match t.state {
+                match job.state {
                     0 => 0,
                     2 => 1,
                     _ => 2,
@@ -213,12 +238,12 @@ pub(super) fn queue(view: &SftpTabState, kit: &Kit, tab: &str, jobs: &Jobs) -> E
                 .scroll_bar_styled(theme::scroll_style(kit)),
         );
     } else if active > 0 {
-        let running = jobs.values().filter(|t| t.state == 0);
-        let progress = if running.clone().all(|t| t.total > 0) {
-            let (done, total) = running.fold((0f64, 0f64), |(done, total), t| {
+        let running = jobs.values().filter(|job| job.state == 0);
+        let progress = if running.clone().all(|job| job.total > 0) {
+            let (done, total) = running.fold((0f64, 0f64), |(done, total), job| {
                 (
-                    done + t.transferred.min(t.total) as f64,
-                    total + t.total as f64,
+                    done + job.transferred.min(job.total) as f64,
+                    total + job.total as f64,
                 )
             });
             Some((done / total) as f32)

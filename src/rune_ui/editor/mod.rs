@@ -4,6 +4,7 @@ use super::theme::*;
 use super::*;
 use crate::config::{AuthMethod, PortForward};
 use crate::core::{tunnel, SessionDraft};
+use crate::i18n::{is_en, t};
 use rune::{icon, ScrollSpec};
 use rune_kit::{glyphs, SegmentedControl, Select, SelectAppearance, SelectOption, Switch};
 
@@ -27,6 +28,20 @@ enum Section {
 
 impl Section {
     fn label(self) -> &'static str {
+        match self {
+            Self::Basic => t(self.id(), "General"),
+            Self::Display => t(self.id(), "Display"),
+            Self::Transport => t(self.id(), "Terminal"),
+            Self::Init => t(self.id(), "Startup"),
+            Self::Hops => t(self.id(), "Jump hosts"),
+            Self::Proxy => t(self.id(), "Proxy"),
+            Self::Advanced => t(self.id(), "Forwarding"),
+            Self::Other => t(self.id(), "Other"),
+        }
+    }
+
+    // Keep widget keys and select option IDs independent of the UI language.
+    fn id(self) -> &'static str {
         match self {
             Self::Basic => "基本信息",
             Self::Display => "显示设置",
@@ -206,22 +221,22 @@ impl Editor {
 
     fn compose(&self, store: &ConfigStore) -> Result<Session, String> {
         let mut result = match &self.id {
-            Some(id) => store
-                .get(id)
-                .cloned()
-                .ok_or("这项连接已被移除，请重新选择。")?,
+            Some(id) => store.get(id).cloned().ok_or(t(
+                "这项连接已被移除，请重新选择。",
+                "This connection was removed. Select another one.",
+            ))?,
             None => Session::new_empty(),
         };
         if matches!(self.kind, SessionKind::Ssh | SessionKind::Rdp)
             && self.username.text.trim().is_empty()
         {
-            return Err("请输入登录用户。".into());
+            return Err(t("请输入登录用户。", "Enter a username.").into());
         }
         if self.name.text.trim().is_empty() {
-            return Err("请输入连接名称。".into());
+            return Err(t("请输入连接名称。", "Enter a connection name.").into());
         }
         if !crate::config::validation::is_valid_hostname(self.host.text.trim()) {
-            return Err("请输入有效的主机地址。".into());
+            return Err(t("请输入有效的主机地址。", "Enter a valid host address.").into());
         }
         let port = self
             .port
@@ -230,7 +245,10 @@ impl Editor {
             .parse::<u16>()
             .ok()
             .filter(|p| *p > 0)
-            .ok_or("端口应在 1 到 65535 之间。")?;
+            .ok_or(t(
+                "端口应在 1 到 65535 之间。",
+                "Enter a port from 1 to 65535.",
+            ))?;
         result.kind = self.kind;
         result.remote_display = self.display;
         result.name = self.name.text.trim().to_owned();
@@ -251,7 +269,7 @@ impl Editor {
             result.auth = next;
             if next == AuthMethod::Key && (!self.saved_inline || self.replace_key) {
                 if self.key_path.text.trim().is_empty() {
-                    return Err("请选择私钥文件。".into());
+                    return Err(t("请选择私钥文件。", "Select a private key file.").into());
                 }
                 result.private_key_path = self.key_path.text.trim().to_string();
                 result.private_key_inline = Secret::default();
@@ -263,11 +281,18 @@ impl Editor {
             if self.forwards_changed {
                 result.forwards = self.validated_forwards()?;
             }
-            store
-                .resolve_jump_chain(&result)
-                .map_err(|_| "跳板链有空项、重复项或无效连接，请检查顺序。")?;
+            store.resolve_jump_chain(&result).map_err(|_| {
+                t(
+                    "跳板链有空项、重复项或无效连接，请检查顺序。",
+                    "Check the jump host order for missing, duplicate or invalid connections.",
+                )
+            })?;
         } else if !result.jump_session_id.is_empty() || !result.jump_session_ids.is_empty() {
-            return Err("当前协议不支持 SSH 跳板链。".into());
+            return Err(t(
+                "当前协议不支持 SSH 跳板链。",
+                "This protocol does not support SSH jump hosts.",
+            )
+            .into());
         }
         if !self.secret.text.is_empty()
             && !matches!(
@@ -290,7 +315,11 @@ impl Editor {
                         || url.to_ascii_lowercase().starts_with("https://")
                         || crate::ssh::proxy::resolve(url).is_err()
                     {
-                        return Err("请填写有效的 SOCKS5 或 HTTP 代理地址。".into());
+                        return Err(t(
+                            "请填写有效的 SOCKS5 或 HTTP 代理地址。",
+                            "Enter a valid SOCKS5 or HTTP proxy address.",
+                        )
+                        .into());
                     }
                     result.proxy = url.to_string();
                 }
@@ -298,13 +327,18 @@ impl Editor {
             let mut triggers = Vec::new();
             for rule in &self.rules {
                 if rule.expect.text.trim().is_empty() {
-                    return Err("请填写初始化规则的匹配文本。".into());
+                    return Err(t(
+                        "请填写初始化规则的匹配文本。",
+                        "Enter the text to match in the startup rule.",
+                    )
+                    .into());
                 }
                 let previous = rule.original.and_then(|index| result.triggers.get(index));
                 let response = if rule.reply.text.is_empty() {
-                    previous
-                        .map(|r| r.response.clone())
-                        .ok_or("请填写初始化规则的响应。")?
+                    previous.map(|r| r.response.clone()).ok_or(t(
+                        "请填写初始化规则的响应。",
+                        "Enter a response for the startup rule.",
+                    ))?
                 } else {
                     Secret::new(rule.reply.text.clone())
                 };
@@ -317,18 +351,26 @@ impl Editor {
             }
             result.triggers = triggers;
         } else if !result.proxy.trim().is_empty() {
-            return Err("当前远程桌面不支持该代理，请检查配置。".into());
+            return Err(t(
+                "当前远程桌面不支持该代理，请检查配置。",
+                "This remote desktop connection does not support the configured proxy.",
+            )
+            .into());
         }
         SessionDraft::from_session(&result)
             .validate()
-            .map_err(|_| "请检查主机地址与端口。")?;
+            .map_err(|_| t("请检查主机地址与端口。", "Check the host and port."))?;
         Ok(result)
     }
 
     fn validated_forwards(&self) -> Result<Vec<PortForward>, String> {
         let drafts = self.forwards.iter().map(Forward::draft).collect::<Vec<_>>();
         if drafts.iter().any(|d| d.bind_port.trim().is_empty()) {
-            return Err("请填写监听端口或移除空的转发规则。".into());
+            return Err(t(
+                "请填写监听端口或移除空的转发规则。",
+                "Enter a listening port or remove the empty forwarding rule.",
+            )
+            .into());
         }
         if drafts.iter().any(|d| {
             d.kind == "dynamic"
@@ -339,7 +381,11 @@ impl Editor {
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
         }) {
-            return Err("动态转发仅支持回环地址。".into());
+            return Err(t(
+                "动态转发仅支持回环地址。",
+                "Dynamic forwarding requires a loopback address.",
+            )
+            .into());
         }
         tunnel::validate(&drafts)
     }
@@ -382,7 +428,7 @@ impl State {
                         } else {
                             "local".into()
                         },
-                        name: format!("示例 {}", idx + 1),
+                        name: format!("{} {}", t("示例", "Example"), idx + 1),
                         bind_port: (1080 + idx).to_string(),
                         ..tunnel::blank_draft()
                     })
@@ -429,8 +475,10 @@ impl State {
             return;
         };
         if matches!(item.kind, SessionKind::Serial | SessionKind::Local) {
-            self.manager
-                .show_notice("本地终端与串口使用独立的配置类型。");
+            self.manager.show_notice(t(
+                "本地终端与串口使用独立的配置类型。",
+                "Local terminals and serial ports have separate settings.",
+            ));
             return;
         }
         self.editor = Editor::from_session(&item, &self.store.borrow(), true);
@@ -454,7 +502,14 @@ impl State {
         };
         let id = session.id.clone();
         if self.store.borrow_mut().upsert_and_save(session).is_err() {
-            self.editor.message = Some((false, "无法保存更改，请检查配置目录是否可写。".into()));
+            self.editor.message = Some((
+                false,
+                t(
+                    "无法保存更改，请检查配置目录是否可写。",
+                    "Could not save changes. Check that the configuration folder is writable.",
+                )
+                .into(),
+            ));
             return;
         }
         let new = self.editor.id.is_none();

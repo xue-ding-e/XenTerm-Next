@@ -58,7 +58,7 @@ fn transport(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         kit,
         layer,
         "encoding",
-        "字符编码",
+        t("字符编码", "Encoding"),
         &options,
         Some(&d.encoding),
         |e, id| e.encoding = id.to_string(),
@@ -66,11 +66,20 @@ fn transport(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     col()
         .w_full()
         .gap(16.)
-        .child(labelled("字符编码", false, 76., encoding))
-        .child(hint(kit, "字符编码用于终端输入和输出，下次连接时生效。"))
-        .child(control(kit, "VT100 线条绘制", d.vt100, |e| {
-            e.vt100 = !e.vt100
-        }))
+        .child(labelled(t("字符编码", "Encoding"), false, 76., encoding))
+        .child(hint(
+            kit,
+            t(
+                "字符编码用于终端输入和输出，下次连接时生效。",
+                "Terminal input and output will use this encoding on the next connection.",
+            ),
+        ))
+        .child(control(
+            kit,
+            t("VT100 线条绘制", "VT100 line drawing"),
+            d.vt100,
+            |e| e.vt100 = !e.vt100,
+        ))
 }
 
 fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
@@ -78,10 +87,10 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     let mut body = col()
         .w_full()
         .gap(8.)
-        .child(header(kit, "跳板机"))
+        .child(header(kit, t("跳板机", "Jump hosts")))
         .child(hint(
             kit,
-            "按从外到内的顺序添加跳板机，每一跳使用各自保存的凭据。",
+            t("按从外到内的顺序添加跳板机，每一跳使用各自保存的凭据。", "Add jump hosts in connection order, starting with the first host you reach. Each uses its own saved credentials."),
         ));
     let available = state
         .groups
@@ -92,7 +101,7 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     if d.legacy_hop && !d.hops_changed {
         body = body.child(hint(
             kit,
-            "当前沿用原连接的跳板设置。编辑列表后使用这里指定的顺序。",
+            t("当前沿用原连接的跳板设置。编辑列表后使用这里指定的顺序。", "The saved jump host settings are in use. Editing this list replaces them with the order shown here."),
         ));
     }
     for (index, hop) in d.hops.iter().enumerate() {
@@ -106,7 +115,7 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             kit,
             layer,
             format!("hop-{index}"),
-            "跳板机",
+            t("跳板机", "Jump host"),
             &options,
             (!hop.is_empty()).then_some(hop.as_str()),
             move |e, id| {
@@ -120,7 +129,11 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         };
         let arrows = |up: bool| {
             icon_button(
-                if up { "上移" } else { "下移" },
+                if up {
+                    t("上移", "Move up")
+                } else {
+                    t("下移", "Move down")
+                },
                 if up {
                     &glyphs::CHEVRON_UP
                 } else {
@@ -160,7 +173,7 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
                 .child(arrows(true))
                 .child(arrows(false))
                 .child(
-                    icon_button("移除跳板", &icons::TRASH)
+                    icon_button(t("移除跳板", "Remove jump host"), &icons::TRASH)
                         .on_press(move |s: &mut State| {
                             if index < s.editor.hops.len() {
                                 s.editor.hops.remove(index);
@@ -172,11 +185,17 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         );
     }
     if available.is_empty() {
-        body = body.child(hint(kit, "请先保存一台可用作跳板的 SSH 主机。"));
+        body = body.child(hint(
+            kit,
+            t(
+                "请先保存一台可用作跳板的 SSH 主机。",
+                "Save an SSH connection first to use it as a jump host.",
+            ),
+        ));
     }
     body.child(
         row().w_full().child(
-            tool("添加跳板", &glyphs::PLUS)
+            tool(t("添加跳板", "Add jump host"), &glyphs::PLUS)
                 .disabled(d.hops.len() >= available.len().min(16))
                 .on_press(|s: &mut State| {
                     s.editor.hops.push(String::new());
@@ -188,7 +207,7 @@ fn hops(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     )
 }
 
-fn proxy(state: &State, kit: &Kit) -> El {
+fn proxy(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     let d = &state.editor;
     let stored = d.id.as_ref().is_some_and(|id| {
         state
@@ -198,64 +217,84 @@ fn proxy(state: &State, kit: &Kit) -> El {
             .is_some_and(|s| !s.proxy.is_empty())
     });
     let mut modes = vec![ProxyMode::Inherit, ProxyMode::Replace];
-    let mut labels = vec!["跟随环境", "自定义"];
+    let mut labels = vec![t("跟随环境", "Environment"), t("自定义", "Custom")];
     if stored {
         modes.push(ProxyMode::Keep);
-        labels.push("保留原代理");
+        labels.push(t("保留原代理", "Keep saved"));
     }
     let active = modes.iter().position(|mode| *mode == d.proxy_mode);
-    let mut style = kit.clone();
-    style.metrics.segmented = Some(rune_kit::SegmentedMetrics {
-        height: 32.,
-        padding_x: 9.,
-        radius: 5.,
-        inset: 2.,
-        gap: 1.,
-    });
-    style.c.bg_base = Color::srgb(0x393939);
-    let width = if stored { 252. } else { 152. };
-    let mut selector = SegmentedControl::new(&labels, active)
-        .key("connection-proxy-mode")
-        .label("代理方式")
-        .flat()
-        .width(Some(width))
-        .scrolls(true)
-        .on_pick(move |s: &mut State, i, _| s.editor.proxy_mode = modes[i]);
-    if let Some(i) = active {
-        selector = selector.segment_active_tint(i, Color::srgb(0x393939), ink());
-    }
-    let mut body = col().w_full().gap(16.).child(labelled(
-        "代理方式",
-        false,
-        76.,
+    let pick = move |editor: &mut Editor, index: usize| editor.proxy_mode = modes[index];
+    let selector = if is_en() {
+        super::form::mode_choice(
+            state,
+            kit,
+            layer,
+            "connection-proxy-mode",
+            t("代理方式", "Proxy mode"),
+            &labels,
+            active,
+            pick,
+        )
+    } else {
+        let mut style = kit.clone();
+        style.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+            height: 32.,
+            padding_x: 9.,
+            radius: 5.,
+            inset: 2.,
+            gap: 1.,
+        });
+        style.c.bg_base = Color::srgb(0x393939);
+        let width = if stored { 252. } else { 152. };
+        let mut selector = SegmentedControl::new(&labels, active)
+            .key("connection-proxy-mode")
+            .label(t("代理方式", "Proxy mode"))
+            .flat()
+            .width(Some(width))
+            .scrolls(true)
+            .on_pick(move |s: &mut State, i, _| pick(&mut s.editor, i));
+        if let Some(i) = active {
+            selector = selector.segment_active_tint(i, Color::srgb(0x393939), ink());
+        }
         selector
             .build(&style)
             .h(32.)
             .w_full()
             .max_w(width)
             .radius(5.)
-            .fill(Color::srgb(0x151515)),
-    ));
+            .fill(Color::srgb(0x151515))
+    };
+    let mut body =
+        col()
+            .w_full()
+            .gap(16.)
+            .child(labelled(t("代理方式", "Proxy mode"), false, 76., selector));
     let note = match d.proxy_mode {
         ProxyMode::Replace => {
             body = body.child(labelled(
-                "代理地址",
+                t("代理地址", "Proxy URL"),
                 true,
                 76.,
                 input(
                     kit,
                     "connection-proxy",
-                    "代理地址",
+                    t("代理地址", "Proxy URL"),
                     "socks5://127.0.0.1:1080",
                     |e| &mut e.proxy,
                     &d.proxy,
                     true,
                 ),
             ));
-            "支持 SOCKS5、SOCKS5H 和 HTTP CONNECT。代理地址及认证信息会隐藏。"
+            t("支持 SOCKS5、SOCKS5H 和 HTTP CONNECT。代理地址及认证信息会隐藏。", "Supports SOCKS5, SOCKS5H and HTTP CONNECT. The proxy address and credentials are hidden.")
         }
-        ProxyMode::Keep => "沿用已保存的代理地址和认证信息。选择自定义可替换原代理。",
-        ProxyMode::Inherit => "优先读取 ALL_PROXY，其次读取 all_proxy。两者都未设置时直连。",
+        ProxyMode::Keep => t(
+            "沿用已保存的代理地址和认证信息。选择自定义可替换原代理。",
+            "Use the saved proxy address and credentials. Choose Custom to replace them.",
+        ),
+        ProxyMode::Inherit => t(
+            "优先读取 ALL_PROXY，其次读取 all_proxy。两者都未设置时直连。",
+            "Uses ALL_PROXY first, then all_proxy. Connects directly if neither is set.",
+        ),
     };
     body = body.child(
         col()
@@ -267,7 +306,10 @@ fn proxy(state: &State, kit: &Kit) -> El {
     );
     if stored && d.proxy_mode == ProxyMode::Inherit {
         body = body.child(crate::rune_ui::prompts::view::warning(
-            "保存后将清除这条连接原有的代理设置。",
+            t(
+                "保存后将清除这条连接原有的代理设置。",
+                "Saving will clear the saved proxy settings for this connection.",
+            ),
             false,
             kit,
         ));
@@ -293,17 +335,17 @@ fn init(state: &State, kit: &Kit) -> El {
     let mut body = col()
         .w_full()
         .gap(10.)
-        .child(header(kit, "初始化规则"))
+        .child(header(kit, t("初始化规则", "Startup rules")))
         .child(hint(
             kit,
-            "终端输出匹配时自动发送响应。请仅为可信主机配置规则。",
+            t("终端输出匹配时自动发送响应。请仅为可信主机配置规则。", "Send a response automatically when terminal output matches. Only set up rules for trusted hosts."),
         ));
     for (i, rule) in d.rules.iter().enumerate() {
         let expect = input(
             kit,
             format!("expect-{i}"),
-            "匹配文本",
-            "等待出现的文本",
+            t("匹配文本", "Match"),
+            t("等待出现的文本", "Text to wait for"),
             move |e| &mut e.rules[i].expect,
             &rule.expect,
             false,
@@ -311,11 +353,11 @@ fn init(state: &State, kit: &Kit) -> El {
         let reply = input(
             kit,
             format!("reply-{i}"),
-            "响应内容",
+            t("响应内容", "Response"),
             if rule.original.is_some() {
-                "留空保留原响应"
+                t("留空保留原响应", "Blank keeps reply")
             } else {
-                "输入响应内容"
+                t("输入响应内容", "Enter response")
             },
             move |e| &mut e.rules[i].reply,
             &rule.reply,
@@ -333,39 +375,50 @@ fn init(state: &State, kit: &Kit) -> El {
                         .w_full()
                         .items_center()
                         .child(
-                            text(format!("规则 {}", i + 1))
+                            text(format!("{} {}", t("规则", "Rule"), i + 1))
                                 .font(kit.ty.ui_medium)
                                 .color(ink()),
                         )
                         .child(el().grow(1.))
                         .child(
-                            icon_button("移除规则", &icons::TRASH)
+                            icon_button(t("移除规则", "Remove rule"), &icons::TRASH)
                                 .on_press(move |s: &mut State| {
                                     s.editor.rules.remove(i);
                                 })
                                 .build(kit),
                         ),
                 )
-                .child(labelled("匹配文本", true, 74., expect))
-                .child(labelled("响应内容", rule.original.is_none(), 74., reply))
+                .child(labelled(t("匹配文本", "Match"), true, 74., expect))
+                .child(labelled(
+                    t("响应内容", "Response"),
+                    rule.original.is_none(),
+                    74.,
+                    reply,
+                ))
                 .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(12.)
-                        .h(24.)
-                        .child(rule_switch(kit, "发送回车", rule.enter, move |e| {
-                            e.rules[i].enter = !e.rules[i].enter
-                        }))
-                        .child(rule_switch(kit, "重复匹配", rule.repeat, move |e| {
-                            e.rules[i].repeat = !e.rules[i].repeat
-                        })),
+                    (if is_en() {
+                        col().w_full().gap(8.)
+                    } else {
+                        row().w_full().items_center().gap(12.).h(24.)
+                    })
+                    .child(rule_switch(
+                        kit,
+                        t("发送回车", "Send Enter"),
+                        rule.enter,
+                        move |e| e.rules[i].enter = !e.rules[i].enter,
+                    ))
+                    .child(rule_switch(
+                        kit,
+                        t("重复匹配", "Repeat"),
+                        rule.repeat,
+                        move |e| e.rules[i].repeat = !e.rules[i].repeat,
+                    )),
                 ),
         );
     }
     body.child(
         row().child(
-            tool("添加规则", &glyphs::PLUS)
+            tool(t("添加规则", "Add rule"), &glyphs::PLUS)
                 .on_press(|s: &mut State| {
                     s.editor.rules.push(LoginRule {
                         enter: true,
@@ -384,10 +437,10 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         .key("forward-list")
         .w_full()
         .gap(10.)
-        .child(header(kit, "端口转发"))
+        .child(header(kit, t("端口转发", "Port forwarding")))
         .child(hint(
             kit,
-            "规则随 SSH 连接启动。动态转发仅监听本机回环地址。",
+            t("规则随 SSH 连接启动。动态转发仅监听本机回环地址。", "Rules start with the SSH connection. Dynamic forwarding listens only on the local loopback interface."),
         ));
     for (i, f) in d.forwards.iter().enumerate() {
         let kind = choice(
@@ -395,11 +448,11 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             kit,
             layer,
             format!("tunnel-mode-{i}"),
-            "转发类型",
+            t("转发类型", "Forwarding type"),
             &[
-                SelectOption::new("local", "本地转发"),
-                SelectOption::new("remote", "远程转发"),
-                SelectOption::new("dynamic", "动态 SOCKS5"),
+                SelectOption::new("local", t("本地转发", "Local")),
+                SelectOption::new("remote", t("远程转发", "Remote")),
+                SelectOption::new("dynamic", t("动态 SOCKS5", "SOCKS5")),
             ],
             Some(&f.kind),
             move |e, id| {
@@ -438,15 +491,15 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
                     .w_full()
                     .gap(6.)
                     .items_center()
-                    .child(el().w(124.).child(kind))
+                    .child(el().w(if is_en() { 104. } else { 124. }).child(kind))
                     .child(el().grow(1.).min_w(0.).child(field(
                         "name",
-                        "名称",
+                        t("名称", "Name"),
                         |f| &mut f.name,
                         &f.name,
                     )))
                     .child(
-                        icon_button("移除转发", &icons::TRASH)
+                        icon_button(t("移除转发", "Remove forwarding rule"), &icons::TRASH)
                             .on_press(move |s: &mut State| {
                                 s.editor.forwards.remove(i);
                                 s.editor.forwards_changed = true;
@@ -469,12 +522,19 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
                             .items_center()
                             .child(text("127.0.0.1").font(kit.ty.ui).color(quiet()))
                     } else {
-                        field("bind", "监听地址", |f| &mut f.bind, &f.bind)
+                        field(
+                            "bind",
+                            t("监听地址", "Bind address"),
+                            |f| &mut f.bind,
+                            &f.bind,
+                        )
                     }))
-                    .child(
-                        el().w(88.)
-                            .child(field("port", "监听端口", |f| &mut f.port, &f.port)),
-                    ),
+                    .child(el().w(if is_en() { 98. } else { 88. }).child(field(
+                        "port",
+                        t("监听端口", "Bind port"),
+                        |f| &mut f.port,
+                        &f.port,
+                    ))),
             );
         if f.kind != "dynamic" {
             card = card.child(
@@ -483,13 +543,13 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
                     .gap(6.)
                     .child(el().grow(1.).min_w(0.).child(field(
                         "destination",
-                        "目标地址",
+                        t("目标地址", "Target host"),
                         |f| &mut f.destination,
                         &f.destination,
                     )))
-                    .child(el().w(88.).child(field(
+                    .child(el().w(if is_en() { 98. } else { 88. }).child(field(
                         "target-port",
-                        "目标端口",
+                        t("目标端口", "Target port"),
                         |f| &mut f.destination_port,
                         &f.destination_port,
                     ))),
@@ -499,7 +559,7 @@ pub(super) fn forwards(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     }
     body.child(
         row().child(
-            tool("添加转发", &glyphs::PLUS)
+            tool(t("添加转发", "Add forwarding rule"), &glyphs::PLUS)
                 .on_press(|s: &mut State| {
                     s.editor.forwards.push(tunnel::blank_draft().into());
                     s.editor.forwards_changed = true;
@@ -523,11 +583,11 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         kit,
         layer,
         "view-mode",
-        "显示模式",
+        t("显示模式", "View mode"),
         &[
-            SelectOption::new("fit", "适应窗口"),
-            SelectOption::new("original", "原始比例"),
-            SelectOption::new("crop", "填充裁剪"),
+            SelectOption::new("fit", t("适应窗口", "Fit to window")),
+            SelectOption::new("original", t("原始比例", "Actual size")),
+            SelectOption::new("crop", t("填充裁剪", "Fill and crop")),
         ],
         Some(mode),
         |e, id| {
@@ -541,10 +601,13 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
     let mut body = col()
         .w_full()
         .gap(20.)
-        .child(labelled("显示模式", false, 78., select))
-        .child(control(kit, "只读模式", d.display.read_only, |e| {
-            e.display.read_only = !e.display.read_only
-        }));
+        .child(labelled(t("显示模式", "View mode"), false, 78., select))
+        .child(control(
+            kit,
+            t("只读模式", "Read only"),
+            d.display.read_only,
+            |e| e.display.read_only = !e.display.read_only,
+        ));
     if d.kind == SessionKind::Rdp {
         let resolution = format!("{}×{}", d.display.width, d.display.height);
         let modes = [
@@ -565,7 +628,7 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             kit,
             layer,
             "rdp-resolution",
-            "桌面分辨率",
+            t("桌面分辨率", "Desktop resolution"),
             &choices,
             Some(&resolution),
             |e, id| {
@@ -587,7 +650,7 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             kit,
             layer,
             "rdp-scale",
-            "远程缩放",
+            t("远程缩放", "Scale"),
             &choices,
             Some(&scale),
             |e, id| {
@@ -596,8 +659,8 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
                 }
             },
         );
-        body=body.child(labelled("分辨率",false,78.,select)).child(labelled("远程缩放",false,78.,choose_scale))
-            .child(hint(kit,"使用网络级身份验证。请输入与服务器证书匹配的主机名，登录用户可使用“域名\\用户名”。"));
+        body=body.child(labelled(t("分辨率", "Resolution"),false,78.,select)).child(labelled(t("远程缩放", "Scale"),false,78.,choose_scale))
+            .child(hint(kit,t("使用网络级身份验证。请输入与服务器证书匹配的主机名，登录用户可使用“域名\\用户名”。", "Network Level Authentication is enabled. Enter a hostname that matches the server certificate. You can sign in as DOMAIN\\username.")));
     }
     if d.kind == SessionKind::Vnc {
         let encoding = match d.display.encoding {
@@ -611,9 +674,9 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             kit,
             layer,
             "vnc-encoding",
-            "编码偏好",
+            t("编码偏好", "Encoding"),
             &[
-                SelectOption::new("auto", "自动协商"),
+                SelectOption::new("auto", t("自动协商", "Automatic")),
                 SelectOption::new("tight", "Tight"),
                 SelectOption::new("zrle", "ZRLE"),
                 SelectOption::new("raw", "Raw"),
@@ -629,18 +692,21 @@ fn display(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             },
         );
         body = body
-            .child(control(kit, "共享连接", d.display.shared, |e| {
+            .child(control(kit, t("共享连接", "Shared session"), d.display.shared, |e| {
                 e.display.shared = !e.display.shared
             }))
-            .child(labelled("编码偏好", false, 78., select))
+            .child(labelled(t("编码偏好", "Encoding"), false, 78., select))
             .child(hint(
                 kit,
-                "共享连接允许其他客户端同时访问桌面。关闭后，服务器可能断开其他客户端。",
+                t("共享连接允许其他客户端同时访问桌面。关闭后，服务器可能断开其他客户端。", "Allow other clients to access the desktop at the same time. Turning this off may disconnect them."),
             ));
     }
     body.child(hint(
         kit,
-        "只读模式会阻止向远程桌面发送键盘、鼠标和剪贴板内容。",
+        t(
+            "只读模式会阻止向远程桌面发送键盘、鼠标和剪贴板内容。",
+            "Read-only mode blocks keyboard, mouse and clipboard input to the remote desktop.",
+        ),
     ))
 }
 
@@ -650,7 +716,7 @@ pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
         Section::Display => display(state, kit, layer),
         Section::Transport => transport(state, kit, layer),
         Section::Hops => hops(state, kit, layer),
-        Section::Proxy => proxy(state, kit),
+        Section::Proxy => proxy(state, kit, layer),
         Section::Init => init(state, kit),
         Section::Advanced => forwards(state, kit, layer),
         Section::Other => col()
@@ -658,13 +724,13 @@ pub(super) fn content(state: &State, kit: &Kit, layer: &mut Vec<El>) -> El {
             .gap(14.)
             .child(control(
                 kit,
-                "启用 Shell 集成",
+                t("启用 Shell 集成", "Shell integration"),
                 state.editor.integration,
                 |e| e.integration = !e.integration,
             ))
             .child(hint(
                 kit,
-                "支持的 Shell 可提供工作目录等提示。若服务器限制初始化命令，可禁用此项。",
+                t("支持的 Shell 可提供工作目录等提示。若服务器限制初始化命令，可禁用此项。", "Supported shells can report the working directory. Turn this off if the server restricts startup commands."),
             )),
     }
 }
