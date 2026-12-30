@@ -92,6 +92,20 @@ python3 -B tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /
 
 脚本点击连接按钮，输入 `ls`、`pwd` 和连续字符，再按方向键、退格和 Ctrl+U。它将原生窗口放大到 1040 × 690 逻辑像素，再请求缩至低于最小尺寸，核对每行实际绘制的光标边框与输入字符的占位。每档记录 12 个画面。原生测试由行首提示符测量相对位移，Rune 离屏测试则用终端视口及 VT 行列计算绝对坐标，两者分别报告。
 
+### 分屏与焦点
+
+进入已连接的 SSH、Telnet 或本机终端后，使用工具栏、终端右键菜单或快捷键创建分屏。Windows 和 Linux 用 Ctrl+2 向右切分、Ctrl+3 向下切分，macOS 用 Cmd+2 和 Cmd+3。运行中的全屏程序启用鼠标报告时，右键仍交给该程序。串口和远程桌面不开放重复 PTY。
+
+每个窗格单独创建 PTY，有独立的终端历史、命令草稿、查找、字号和 SFTP 目录。通过点击或 Ctrl+Tab 切换。拖动分隔条调整比例，双击分隔条恢复均分。用放大按钮暂时查看单个窗格。Ctrl+Shift+W 关闭当前窗格，Ctrl+W 保留给 Shell。连接中心仍按原配置定位，不添加用于分屏的虚假连接。批量命令确认时每个目标只显示一个具体窗格，改变目标或重连后需要重新核对。
+
+新窗格沿用已验证的目标、代理和跳板链。额外的 PTY 不重复启动保存的转发，也不重放登录自动响应。关闭原窗格不会自动把其监听端口移交给其他窗格。需要恢复转发时在隧道页明确点击连接。
+
+在前述安装了 Paramiko 的隔离环境中运行原生输入检查。
+
+```sh
+python3 -B tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /tmp/rune-panes --panes
+```
+
 ### 原生 RDP 窗口
 
 沿用 Linux 原生窗口环境，另装 Debian 12 的 `freerdp2-shadow-x11`、`winpr-utils`、`openssl` 和 `python3-tk`。先在容器内编译与主程序同一提交的辅助程序，两者放在同一目录。测试时容器只保留回环网络，使用独立的可写临时目录，不挂载宿主显示器和用户配置。

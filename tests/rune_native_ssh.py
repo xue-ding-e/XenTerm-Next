@@ -46,11 +46,12 @@ def loopback(profile, env, trace):
                     peer.kill()
 
 
-def caret(image, scale, cell):
+def caret(image, scale, cell, *, panes=False):
     # Crop out title controls and status bar. Require a full cursor border,
     # not just any pixel of the accent colour.
-    left, top = round(310 * scale), round(45 * scale)
-    area = image.crop((left, top, image.width - round(33 * scale), round(340 * scale)))
+    left, top = round((33 if panes else 310) * scale), round(45 * scale)
+    bottom = image.height - round(32 * scale) if panes else round(340 * scale)
+    area = image.crop((left, top, image.width - round(33 * scale), bottom))
     colors = area.split()
     mask = None
     for channel, expected in zip(colors, (232, 75, 82)):

@@ -160,7 +160,7 @@ def check(args, scale):
         server = wm = app = None
         log = target / (name + ".log")
         with log.open("wb") as trace, ExitStack() as resources:
-            if args.ssh:
+            if args.ssh or args.panes:
                 from rune_native_ssh import loopback
                 resources.enter_context(loopback(profile, env, trace))
             if args.rdp:
@@ -224,7 +224,7 @@ def check(args, scale):
                     require(not delta.crop(box).getbbox(), "First-frame glyphs changed")
                 result = dict(scale=scale, requested=[320, 240], hints=declared,
                               client=geometry(), screen=image_file.name)
-                if args.tree or args.ssh or args.rdp:
+                if args.tree or args.ssh or args.rdp or args.panes:
                     client = Client(env, win, scale, trace, [server, wm, app])
                 if args.tree:
                     from rune_native_tree import exercise
@@ -235,6 +235,9 @@ def check(args, scale):
                 if args.rdp:
                     from rune_native_rdp import verify
                     result["rdp"] = verify(client, target, proof)
+                if args.panes:
+                    from rune_native_panes import exercise
+                    result["panes"] = exercise(client, target)
                 return result
             finally:
                 for process in (app, wm):
@@ -252,6 +255,8 @@ def main():
                       help="Drive the native SSH grid with xdotool and a private Paramiko peer")
     mode.add_argument("--rdp", action="store_true",
                       help="Check strict TLS, NLA and RDP input on a second private Xvfb")
+    mode.add_argument("--panes", action="store_true",
+                      help="Split, resize and refocus real SSH PTYs in the private display")
     args = parser.parse_args()
     results = []
     for scale in (1., 1.25, 1.5, 2.):
