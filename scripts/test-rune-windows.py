@@ -136,7 +136,8 @@ def run_checks(args, output, data):
     # binary just because it happens to have the newest timestamp in deps/.
     built = execute("compile", ["cargo", "+" + args.toolchain, "test", "--locked",
         "--offline", "--features", FEATURES, "--bin", "xenterm", "--test",
-        "remote_desktop_loopback", "--no-run", "--message-format=json-render-diagnostics"],
+        "remote_desktop_loopback", "--test", "sftp_browser_state",
+        "--no-run", "--message-format=json-render-diagnostics"],
         timeout=3600)
     tests = {}
     for line in built.splitlines():
@@ -166,6 +167,7 @@ def run_checks(args, output, data):
         "--manifest-path", "tools/rdp-client/Cargo.toml", "--", "--test-threads=1"],
         rust=True, timeout=3600, environment_override=helper_env)
     execute("unit", [exe, "--test-threads=1"], rust=True, timeout=900)
+    execute("sftp-browser", [tests["sftp_browser_state"], "--test-threads=1"], rust=True)
     execute("profile-readers", [exe, *one, PROFILE_TEST], rust=True, exact=1)
     execute("visual", [exe, "--ignored", "--nocapture", "--test-threads=1",
                         "rune_ui::visual::"], rust=True)
@@ -191,6 +193,11 @@ def run_checks(args, output, data):
     if args.linux_vnc:
         vnc = execute("linux-x11vnc", [sys.executable, "-B", "-u",
             ROOT / "tests" / "rune_linux_vnc_e2e.py", "--test-exe", exe], rust=True, exact=1)
+        if args.linux_ssh:
+            for hops in (1, 2):
+                vnc += "\n" + execute(f"linux-x11vnc-ssh-{hops}", [sys.executable, "-B", "-u",
+                    ROOT / "tests" / "rune_linux_vnc_e2e.py", "--test-exe", exe,
+                    "--ssh-hops", str(hops)], rust=True, exact=1)
     execute("telnet", [exe, *one, TELNET_TEST], rust=True, exact=1)
     data["loopback_scenes"] = append_loopback_views(visual, ssh + "\n" + vnc)
     require("headless CLI/MCP requires --data-dir" in subprocess.run(

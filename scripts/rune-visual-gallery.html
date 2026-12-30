@@ -107,6 +107,12 @@ footer { border-top:1px solid var(--edge); padding:6px 12px; gap:4px 16px; font-
 "use strict";
 const scenes = /*__RUNE_SCENES__*/ [];
 const groups = {
+  "实测窗口下限": {
+    minimum:"700 × 500 · 100%", "minimum-scaled":"700 × 500 · 125%",
+    "minimum-english":"英文布局", "minimum-scrolled":"连接表向右滚动", "minimum-collapsed":"手动收起分组",
+    "minimum-editor":"新建 SSH", "minimum-workspace":"双标签与文件面板",
+    "editor-native":"原生参考尺寸 · 700 × 840", "editor-native-jumps":"跳板机定位", "editor-native-proxy":"代理设置定位"
+  },
   "连接中心": {
     "manager-console-hover":"控制台悬停", settings:"语言设置",
     manager:"连接中心", compact:"紧凑窗口", narrow:"窄窗口", all:"全部连接", empty:"空列表",
@@ -136,10 +142,15 @@ const groups = {
     "ssh-e2e-reconnected":"断线重连", "sftp-e2e-queue":"SFTP 同名保护与取消", "vnc-e2e-raw":"VNC 回环测试帧"
   },
   "OpenSSH 与 Bash": {
+    "ssh-e2e-linux-minimum":"最小窗口 · 中文输入", "ssh-e2e-linux-docks":"最小窗口 · 切换面板",
     "ssh-e2e-linux":"Linux 连接与资源监控", "ssh-e2e-linux-ime":"中文输入",
     "ssh-e2e-linux-resize":"调整窗口与长行", "ssh-e2e-linux-log":"6,000 行中文输出"
   },
   "Linux 虚拟桌面": {
+    "vnc-e2e-ssh-1-login":"单跳 · 临时登录", "vnc-e2e-ssh-1-linux":"单跳 · 桌面",
+    "vnc-e2e-ssh-1-click":"单跳 · 点击", "vnc-e2e-ssh-1-enter":"单跳 · 回车",
+    "vnc-e2e-ssh-2-login":"双跳 · 临时登录", "vnc-e2e-ssh-2-linux":"双跳 · 桌面",
+    "vnc-e2e-ssh-2-click":"双跳 · 点击", "vnc-e2e-ssh-2-enter":"双跳 · 回车",
     "vnc-e2e-login":"VNC 临时登录框",
     "vnc-e2e-linux":"VNC 密码登录", "vnc-e2e-click":"远端收到点击", "vnc-e2e-enter":"远端收到回车"
   },

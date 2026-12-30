@@ -7,12 +7,16 @@ XenTerm Rune · Windows x64 内部测试版
 
 建议先点顶部的控制台图标，打开 CMD 或 PowerShell，确认键盘输入。
 选择设置中的简体中文或 English 可切换界面语言。
+窗口下限为 700 × 500 逻辑点，125% 缩放下客户区约为 875 × 625 像素。
+最窄时可拖动表格底部滑块查看其他列，左右两端保留选择框和操作按钮。
+在 SSH 表单中点击左侧项目可定位到对应设置，滚动时底部按钮保持可见。
 使用测试 SSH 主机检查长行、中文输入、切换标签和缩放后的光标。
 Ctrl+=、Ctrl+- 和 Ctrl+0 调整或还原单个标签的终端字号。Ctrl+F 在当前终端查找。
 文件面板的链条图标用于跟随终端目录，传输测试请使用专用目录。
 每个标签的命令草稿互相独立。请先在测试配置中确认 MCP 权限。
 VNC 服务端要求认证时，未保存密码的会话会弹出仅供本次连接使用的输入框。
-RDP 要求系统信任服务器证书。VNC 支持显式 SOCKS5、SOCKS5H 和 HTTP CONNECT 代理。VNC 经 SSH 跳板的配置会被明确阻止直连。RDP 仍要求系统信任服务器证书且暂不支持代理或跳板。
+VNC 可以使用显式 SOCKS5、SOCKS5H、HTTP CONNECT 代理或 1 到 16 个 SSH 跳板。
+代理和跳板不能同时启用。跳板失败时会停止连接。RDP 要求系统信任服务器证书，暂不支持代理或跳板。
 请勿把正式配置目录复制进测试包。
 
 在解压目录打开 PowerShell 可核对版本或指定单独的测试配置目录。
@@ -29,5 +33,9 @@ XenTerm Rune · Windows x64 internal preview
 Extract the entire ZIP into a writable folder. Keep the two executables together.
 Run Start-Rune-Preview.cmd for a separate, initially empty test profile.
 Choose Settings → English. This unsigned debug build has no automatic updates.
+The smallest window is 700 by 500 logical points. Scroll the centre of the
+table horizontally to see more columns. The selection and actions stay pinned.
+VNC supports an explicit SOCKS5, SOCKS5H or HTTP CONNECT proxy or up to 16
+SSH jump hosts. RDP requires a trusted certificate and a direct connection.
 Use only test endpoints and files. Include the version and display scaling in
 feedback. Redact private data and never send credentials or profile files.
