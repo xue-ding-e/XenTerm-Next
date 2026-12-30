@@ -802,11 +802,12 @@ impl ConfigStore {
         fs::create_dir_all(&config_dir)
             .with_context(|| format!("failed to create config dir {}", config_dir.display()))?;
 
-        if has_explicit_data_dir() {
-            Self::preflight_explicit_profile(&config_dir)?;
-        }
-        let legacy_backup =
-            legacy_data_dir().filter(|dir| !has_explicit_data_dir() && dir != &config_dir);
+        let explicit = has_explicit_data_dir();
+        let legacy_backup = if explicit {
+            None
+        } else {
+            legacy_data_dir().filter(|dir| dir != &config_dir)
+        };
         if let Some(ref legacy) = legacy_backup {
             restore_user_backup_if_needed(&config_dir, legacy)?;
         }
@@ -819,6 +820,13 @@ impl ConfigStore {
         // legacy decryption, pending credential recovery, and a consistent load.
         // It is released before migration saving (which acquires its own guard).
         let ordered = Self::save_lock().lock().unwrap_or_else(|p| p.into_inner());
+        // A second reader (e.g. a tunnel owner checking MCP permission)
+        // can create or remove SQLite's WAL during the private snapshot.
+        // Order admission with other loads and saves in this process. Keep
+        // it before the file guard: a rejected profile must stay untouched.
+        if explicit {
+            Self::preflight_explicit_profile(&config_dir)?;
+        }
         let profile_io = profile_io::ProfileIoGuard::acquire(&path)?;
         // The master key: OS keychain when installed, key file when portable
         // or when the platform has no usable keyring (see resolve_master_key).

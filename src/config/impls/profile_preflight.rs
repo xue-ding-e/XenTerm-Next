@@ -189,6 +189,40 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an isolated process because the profile is pinned at startup"]
+    fn simultaneous_mcp_and_tunnel_loads_keep_the_profile_readable() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut args = vec![
+            "xenterm".to_owned(),
+            "--data-dir".to_owned(),
+            directory.path().to_string_lossy().into_owned(),
+        ];
+        crate::config::configure_profile(&mut args).unwrap();
+        let mut store = ConfigStore::load().unwrap();
+        store.set_mcp_enabled(true);
+        store.save_all().unwrap();
+
+        // One MCP server can re-read its permissions both on a new request
+        // and on each active tunnel's periodic revocation check. No external
+        // writer participates. Opening SQLite may still create/remove its WAL.
+        for allowed in [true, false] {
+            store.set_mcp_enabled(allowed);
+            store.save().unwrap();
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        start.wait();
+                        for _ in 0..12 {
+                            assert_eq!(ConfigStore::load().unwrap().mcp_enabled(), allowed);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
     fn preview_checks_key_only_profiles_without_changing_ordinary_admission() {
         let directory = tempfile::tempdir().unwrap();
         let key = directory.path().join("secret.key");
