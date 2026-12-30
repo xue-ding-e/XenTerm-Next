@@ -1,0 +1,447 @@
+//! An actual SSH connection through Rune's production App and AppHandle.
+//! The window is an offscreen runtime. The separate Python peer only binds
+//! loopback and accepts a generated one-use token, never an OS account.
+use super::*;
+use rune::render::{Gpu, Offscreen, Renderer, OFFSCREEN_FORMAT};
+use rune::{Env, Runtime};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+
+const ID: &str = "rune-ssh-fixture";
+const PROMPT: &str = "demo@rune-lab:~$ ";
+
+struct Peer(Child);
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_peer(directory: &std::path::Path) -> (Peer, Session) {
+    for name in ["ALL_PROXY", "all_proxy"] {
+        assert!(
+            std::env::var_os(name).is_none_or(|v| v.is_empty()),
+            "unset proxy variables on the test process before the loopback test"
+        );
+    }
+    let mut command =
+        Command::new(std::env::var_os("XT_TEST_PYTHON").unwrap_or_else(|| "python".into()));
+    command
+        .args(["-B", "-u"])
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/rune_ssh_fixture.py"
+        ))
+        .current_dir(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut peer = Peer(command.spawn().expect("Python with Paramiko is required"));
+    let secret = uuid::Uuid::new_v4().to_string();
+    writeln!(peer.0.stdin.take().unwrap(), "{secret}").unwrap();
+    let mut line = String::new();
+    BufReader::new(peer.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let (port, kind, key): (u16, String, String) =
+        serde_json::from_str(&line).expect("fixture endpoint");
+    assert_eq!(kind, "ssh-rsa");
+    std::fs::write(
+        directory.join("known_hosts"),
+        format!("127.0.0.1:{port} {kind} {key}\n"),
+    )
+    .unwrap();
+    let mut s = Session::new_empty();
+    s.id = ID.into();
+    s.name = "SSH · Loopback".into();
+    s.host = "127.0.0.1".into();
+    s.user = "demo".into();
+    s.port = port;
+    s.password = Secret::new(secret);
+    s.disable_shell_integration = true;
+    (peer, s)
+}
+
+fn until(rt: &mut Runtime<State>, step: &str, predicate: impl Fn(&State) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline {
+        rt.frame(1. / 60.);
+        if predicate(&rt.state) {
+            rt.frame(1. / 60.);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let screen = rt
+        .state
+        .terminal_screens
+        .get(ID)
+        .map(|s| (s.cursor_col, s.cursor_row));
+    let tail = rt.state.terminal_outputs.get(ID).map(|s| {
+        s.chars()
+            .rev()
+            .take(180)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>()
+    });
+    panic!(
+        "timeout {step}: status={:?}, focused={}, cursor={screen:?}, prompts={}, tail={tail:?}",
+        rt.state.status,
+        rt.state.layout.terminal_focus,
+        rt.state.prompts.len()
+    );
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+}
+
+fn type_keys(rt: &mut Runtime<State>, value: &str) {
+    for c in value.chars() {
+        rt.key(KeyEvent::from(Key::Text(c.to_string())));
+    }
+}
+
+fn enter(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent::from(Key::Enter));
+}
+
+fn line_is(s: &State, suffix: &str) -> bool {
+    let Some(screen) = s.terminal_screens.get(ID) else {
+        return false;
+    };
+    if screen.cursor_row < 0 {
+        return false;
+    }
+    let Some(buf) = s.term_buffers.get(ID) else {
+        return false;
+    };
+    buf.lock()
+        .unwrap()
+        .displayed_text
+        .get(screen.cursor_row as usize)
+        .is_some_and(|line| line == format!("{PROMPT}{suffix}").trim_end())
+}
+
+fn element(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing element {key}"))
+        .rect
+}
+
+fn screenshot(
+    rt: &mut Runtime<State>,
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    dir: &std::path::Path,
+    name: &str,
+    expected_column: usize,
+) {
+    let scale = rt.env().scale;
+    let (vw, vh) = rt.viewport();
+    let (w, h) = ((vw * scale).round() as u32, (vh * scale).round() as u32);
+    let [x, y, _, _] = element(rt, "terminal-surface");
+    let [cx, cy, cw, ch] = element(rt, "terminal-caret");
+    let screen = &rt.state.terminal_screens[ID];
+    assert_eq!(screen.cursor_col, expected_column as i32);
+    let pitch = TerminalMetrics::for_store(&rt.state.store.borrow(), scale);
+    let px = ((x + expected_column as f32 * pitch.width) * scale).round() as i32;
+    let py = ((y + screen.cursor_row as f32 * pitch.height) * scale).round() as i32;
+    assert!((cx * scale - px as f32).abs() < 1. && (cy * scale - py as f32).abs() < 1.);
+    assert!((cw - pitch.width).abs() < 0.02 && (ch - pitch.height).abs() < 0.02);
+    let target = Offscreen::new(&gpu.device, w, h);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, rt);
+    let rgba = target.read(&gpu.device);
+    image::save_buffer(
+        dir.join(format!("{name}.png")),
+        &rgba,
+        w,
+        h,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    let [ix, iy, iw, ih] = rt
+        .ime_area()
+        .expect("IME follows the focused terminal caret");
+    assert!(
+        (ix - cx).abs() < 1. && (iy - cy).abs() < 1. && iw <= cw + 1. && ih <= ch + 1.,
+        "IME anchor [{ix},{iy},{iw},{ih}] vs caret [{cx},{cy},{cw},{ch}]"
+    );
+    // A caret rectangle alone cannot prove the output is present. Check the
+    // actual pixels in the prompt as well as the last echoed input cell.
+    for column in [
+        0usize,
+        3,
+        PROMPT.len() - 2,
+        expected_column
+            - if expected_column == PROMPT.len() {
+                2
+            } else {
+                1
+            },
+    ] {
+        let x0 = ((x + column as f32 * pitch.width) * scale).round() as u32;
+        let x1 = ((x + (column + 1) as f32 * pitch.width) * scale).round() as u32;
+        let y0 = py as u32;
+        let y1 = (py as f32 + ch * scale).round() as u32;
+        assert!(
+            (y0..y1).any(|row| (x0..x1).any(|col| {
+                let p = ((row * w + col) * 4) as usize;
+                rgba[p..p + 3].iter().copied().max().unwrap() > 110
+            })),
+            "{name}: output missing at column {column}"
+        );
+    }
+    let mut edges = vec![];
+    for y in (py - 3).max(0)..(py + (ch * scale) as i32 + 4).min(h as i32) {
+        for x in (px - 16).max(0)..(px + (cw * scale) as i32 + 16).min(w as i32) {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            let [r, g, b] = [rgba[i], rgba[i + 1], rgba[i + 2]];
+            if r.abs_diff(232) < 5 && g.abs_diff(75) < 5 && b.abs_diff(82) < 5 {
+                edges.push((x, y));
+            }
+        }
+    }
+    let left = edges.iter().map(|p| p.0).min().expect("visible GPU caret");
+    let top = edges.iter().map(|p| p.1).min().unwrap();
+    eprintln!("SSH frame {name} {w}x{h} scale={scale}, VT col={expected_column}, expected=({px},{py}), painted=({left},{top})");
+    assert!((left - px).abs() <= 1 && (top - py).abs() <= 1);
+}
+
+#[test]
+#[ignore = "process-isolated, requires Python Paramiko and a headless GPU"]
+fn real_ssh_pty_cursor_and_resize() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    let mut args = vec![
+        "xenterm".to_owned(),
+        "--data-dir".to_owned(),
+        directory.path().to_string_lossy().into_owned(),
+    ];
+    crate::config::configure_profile(&mut args).unwrap();
+    assert!(crate::config::has_explicit_data_dir());
+    let (_peer, s) = start_peer(directory.path());
+    let mut store = ConfigStore::load().unwrap();
+    assert!(store.sessions().is_empty());
+    store.upsert_and_save(s).unwrap();
+    drop(store);
+    let out = std::path::PathBuf::from(
+        std::env::var_os("XT_VISUAL_DIR").unwrap_or_else(|| "target/visual".into()),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    let gpu = Gpu::test_headless().expect("GPU");
+    // Glyph atlas uploads are incremental. The renderer, like the window,
+    // must survive subsequent frames, including changes in display scale.
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let app = build_app(ConfigStore::load().unwrap()).unwrap();
+    let mut rt = app.headless_runtime((1608., 928.), Env::new(true, 1.25));
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+        rt.settle_all();
+    }
+    click(&mut rt, &format!("connect-{ID}"));
+    until(&mut rt, "shell prompt", |s| line_is(s, ""));
+    assert!(rt.state.session_aux[ID].connected);
+    assert!(
+        rt.state.layout.terminal_focus,
+        "connect action should focus the PTY without another click"
+    );
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-prompt",
+        PROMPT.len(),
+    );
+    click(&mut rt, "terminal-surface");
+    assert!(rt.state.layout.terminal_focus);
+
+    type_keys(&mut rt, "ls");
+    enter(&mut rt);
+    until(&mut rt, "ANSI directory output", |s| {
+        s.terminal_outputs[ID].contains("fixture.txt") && line_is(s, "")
+    });
+    type_keys(&mut rt, "pwd");
+    until(&mut rt, "echo pwd", |s| line_is(s, "pwd"));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-ls",
+        PROMPT.len() + 3,
+    );
+    assert!(rt.state.terminal_screens[ID]
+        .spans
+        .iter()
+        .any(|r| r.bold && r.text == "pwd"));
+    rt.key(KeyEvent::from(Key::Left));
+    until(&mut rt, "cursor left", |s| {
+        s.terminal_screens[ID].cursor_col as usize == PROMPT.len() + 2
+    });
+    rt.key(KeyEvent::from(Key::Right));
+    until(&mut rt, "cursor right", |s| {
+        s.terminal_screens[ID].cursor_col as usize == PROMPT.len() + 3
+    });
+    enter(&mut rt);
+    until(&mut rt, "pwd output", |s| {
+        s.terminal_outputs[ID].contains("/home/demo") && line_is(s, "")
+    });
+    let before = element(&rt, "terminal-surface");
+    rt.ime(Ime::Preedit("zhong".into(), None, vec![]));
+    rt.frame(1. / 60.);
+    assert!(rt.find("ime-preview").is_some());
+    assert_eq!(before, element(&rt, "terminal-surface"));
+    rt.ime(Ime::Commit("中文".into()));
+    until(&mut rt, "CJK echo", |s| line_is(s, "中文"));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-utf8",
+        PROMPT.len() + 4,
+    );
+    rt.key(KeyEvent::from(Key::Backspace));
+    until(&mut rt, "CJK erase", |s| line_is(s, "中"));
+    rt.key(KeyEvent::from(Key::Backspace));
+    until(&mut rt, "empty input", |s| line_is(s, ""));
+    type_keys(&mut rt, "alt");
+    enter(&mut rt);
+    until(&mut rt, "alternate screen", |s| {
+        s.terminal_screens[ID].is_alt && s.terminal_screens[ID].cursor_row < 0
+    });
+    assert!(rt.find("terminal-caret").is_none());
+    rt.key(KeyEvent::from(Key::Left));
+    until(&mut rt, "application cursor mode", |s| {
+        s.terminal_outputs[ID].contains("app-arrow-ok") && line_is(s, "")
+    });
+    until(&mut rt, "SFTP directory", |s| {
+        s.sftp_views[ID]
+            .entries
+            .iter()
+            .any(|e| e.name == "fixture.txt")
+    });
+
+    for (i, (size, scale)) in [
+        ((1420., 820.), 1.),
+        ((1573., 866.), 1.25),
+        ((1280., 742.), 1.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rt.set_viewport(size, scale);
+        for _ in 0..4 {
+            rt.frame(1. / 60.);
+        }
+        let [_, _, width, height] = element(&rt, "terminal-surface");
+        let metrics = TerminalMetrics::for_store(&rt.state.store.borrow(), scale);
+        let (cols, rows) = metrics.viewport(width, height);
+        assert_eq!(rt.state.terminal_sizes[ID], (cols, rows));
+        let expected = format!("PTY {cols}x{rows}");
+        type_keys(&mut rt, "size");
+        enter(&mut rt);
+        until(&mut rt, "PTY resize acknowledged", |s| {
+            s.terminal_outputs[ID].contains(&expected) && line_is(s, "")
+        });
+        let value = "x".repeat((cols as usize).saturating_sub(PROMPT.len() + 2));
+        type_keys(&mut rt, &value);
+        until(&mut rt, "long input", |s| line_is(s, &value));
+        screenshot(
+            &mut rt,
+            &gpu,
+            &mut renderer,
+            &out,
+            &format!("ssh-e2e-right-{i}"),
+            PROMPT.len() + value.len(),
+        );
+        enter(&mut rt);
+        until(&mut rt, "new prompt", |s| line_is(s, ""));
+    }
+    type_keys(&mut rt, "exit");
+    enter(&mut rt);
+    until(&mut rt, "disconnect", |s| {
+        s.layout.disconnected.contains_key(ID)
+    });
+    assert!(rt.find("disconnected").is_some());
+    assert!(!rt.state.handles.contains_key(ID));
+    assert!(!rt.state.sftp_handles.contains_key(ID));
+    assert!(rt.state.open_tabs.iter().any(|id| id == ID));
+    click(&mut rt, "reconnect-terminal");
+    until(&mut rt, "fresh prompt on reconnect", |s| {
+        s.session_aux.get(ID).is_some_and(|a| a.connected) && line_is(s, "")
+    });
+    assert!(rt.state.layout.terminal_focus);
+    type_keys(&mut rt, "pwd");
+    until(&mut rt, "input after reconnect", |s| line_is(s, "pwd"));
+    screenshot(
+        &mut rt,
+        &gpu,
+        &mut renderer,
+        &out,
+        "ssh-e2e-reconnected",
+        PROMPT.len() + 3,
+    );
+    click(&mut rt, "close-current-terminal");
+    until(&mut rt, "return to manager", |s| {
+        s.workspace == Workspace::Manager && s.open_tabs.is_empty()
+    });
+    eprintln!("SSH reconnect and close: OK");
+    #[cfg(windows)]
+    check_local_console(&mut rt);
+}
+
+#[cfg(windows)]
+fn check_local_console(rt: &mut Runtime<State>) {
+    // Drive the local console menu through the same Rune hit targets. Child
+    // runs inside ConPTY without creating or using a desktop window.
+    click(rt, "menu-terminals-trigger");
+    for _ in 0..12 {
+        rt.frame(1. / 60.);
+    }
+    let item = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.path.contains("menu-terminals")
+                && (e.text.as_deref() == Some("CMD") || e.label.as_deref() == Some("CMD"))
+        })
+        .expect("CMD in Console menu");
+    let [x, y, w, h] = item.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    let id = "system:cmd";
+    until(rt, "Windows command prompt", |s| {
+        s.selected.as_deref() == Some(id)
+            && s.session_aux.get(id).is_some_and(|a| a.connected)
+            && s.terminal_outputs.get(id).is_some_and(|v| v.contains('>'))
+    });
+    assert!(rt.state.layout.terminal_focus);
+    type_keys(rt, "echo RUNE^_LOCAL^_OK");
+    enter(rt);
+    until(rt, "ConPTY echo", |s| {
+        s.terminal_outputs[id].contains("RUNE_LOCAL_OK")
+    });
+    type_keys(rt, "exit");
+    enter(rt);
+    until(rt, "ConPTY exit", |s| !s.handles.contains_key(id));
+    click(rt, "close-current-terminal");
+    assert_eq!(rt.state.workspace, Workspace::Manager);
+    eprintln!("Console UI → Windows ConPTY → CMD echo / exit: OK");
+}

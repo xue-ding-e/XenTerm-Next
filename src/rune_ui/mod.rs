@@ -21,6 +21,8 @@ mod viewer;
 mod workspace;
 
 #[cfg(test)]
+mod ssh_e2e;
+#[cfg(test)]
 mod visual;
 use manager::{BrowseScope, Manager};
 use theme::workbench_kit;
