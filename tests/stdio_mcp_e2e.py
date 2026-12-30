@@ -8,7 +8,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
-import selectors
+import queue
 import socket
 import sqlite3
 import subprocess
@@ -55,16 +55,28 @@ def main():
         log = root / 'stderr.log'
         with log.open('w') as stderr:
             process = subprocess.Popen([str(args.exe.resolve()), '--data-dir', str(profile), 'mcp', 'serve'],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
-        selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True,
+                encoding='utf-8', env=env)
+        # WinSock select cannot watch anonymous subprocess pipes. A single
+        # reader also sees lines already buffered in Python's TextIOWrapper.
+        lines = queue.Queue()
+        def read_replies():
+            try:
+                for line in process.stdout:
+                    lines.put(line)
+            finally:
+                lines.put(None)
+        reader = threading.Thread(target=read_replies, daemon=True)
+        reader.start()
         def send(request):
             process.stdin.write(json.dumps(request) + '\n')
             process.stdin.flush()
         def exchange(request):
             send(request)
-            assert selector.select(timeout=10), 'stdio response deadline exceeded'
-            line = process.stdout.readline()
+            try:
+                line = lines.get(timeout=10)
+            except queue.Empty as error:
+                raise AssertionError('stdio response deadline exceeded') from error
             assert line, 'stdio exited before responding: ' + log.read_text()
             response = json.loads(line)
             assert response.get('jsonrpc') == '2.0' and response.get('id') == request['id']
@@ -125,7 +137,9 @@ def main():
                 process.kill()
                 process.wait()
                 raise AssertionError('stdio EOF did not shut down')
-            selector.close()
+            reader.join(timeout=2)
+            assert not reader.is_alive(), 'stdio reader did not observe EOF'
+            process.stdout.close()
         assert process.returncode == 0, log.read_text()
         assert 'synthetic-stdio-secret' not in log.read_text()
         print('PASS: server remains responsive after timeouts, exits on EOF, and never logs credentials')

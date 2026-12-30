@@ -140,11 +140,17 @@ def assert_closed(url):
     while True:
         # A closed listener can leave accepted TCP streams in TIME_WAIT. A
         # non-reuse bind would confuse that with a live listener on Windows/Linux.
+        # On Windows an explicit refusal may take longer than 200 ms. Keep
+        # the original overall deadline and require a refusal, never a timeout.
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, 'listener still accepts connections after release/exit'
         try:
-            with socket.create_connection((address.hostname, address.port), timeout=.2):
+            with socket.create_connection((address.hostname, address.port), timeout=remaining):
                 pass
         except ConnectionRefusedError:
             return
+        except TimeoutError as error:
+            raise AssertionError('no explicit connection refusal before deadline') from error
         assert time.monotonic() < deadline, 'listener still accepts connections after release/exit'
         time.sleep(.05)
 
