@@ -526,6 +526,7 @@ pub(super) fn connections(
     let keys = Rc::clone(&rows);
     let headings = Rc::clone(&rows);
     let context = Rc::clone(&rows);
+    let can_open = state.table_activation();
     let descending = state
         .connection_table
         .sort()
@@ -682,7 +683,11 @@ pub(super) fn connections(
                 s.connection_table.clear_sort();
             }
         })
-        .on_open(|s: &mut State, id, tx| s.open_focused(id, tx))
+        .on_open(move |s: &mut State, id, tx| {
+            if can_open(id, tx) {
+                s.open_focused(id, tx);
+            }
+        })
         .on_select(|s, _, _| s.sync_selection())
         .on_reorder(|s, _, _, _| s.persist_columns())
         .on_column_resize_end(|s, _, _| s.persist_columns())

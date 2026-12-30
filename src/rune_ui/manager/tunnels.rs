@@ -381,6 +381,7 @@ pub(super) fn table(state: &State, kit: &Kit, height: f32) -> El {
     let count = entries.len();
     let keys = entries.clone();
     let open = entries.clone();
+    let can_open = state.table_activation();
     let mut surface_kit = kit.clone();
     surface_kit.c.bg_base = Color::srgb(0x080808);
     let k = kit.clone();
@@ -447,7 +448,10 @@ pub(super) fn table(state: &State, kit: &Kit, height: f32) -> El {
             .resizable(false),
     )
     .cell(move |s, i, c| render_cell(s, &k, &entries[i], c))
-    .on_open(move |s, id, _| {
+    .on_open(move |s, id, tx| {
+        if !can_open(id, tx) {
+            return;
+        }
         if let Some(item) = open.iter().find(|r| r.id() == id) {
             s.edit_tunnel(item);
         }

@@ -282,9 +282,8 @@ fn escape_and_empty_table_space_clear_only_the_row_selection() {
     assert_only(&mut rt, "", "tree-folder-group-Lab");
 }
 
-#[test]
 #[cfg(feature = "remote-desktop")]
-fn only_a_real_double_click_can_open_the_login_after_escape() {
+fn login_fixture() -> Runtime<State> {
     let mut state = duplicates();
     // An RDP session without credentials stops at the login dialog. This
     // verifies the open action without attempting any socket connection.
@@ -296,7 +295,13 @@ fn only_a_real_double_click_can_open_the_login_after_escape() {
     }
     state.refresh();
     state.set_protocol(ProtocolPage::Rdp);
-    let mut rt = layout(state, (1650., 1050.), 1.25);
+    layout(state, (1650., 1050.), 1.25)
+}
+
+#[test]
+#[cfg(feature = "remote-desktop")]
+fn only_a_real_double_click_can_open_the_login_after_escape() {
+    let mut rt = login_fixture();
     pick(&mut rt, "recent", "demo-0");
     rt.key(KeyEvent::from(Key::Escape));
     frames(&mut rt);
@@ -316,6 +321,89 @@ fn only_a_real_double_click_can_open_the_login_after_escape() {
         "second click should open the login"
     );
     assert!(rt.state.desktop_handles.is_empty());
+}
+
+#[test]
+#[cfg(feature = "remote-desktop")]
+fn table_escape_also_breaks_the_double_click_pair() {
+    let mut rt = login_fixture();
+    path_click(&mut rt, "/rows/demo-0/", "/name");
+    rt.key(KeyEvent::from(Key::Escape));
+    frames(&mut rt);
+    assert!(rt.state.connection_table.cursor().is_none());
+    path_click(&mut rt, "/rows/demo-0/", "/name");
+    assert!(
+        rt.state.desktop_login.is_none(),
+        "Escape did not break the table click pair"
+    );
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0"));
+    for _ in 0..65 {
+        rt.frame(1. / 60.);
+    }
+    path_click(&mut rt, "/rows/demo-0/", "/name");
+    path_click(&mut rt, "/rows/demo-0/", "/name");
+    assert!(
+        rt.state.desktop_login.is_some(),
+        "table double click should open login"
+    );
+    assert!(rt.state.desktop_handles.is_empty());
+}
+
+#[cfg(feature = "remote-desktop")]
+#[test]
+fn enter_and_the_connect_button_do_not_require_a_double_click() {
+    let mut rt = login_fixture();
+    path_click(&mut rt, "/rows/demo-0/", "/name");
+    assert!(rt.state.desktop_login.is_none());
+    rt.key(KeyEvent::from(Key::Enter));
+    frames(&mut rt);
+    assert!(rt.state.desktop_login.is_some());
+    assert!(rt.state.desktop_handles.is_empty());
+
+    let mut rt = login_fixture();
+    click(&mut rt, "connect-demo-0");
+    assert!(rt.state.desktop_login.is_some());
+    assert!(rt.state.desktop_handles.is_empty());
+}
+
+#[test]
+fn a_tunnel_rule_resolves_to_one_owner_and_an_interrupted_double_click_stays_closed() {
+    let mut state = duplicates();
+    {
+        let mut store = state.store.borrow_mut();
+        for port in [1080, 1081] {
+            store.cache.sessions[0]
+                .forwards
+                .push(crate::config::PortForward {
+                    name: format!("Local SOCKS {port}"),
+                    kind: "dynamic".into(),
+                    bind_addr: "127.0.0.1".into(),
+                    bind_port: port,
+                    host: String::new(),
+                    host_port: 0,
+                });
+        }
+    }
+    state.refresh();
+    state.set_protocol(ProtocolPage::Forward);
+    let mut rt = layout(state, (1650., 1050.), 1.25);
+    pick(&mut rt, "recent", "demo-0");
+    assert_only(&mut rt, "/branch-recent/", "tree-item-demo-0");
+    path_click(&mut rt, "/rows/demo-0:forward:1/", "/name");
+    assert_only(&mut rt, "/branch-group-Lab/", "tree-item-demo-0");
+    rt.key(KeyEvent::from(Key::Escape));
+    frames(&mut rt);
+    assert_only(&mut rt, "", "tree-all");
+    path_click(&mut rt, "/rows/demo-0:forward:1/", "/name");
+    assert!(rt.find("tunnel-editor").is_none());
+    assert_eq!(rt.state.connection_table.cursor(), Some("demo-0:forward:1"));
+    let [x, y, w, h] = bounds(&rt, "tunnels-table-frame");
+    click_at(&mut rt, x + w * 0.6, y + h * 0.75);
+    assert_only(&mut rt, "", "tree-all");
+    path_click(&mut rt, "/rows/demo-0:forward:0/", "/name");
+    path_click(&mut rt, "/rows/demo-0:forward:0/", "/name");
+    assert!(rt.find("tunnel-editor").is_some());
+    assert!(rt.state.open_tabs.is_empty());
 }
 
 #[test]

@@ -101,6 +101,19 @@ impl<'a> Highlight<'a> {
 }
 
 impl State {
+    /// Rune calls on_select before on_open for the second pointer press.
+    /// Capture the cursor from the preceding render so that an intervening
+    /// Escape, filter change or clear cannot be mistaken for a double click.
+    /// Enter and accessibility activation have no pointer click count.
+    pub(super) fn table_activation(&self) -> impl Fn(&str, &Tx) -> bool + 'static {
+        let cursor = self
+            .connection_table
+            .cursor()
+            .filter(|id| self.connection_table.is_selected(id))
+            .map(str::to_owned);
+        move |id, tx| tx.press_clicks() == 0 || cursor.as_deref() == Some(id)
+    }
+
     pub(super) fn has_row_selection(&self) -> bool {
         !self.manager.checked.is_empty()
             || self.connection_table.selected_len() != 0
