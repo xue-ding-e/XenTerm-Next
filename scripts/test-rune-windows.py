@@ -1,0 +1,183 @@
+"""Verify a built Rune Windows preview without opening a native window.
+
+Use the same Cargo cache/toolchain as build-rune-preview.ps1. The Rust UI tests
+use the production App with headless events and GPU rendering. Python suites
+exercise the actual preview executable, using only local temporary profiles.
+"""
+import argparse
+import csv
+import hashlib
+from importlib.metadata import version
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGET = ROOT / "target"
+BIN = TARGET / "rune-preview" / "debug"
+FEATURES = "rune-ui,remote-mcp,remote-desktop"
+PROFILE_TEST = "config::config::profile_preflight::tests::simultaneous_mcp_and_tunnel_loads_keep_the_profile_readable"
+SSH_TEST = "rune_ui::ssh_e2e::real_ssh_pty_cursor_and_resize"
+VNC_TEST = "rune_ui::vnc_e2e::vnc_raw_pixels_and_input"
+SUITES = (
+    "ssh_stack", "ssh_jump_chain", "ssh_proxy", "cli_exec", "stdio_mcp",
+    "dynamic_tunnel", "config_import", "config_export", "migration_preview",
+    "migration_modes", "access_policy", "execution_log", "remote_mcp",
+    "dynamic_tunnel_http",
+)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True, cwd=ROOT).strip()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def environment():
+    # Never inherit a profile, a route or an option disabling Python asserts.
+    env = {k: v for k, v in os.environ.items() if k.upper() not in {
+        "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "XENTERM_DATA_DIR",
+        "MEATSHELL_DATA_DIR", "PYTHONOPTIMIZE", "XT_VERSION",
+    }}
+    env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
+               XT_TEST_PYTHON=sys.executable, NO_PROXY="127.0.0.1,localhost,::1")
+    return env
+
+
+def run_checks(args, output, data):
+    env = environment()
+    binary = BIN / "xenterm.exe"
+    files = {name: digest(BIN / name) for name in ("xenterm.exe", "xenterm-rdp.exe")}
+    data["sha256"] = files
+    data["sdk"] = {name: version(name) for name in ("paramiko", "mcp", "cryptography")}
+    if args.check_debug:
+        for name, value in files.items():
+            require(digest(TARGET / "debug" / name) == value, "Outdated debug output: " + name)
+    build = subprocess.check_output([binary, "--version"], cwd=ROOT, env=env,
+                                    text=True, timeout=15).strip()
+    data["build"] = build
+    require(build.startswith("xenterm xt-dev-" + data["commit"][:7] + "-T"),
+            "Rebuild the Rune preview at the current commit before running tests.")
+    print(build, flush=True)
+
+    def execute(label, command, timeout=240, rust=False, exact=None):
+        log = output / (label + ".log")
+        stage = {"name": label, "log": log.name}
+        data["stages"].append(stage)
+        print("Running " + label, flush=True)
+        start = time.monotonic()
+        try:
+            with log.open("wb") as stream:
+                result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream,
+                                        stderr=subprocess.STDOUT, timeout=timeout)
+            stage["exit"] = result.returncode
+            require(result.returncode == 0, f"{label} failed, see {log}")
+            text = log.read_text(encoding="utf-8", errors="replace")
+            if rust:
+                totals = re.findall(r"test result: ok\. (\d+) passed; 0 failed; (\d+) ignored", text)
+                require(totals, "No Rust summary in " + str(log))
+                passed, ignored = map(int, totals[-1])
+                stage.update(passed=passed, ignored=ignored)
+                require(passed > 0 and (exact is None or passed == exact),
+                        f"Unexpected executed test count in {log}")
+            return text
+        finally:
+            stage["seconds"] = round(time.monotonic() - start, 2)
+
+    # Read executable names from this Cargo invocation. Never pick an old test
+    # binary just because it happens to have the newest timestamp in deps/.
+    built = execute("compile", ["cargo", "+" + args.toolchain, "test", "--locked",
+        "--offline", "--features", FEATURES, "--bin", "xenterm", "--test",
+        "remote_desktop_loopback", "--no-run", "--message-format=json-render-diagnostics"],
+        timeout=3600)
+    tests = {}
+    for line in built.splitlines():
+        if line.startswith('{"reason":"compiler-artifact"'):
+            item = json.loads(line)
+            if item["profile"]["test"] and item.get("executable"):
+                tests[item["target"]["name"]] = item["executable"]
+    exe = tests["xenterm"]
+    temp = TARGET / "rune-e2e-temp"
+    temp.mkdir(exist_ok=True)
+    visual = output / "visual"
+    visual.mkdir()
+    env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp), XT_VISUAL_DIR=str(visual))
+    with tempfile.TemporaryDirectory(dir=temp) as folder:
+        info = json.loads(execute("profile", [binary, "--data-dir", folder, "--config-info"]))
+        require(info["session_count"] == 0 and Path(folder).samefile(info["data_dir"])
+                and binary.samefile(info["executable"]) and build == "xenterm " + info["version"],
+                "Unexpected profile, binary or version")
+    one = ["--ignored", "--exact", "--nocapture", "--test-threads=1"]
+    execute("unit", [exe, "--test-threads=1"], rust=True, timeout=900)
+    execute("profile-readers", [exe, *one, PROFILE_TEST], rust=True, exact=1)
+    execute("visual", [exe, "--ignored", "--nocapture", "--test-threads=1",
+                        "rune_ui::visual::"], rust=True)
+    data["scenes"] = len(json.loads((visual / "scenes.json").read_text(encoding="utf-8")))
+    with (visual / "caret-metrics.csv").open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+        data["glyph_samples"] = len(rows)
+        data["max_glyph_delta_px"] = max(abs(float(r["centre_delta"])) for r in rows)
+    execute("desktop-worker", [tests["remote_desktop_loopback"], "--test-threads=1"], rust=True)
+    ssh = execute("ssh-and-sftp", [exe, *one, SSH_TEST], rust=True, exact=1)
+    frames = re.findall(r"expected=\((\d+),(\d+)\), painted=\((\d+),(\d+)\)", ssh)
+    require(frames, "Missing SSH pixel measurements")
+    data["ssh_frames"] = len(frames)
+    data["max_caret_delta_px"] = [
+        max(abs(int(f[i]) - int(f[i + 2])) for f in frames) for i in (0, 1)
+    ]
+    execute("vnc", [exe, *one, VNC_TEST], rust=True, exact=1)
+    require("headless CLI/MCP requires --data-dir" in subprocess.run(
+        [binary, "--config-info"], cwd=ROOT, env=env, capture_output=True,
+        timeout=15, text=True).stderr, "Expected an explicit-profile-only Rune binary")
+
+    def suite(name, suffix="", *extra):
+        execute(name + suffix, [sys.executable, "-B", "-u",
+            ROOT / "tests" / (name + "_e2e.py"), "--exe", binary, *extra])
+
+    for name in SUITES:
+        suite(name)
+    suite("ssh_jump_chain", "-stage-timeouts", "--stage-timeouts")
+    suite("remote_mcp", "-november", "--protocol-version", "2025-11-25")
+    require(files == {name: digest(BIN / name) for name in files}, "Preview changed during tests")
+    require(git("rev-parse", "HEAD") == data["commit"], "Git HEAD changed during tests")
+    require(not git("status", "--porcelain"), "Worktree changed during tests")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--toolchain", default="1.99.1-x86_64-pc-windows-msvc")
+    parser.add_argument("--check-debug", action="store_true", help="verify both mirrored executables")
+    args = parser.parse_args()
+    require(os.name == "nt" and sys.version_info >= (3, 11), "Windows and Python 3.11+ required")
+    require(not git("status", "--porcelain"), "Use a clean checkout for commit-bound evidence")
+    commit = git("rev-parse", "HEAD")
+    root = TARGET / "rune-checks"
+    root.mkdir(exist_ok=True)
+    output = Path(tempfile.mkdtemp(dir=root, prefix=commit[:7] + "-"))
+    print(output, flush=True)
+    data = dict(commit=commit, tree=git("rev-parse", "HEAD^{tree}"), features=FEATURES,
+                toolchain=args.toolchain, status="failed", stages=[])
+    try:
+        run_checks(args, output, data)
+        data["status"] = "passed"
+    finally:
+        report = output / "report.json"
+        report.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(data["status"], report, flush=True)
+
+
+if __name__ == "__main__":
+    main()
