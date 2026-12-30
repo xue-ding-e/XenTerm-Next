@@ -42,10 +42,10 @@ fn compatibility_warnings(value: &serde_json::Value) -> Result<Vec<ImportWarning
     let legacy = [
         ("session_log", "Legacy session logging preferences were not applied; this XenTerm version does not implement them."),
         ("allow_secret_reveal", "Saved-credential reveal is disabled for imported sessions. Enable it explicitly in the local GUI to allow subsequent reveal clicks."),
-        ("rdp_domain", "Legacy RDP domain settings were not applied; this XenTerm version does not implement RDP."),
-        ("rdp_width", "Legacy RDP width settings were not applied; this XenTerm version does not implement RDP."),
-        ("rdp_height", "Legacy RDP height settings were not applied; this XenTerm version does not implement RDP."),
-        ("rdp_fullscreen", "Legacy RDP fullscreen settings were not applied; this XenTerm version does not implement RDP."),
+        ("rdp_domain", "Legacy RDP domain settings were not imported. Review this connection in the RDP editor."),
+        ("rdp_width", "Legacy RDP width settings were not imported. Review this connection in the RDP editor."),
+        ("rdp_height", "Legacy RDP height settings were not imported. Review this connection in the RDP editor."),
+        ("rdp_fullscreen", "Legacy RDP fullscreen settings were not imported. Review this connection in the RDP editor."),
     ];
     let mut supported: HashSet<String> = serde_json::to_value(Session::new_empty())?
         .as_object()

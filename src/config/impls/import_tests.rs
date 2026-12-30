@@ -884,7 +884,7 @@ fn nested_unknown_fields_and_global_settings_warn_without_echoing_private_names_
 
 #[test]
 fn unsupported_transports_reject_the_whole_batch_without_echoing_values() {
-    for kind in ["rdp", "SYNTHETIC_PRIVATE_KIND"] {
+    for kind in ["unsupported-protocol", "SYNTHETIC_PRIVATE_KIND"] {
         let mut unsupported = serde_json::to_value(session("unsupported")).unwrap();
         unsupported["kind"] = serde_json::json!(kind);
         let raw = serde_json::json!({"sessions": [session("valid"), unsupported]}).to_string();
