@@ -282,7 +282,17 @@ fn native_history_ring_eviction_keeps_consecutive_rows_and_view_anchor() {
     for part in bytes.chunks(32 * 1024) {
         b.ingest(part);
     }
-    assert_eq!(b.history_len(), MAX_HISTORY);
+    // libghostty prunes scrollback in pages, so the retained row count lands
+    // just under the configured line budget instead of landing on it exactly.
+    let retained = b.history_len();
+    assert!(
+        retained <= MAX_HISTORY,
+        "scrollback stays within the line budget: {retained}"
+    );
+    assert!(
+        retained + MAX_HISTORY / 10 >= MAX_HISTORY,
+        "scrollback keeps the bulk of the line budget: {retained}"
+    );
     let mut first = None;
     for (index, line) in b.history_lines().enumerate() {
         let number = line.0[..6].parse::<usize>().unwrap();

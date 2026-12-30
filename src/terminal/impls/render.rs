@@ -11,7 +11,16 @@ pub(crate) fn cell_prefix(chars: &[char]) -> Vec<usize> {
     let mut prefix = Vec::with_capacity(chars.len() + 1);
     let (mut index, mut column) = (0, 0);
     while index < codepoints.len() {
-        let (consumed, width) = rio_vt::grapheme_lut::cluster_width(&codepoints[index..]);
+        // The same grapheme segmentation and width table the terminal core
+        // uses when it lays the row out (mode 2027).
+        let mut width: u8 = 0;
+        let consumed = unsafe {
+            ghostty_vt::ffi::ghostty_unicode_grapheme_width(
+                codepoints[index..].as_ptr(),
+                codepoints.len() - index,
+                &raw mut width,
+            )
+        };
         let consumed = consumed.max(1).min(codepoints.len() - index);
         prefix.extend(std::iter::repeat_n(column, consumed));
         index += consumed;

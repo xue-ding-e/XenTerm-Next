@@ -4,7 +4,7 @@ use crate::terminal::{
     MAX_HISTORY, TerminalEngine, MouseProtocolMode,
 };
 
-// Rio owns the grid and its scrollback; history is read lazily by the frontend.
+// libghostty-vt owns the grid and its scrollback; history is read lazily by the frontend.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TerminalQuery {

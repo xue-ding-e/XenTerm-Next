@@ -275,9 +275,9 @@ cd XenTerm-Next-beta-8819e2ec132760047209e9dcff7341c5f8a15f94-linux-x86_64
 验证证据：[Rust 1.99.1 Linux 桌面 CI](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39570649230/job/119123663957)、[1.88 失败](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39698435848)、[1.92 失败](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39709879675)、[1.93 失败](https://github.com/xue-ding-e/XenTerm-Next/actions/runs/39711092025)。
 
 
-包的 Rust 1.88 声明是按特性划分的基础门槛，不表示所有特性和平台均支持 Rust 1.88：
+包的 Rust 1.96 声明是按特性划分的基础门槛，不表示所有特性和平台仅支持 Rust 1.96：
 
-- Linux 无界面：已验证 Rust 1.88，使用 `--locked --no-default-features --features headless`。
+- Linux 无界面：声明的最低版本为 Rust 1.96，由 `ghostty-vt`（libghostty-vt）绑定决定——其发布版声明 `rust-version = 1.96`。Linux 无界面 MSRV 任务在 Rust 1.96 上运行 `--locked --no-default-features --features headless`。此前的 Rust 1.88 无界面证据产生于切换到 libghostty-vt 之前，已不再描述当前代码。
 - 默认 Linux 桌面：当前锁定的 GUI 依赖声明至少需要 Rust 1.92，但实际检查已确认 Rust 1.88 被拒绝、Rust 1.92 因 `gpui-pre-util` 使用 `slice::as_array` 编译失败；该 API 在 Rust 1.93 稳定。Rust 1.93 的实际检查也因 `gpui-pre` 使用 `std::hint::cold_path` 失败，该 API 在 Rust 1.95 稳定。同源码现有 Linux 桌面 CI 已在 Rust 1.99.1 通过；这是已验证工具链，不是最低版本证明。
 - Windows、macOS 桌面：现有 CI 验证 stable Rust，未验证固定最低 Rust 版本。编译也不替代原生交互测试。
 
@@ -532,7 +532,7 @@ tar 包），所有数据都放在那里。否则回退到系统的用户配置�
 | 界面 | [GPUI](https://gpui.rs)，通过 `gpui-kit` —— GPU 渲染的 Rust 界面，编译进二进制 |
 | 异步运行时 | [`tokio`](https://tokio.rs) |
 | SSH / SFTP | [`russh`](https://crates.io/crates/russh) + [`russh-sftp`](https://crates.io/crates/russh-sftp)，纯 Rust，不依赖 libssh |
-| 终端模拟 | [`rio-vt`](https://crates.io/crates/rio-vt) 原生网格、滚动历史与缩放重排 |
+| 终端模拟 | [`libghostty-vt`](https://crates.io/crates/ghostty-vt)（Ghostty 的 VT 核心）原生网格、滚动历史与缩放重排 |
 | 本地 PTY | [`portable-pty`](https://crates.io/crates/portable-pty) |
 | 串口 | [`serialport`](https://crates.io/crates/serialport) |
 | 系统指标 | [`sysinfo`](https://crates.io/crates/sysinfo) |

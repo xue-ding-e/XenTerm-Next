@@ -10,7 +10,7 @@ fn probe(screen: &BuiltScreen, cx: &mut Cx<BuiltScreen>) -> El {
         &workbench_kit(),
         &[],
         terminal_grid::Viewport {
-            metrics: TerminalMetrics::new(cx.env().scale, 12., 1.),
+            metrics: TerminalMetrics::new(cx.env().scale, 12., 1., terminal_grid::family("")),
             size: (256, 9),
             focused: true,
             preedit: "",
@@ -44,7 +44,7 @@ fn extent(
 fn mouse_pty_and_cell_coordinates_round_trip_at_each_scale() {
     for scale in [1., 1.25, 1.3333334, 1.5, 1.75, 2.] {
         for font in [8., 12., 13., 17., 22., 32.] {
-            let pitch = TerminalMetrics::new(scale, font, 1.);
+            let pitch = TerminalMetrics::new(scale, font, 1., terminal_grid::family(""));
             let size = (402, 175);
             for step in [pitch.width, pitch.height] {
                 assert!((step * scale - (step * scale).round()).abs() < 0.001);

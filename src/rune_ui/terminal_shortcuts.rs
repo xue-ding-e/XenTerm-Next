@@ -30,10 +30,12 @@ impl State {
     }
 
     pub(super) fn terminal_metrics(&self, scale: f32) -> TerminalMetrics {
+        let store = self.store.borrow();
         TerminalMetrics::new(
             scale,
             self.terminal_font_size().into(),
-            self.store.borrow().terminal_line_spacing(),
+            store.terminal_line_spacing(),
+            terminal_grid::family(store.font_family()),
         )
     }
 
