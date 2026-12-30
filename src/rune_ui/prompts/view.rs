@@ -328,7 +328,14 @@ pub(super) fn show(
             secret,
             ..
         } => {
-            let endpoint = if *need_user {
+            let vnc = state
+                .store
+                .borrow()
+                .get(&prompt.tab)
+                .is_some_and(|s| s.kind == SessionKind::Vnc);
+            let endpoint = if state.manager.hide_addresses {
+                "••••••••".to_owned()
+            } else if vnc || *need_user {
                 host.clone()
             } else {
                 format!("{}@{host}", user.text)
@@ -349,7 +356,11 @@ pub(super) fn show(
             }
             (
                 "credential-overlay",
-                t("SSH 登录", "SSH sign-in"),
+                if vnc {
+                    t("VNC 登录", "VNC sign-in")
+                } else {
+                    t("SSH 登录", "SSH sign-in")
+                },
                 t("连接", "Connect"),
                 456.,
             )

@@ -90,6 +90,26 @@ pub fn spawn_vnc_with_options(
     password: Option<String>,
     options: VncOptions,
 ) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
+    spawn_vnc_with_auth(
+        runtime,
+        session_id,
+        host,
+        port,
+        async move { password },
+        options,
+    )
+}
+
+/// The callback is polled only when the server negotiates VNC authentication.
+/// Dropping it cancels a pending credential prompt for this connection.
+pub(crate) fn spawn_vnc_with_auth(
+    runtime: &Handle,
+    session_id: impl Into<SessionId>,
+    host: impl Into<String>,
+    port: u16,
+    auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
+    options: VncOptions,
+) -> (VncSession, UnboundedReceiver<RemoteDesktopOutput>) {
     let session_id = session_id.into();
     let (commands, command_rx) = unbounded_channel();
     let (outputs, output_rx) = unbounded_channel();
@@ -98,7 +118,7 @@ pub fn spawn_vnc_with_options(
     let panic_outputs = outputs.clone();
     runtime.spawn(async move {
         let result = std::panic::AssertUnwindSafe(run_vnc(
-            worker_id, host, port, password, options, command_rx, outputs,
+            worker_id, host, port, auth, options, command_rx, outputs,
         ))
         .catch_unwind()
         .await;
@@ -157,79 +177,83 @@ async fn run_vnc(
     session_id: SessionId,
     host: String,
     port: u16,
-    password: Option<String>,
+    auth: impl std::future::Future<Output = Option<String>> + Send + Sync + 'static,
     options: VncOptions,
     mut commands: UnboundedReceiver<VncCommand>,
     outputs: UnboundedSender<RemoteDesktopOutput>,
 ) {
-    let stream = match TcpStream::connect((host.as_str(), port)).await {
-        Ok(stream) => stream,
-        Err(error) => {
-            emit_error(&outputs, RemoteDesktopError::Transport(error.to_string()));
-            let _ = outputs.send(RemoteDesktopOutput::Disconnected);
-            return;
-        }
-    };
-
-    let password = password.unwrap_or_default();
-    let mut connector = VncConnector::new(stream)
-        .set_auth_method(async move { Ok(password) })
-        .allow_shared(options.shared)
-        .set_pixel_format(PixelFormat::bgra());
-    // vnc-rs advertises encodings in insertion order. Always include Raw once.
-    let encodings: &[VncEncoding] = match options.encoding {
-        VncEncodingPreference::Auto => &[
-            VncEncoding::Tight,
-            VncEncoding::Zrle,
-            VncEncoding::CopyRect,
-            VncEncoding::Raw,
-        ],
-        VncEncodingPreference::Tight => {
-            &[VncEncoding::Tight, VncEncoding::CopyRect, VncEncoding::Raw]
-        }
-        VncEncodingPreference::Zrle => {
-            &[VncEncoding::Zrle, VncEncoding::CopyRect, VncEncoding::Raw]
-        }
-        VncEncodingPreference::Raw => &[VncEncoding::Raw, VncEncoding::CopyRect],
-    };
-    for &encoding in encodings {
-        connector = connector.add_encoding(encoding);
-    }
-    let connector = connector
-        .add_encoding(VncEncoding::DesktopSizePseudo)
-        .add_encoding(VncEncoding::CursorPseudo);
-    let state = match connector.build() {
-        Ok(state) => state,
-        Err(error) => {
-            emit_error(&outputs, RemoteDesktopError::Protocol(error.to_string()));
-            let _ = outputs.send(RemoteDesktopOutput::Disconnected);
-            return;
-        }
-    };
-    let state = match state.try_start().await {
-        Ok(state) => state,
-        Err(error) => {
-            emit_error(
-                &outputs,
-                RemoteDesktopError::Authentication(error.to_string()),
-            );
-            let _ = outputs.send(RemoteDesktopOutput::Disconnected);
-            return;
-        }
-    };
-    let client = match state.finish() {
-        Ok(client) => client,
-        Err(error) => {
-            emit_error(
-                &outputs,
-                RemoteDesktopError::Authentication(error.to_string()),
-            );
-            let _ = outputs.send(RemoteDesktopOutput::Disconnected);
-            return;
-        }
-    };
-
     let mut read_only = options.read_only;
+    let handshake = async move {
+        let stream = tokio::time::timeout(
+            Duration::from_secs(15),
+            TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| RemoteDesktopError::Transport("VNC connection timed out".into()))?
+        .map_err(|error| RemoteDesktopError::Transport(error.to_string()))?;
+        let mut connector = VncConnector::new(stream)
+            .set_auth_method(async move { auth.await.ok_or(vnc::VncError::ClientNotRunning) })
+            .allow_shared(options.shared)
+            .set_pixel_format(PixelFormat::bgra());
+        // vnc-rs advertises encodings in insertion order. Always include Raw once.
+        let encodings: &[VncEncoding] = match options.encoding {
+            VncEncodingPreference::Auto => &[
+                VncEncoding::Tight,
+                VncEncoding::Zrle,
+                VncEncoding::CopyRect,
+                VncEncoding::Raw,
+            ],
+            VncEncodingPreference::Tight => {
+                &[VncEncoding::Tight, VncEncoding::CopyRect, VncEncoding::Raw]
+            }
+            VncEncodingPreference::Zrle => {
+                &[VncEncoding::Zrle, VncEncoding::CopyRect, VncEncoding::Raw]
+            }
+            VncEncodingPreference::Raw => &[VncEncoding::Raw, VncEncoding::CopyRect],
+        };
+        for &encoding in encodings {
+            connector = connector.add_encoding(encoding);
+        }
+        let connector = connector
+            .add_encoding(VncEncoding::DesktopSizePseudo)
+            .add_encoding(VncEncoding::CursorPseudo);
+        let state = connector
+            .build()
+            .map_err(|error| RemoteDesktopError::Protocol(error.to_string()))?;
+        let state = state.try_start().await.map_err(|error| match error {
+            vnc::VncError::ClientNotRunning => RemoteDesktopError::Closed,
+            error => RemoteDesktopError::Authentication(error.to_string()),
+        })?;
+        state
+            .finish()
+            .map_err(|error| RemoteDesktopError::Authentication(error.to_string()))
+    };
+    tokio::pin!(handshake);
+    // A closed tab must stop pending TCP, RFB and interactive login work.
+    // Never buffer user keystrokes to be replayed after authentication.
+    let client = loop {
+        tokio::select! {
+            _ = outputs.closed() => return,
+            command = commands.recv() => match command {
+                Some(VncCommand::Close) | None => {
+                    let _ = outputs.send(RemoteDesktopOutput::Disconnected);
+                    return;
+                }
+                Some(VncCommand::SetReadOnly(value)) => read_only = value,
+                Some(VncCommand::Input(_)) => {}
+            },
+            result = &mut handshake => match result {
+                Ok(client) => break client,
+                Err(error) => {
+                    if !matches!(error, RemoteDesktopError::Closed) {
+                        emit_error(&outputs, error);
+                    }
+                    let _ = outputs.send(RemoteDesktopOutput::Disconnected);
+                    return;
+                }
+            }
+        }
+    };
     let mut size = DesktopSize::new(0, 0);
     let mut framebuffer = Vec::new();
     let _ = outputs.send(RemoteDesktopOutput::Connected(RemoteDesktopInfo {
@@ -238,8 +262,26 @@ async fn run_vnc(
         size,
     }));
 
+    // vnc-rs requests the initial image only. A normal RFB server waits for
+    // another incremental request before sending changes (even after a click).
+    // Coalesce rectangles to avoid cloning an entire desktop for every tile.
+    let mut request_next = false;
+    let mut dirty = false;
+    let mut next_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(next_frame), if request_next => {
+                if dirty {
+                    emit_frame(&outputs, size, &framebuffer);
+                    dirty = false;
+                }
+                request_next = false;
+                next_frame = tokio::time::Instant::now() + Duration::from_millis(16);
+                if let Err(error) = client.input(X11Event::Refresh).await {
+                    emit_error(&outputs, RemoteDesktopError::Transport(error.to_string()));
+                    break;
+                }
+            }
             command = commands.recv() => {
                 match command {
                     Some(VncCommand::SetReadOnly(value)) => read_only = value,
@@ -261,15 +303,26 @@ async fn run_vnc(
                 }
             }
             _ = outputs.closed() => break,
-            event = client.poll_event() => {
+            event = client.recv_event() => {
                 match event {
-                    Ok(Some(event)) => {
-                        if let Err(error)=handle_event(event,&outputs,&mut size,&mut framebuffer) {
+                    Ok(event) => {
+                        let pixels = matches!(&event,
+                            VncEvent::RawImage(..) | VncEvent::JpegImage(..) | VncEvent::Copy(..)
+                        );
+                        let update = pixels || matches!(&event,
+                            VncEvent::DesktopUpdate(_) | VncEvent::SetCursor(..)
+                        );
+                        let prior = size;
+                        if let Err(error) = handle_event(event, &outputs, &mut size, &mut framebuffer) {
                             emit_error(&outputs,error);
                             break;
                         }
+                        if prior != size {
+                            dirty = false;
+                        }
+                        dirty |= pixels;
+                        request_next |= update || (prior.width > 0 && prior != size);
                     }
-                    Ok(None) => tokio::time::sleep(Duration::from_millis(4)).await,
                     Err(error) => {
                         emit_error(&outputs, RemoteDesktopError::Protocol(error.to_string()));
                         break;
@@ -298,7 +351,7 @@ async fn apply_input(
             pointer_buttons(pointer),
         ))),
         RemoteDesktopInput::Clipboard(value) => X11Event::CopyText(value),
-        RemoteDesktopInput::Refresh => X11Event::Refresh,
+        RemoteDesktopInput::Refresh => X11Event::FullRefresh,
         RemoteDesktopInput::Resize(new_size) => {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -368,7 +421,6 @@ fn handle_event(
         VncEvent::RawImage(rect, data) => {
             check_region(*size, rect)?;
             copy_rect(*size, framebuffer, rect, &data);
-            emit_frame(outputs, *size, framebuffer);
         }
         VncEvent::JpegImage(rect, data) => {
             check_region(*size, rect)?;
@@ -394,13 +446,11 @@ fn handle_event(
                 pixel.swap(0, 2);
             }
             copy_rect(*size, framebuffer, rect, &pixels);
-            emit_frame(outputs, *size, framebuffer);
         }
         VncEvent::Copy(destination, source) => {
             check_region(*size, source)?;
             check_region(*size, destination)?;
             copy_framebuffer_rect(*size, framebuffer, destination, source);
-            emit_frame(outputs, *size, framebuffer);
         }
         VncEvent::SetCursor(rect, _) => {
             let _ = outputs.send(RemoteDesktopOutput::Cursor {

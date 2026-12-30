@@ -4,7 +4,7 @@ use super::theme::*;
 use super::*;
 use crate::config::{DesktopEncoding, DisplayMode, RemoteDisplay};
 use crate::i18n::{is_en, t};
-use crate::remote_desktop::vnc::{spawn_vnc_with_options, VncEncodingPreference, VncOptions};
+use crate::remote_desktop::vnc::{spawn_vnc_with_auth, VncEncodingPreference, VncOptions};
 use crate::remote_desktop::{
     DesktopFrame, KeyEvent as DesktopKey, KeyModifiers, PixelFormat, PointerButton, PointerEvent,
     RemoteDesktopInput as Input, RemoteDesktopOutput as Output,
@@ -355,6 +355,9 @@ impl State {
         let id = session.id.clone();
         let display = session.remote_display;
         let rdp = session.kind == SessionKind::Rdp;
+        let mut view = Desktop::new(display);
+        view.rdp = rdp;
+        let generation = view.generation;
         let (handle, mut outputs): (
             Box<dyn RemoteDesktopSession>,
             tokio::sync::mpsc::UnboundedReceiver<Output>,
@@ -385,20 +388,57 @@ impl State {
                     DesktopEncoding::Raw => VncEncodingPreference::Raw,
                 },
             };
-            let (handle, outputs) = spawn_vnc_with_options(
+            let app = self.app_handle.clone();
+            let tab = id.clone();
+            let address = if session.host.contains(':') {
+                format!("[{}]:{}", session.host, session.port)
+            } else {
+                format!("{}:{}", session.host, session.port)
+            };
+            let saved = session.password;
+            let auth = async move {
+                if !saved.is_empty() {
+                    return Some(saved.as_str().to_owned());
+                }
+                // vnc-rs polls this future only when the server asks. Never
+                // display a sign-in sheet for an unauthenticated desktop.
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                app?.update_if(move |state, tx| {
+                    if !state
+                        .desktops
+                        .get(&tab)
+                        .is_some_and(|d| d.generation == generation)
+                    {
+                        return false;
+                    }
+                    state.enqueue_login(
+                        &tab,
+                        SessionEvent::CredentialPrompt {
+                            session_id: tab.clone(),
+                            host: address,
+                            user: String::new(),
+                            need_user: false,
+                            need_password: true,
+                            responder: CredentialResponder::new(reply),
+                        },
+                    );
+                    tx.instant();
+                    true
+                });
+                let (_, secret, _) = answer.await.ok()??;
+                Some(secret)
+            };
+            let (handle, outputs) = spawn_vnc_with_auth(
                 self.runtime.handle(),
                 id.clone(),
-                session.host.clone(),
+                session.host,
                 session.port,
-                (!session.password.is_empty()).then(|| session.password.as_str().to_owned()),
+                auth,
                 options,
             );
             (Box::new(handle), outputs)
         };
         self.desktop_handles.insert(id.clone(), handle);
-        let mut view = Desktop::new(display);
-        view.rdp = rdp;
-        let generation = view.generation;
         self.desktops.insert(id.clone(), view);
         if !self.open_tabs.contains(&id) {
             self.open_tabs.push(id.clone());
@@ -481,10 +521,11 @@ impl State {
                 view.clipboard = None;
                 self.layout.disconnected.insert(
                     id.to_owned(),
-                    view.last_error
-                        .take()
-                        .unwrap_or_else(|| t("远程桌面已断开", "Remote desktop disconnected").into()),
+                    view.last_error.take().unwrap_or_else(|| {
+                        t("远程桌面已断开", "Remote desktop disconnected").into()
+                    }),
                 );
+                self.cancel_prompts_for(id);
             }
             Output::Clipboard(text) => {
                 view.clipboard = Some(text);
@@ -846,7 +887,13 @@ fn bar(view: &Desktop, kit: &Kit, width: f32, full: bool) -> El {
     };
     bar = bar
         .child(el().key("desktop-spacer").grow(1.))
-        .child(el().key("desktop-divider").w(1.).h(20.).fill(boundary).a11y_hidden())
+        .child(
+            el().key("desktop-divider")
+                .w(1.)
+                .h(20.)
+                .fill(boundary)
+                .a11y_hidden(),
+        )
         .child(
             build_button(
                 tool(
