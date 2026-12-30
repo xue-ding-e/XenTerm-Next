@@ -7,12 +7,12 @@ use rune::{icon, Icon};
 use rune_kit::{glyphs, IconButton, IconButtonVariant};
 
 pub(super) fn frame() -> rune::Titlebar {
-    // Windows' standard 46 pt caption cells crowd the application actions.
-    // Keep the native draggable frame, and draw the compact 32 pt controls.
-    rune::Titlebar::new(TITLEBAR).controls(!cfg!(windows))
+    // The X11 client-decorated window has no system buttons. Reuse our
+    // compact 32 pt Windows controls and keep native macOS traffic lights.
+    rune::Titlebar::new(TITLEBAR).controls(!cfg!(any(windows, target_os = "linux")))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn window_buttons(kit: &Kit, maximized: bool) -> El {
     static RESTORE: Icon = Icon {
         name: "caption-restore",
@@ -152,9 +152,9 @@ pub(super) fn titlebar(state: &State, kit: &Kit, cx: &mut Cx<State>) -> El {
     cx.titlebar_height(TITLEBAR);
     cx.caption_color(Color::srgb(0xe6e6e6));
     let insets = cx.chrome_insets();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let controls = (!cx.is_full_screen()).then(|| window_buttons(kit, cx.is_maximized()));
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let controls: Option<El> = None;
     let reserved = if controls.is_some() {
         96.

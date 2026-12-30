@@ -59,6 +59,18 @@ python -B .\scripts\test-rune-windows.py --check-debug --linux-ssh --linux-vnc
 | 在 700 × 840 窗口新建 SSH | 对话框宽 684、高 657。左侧分区定位同一长表单，标题和底部操作固定。用户名、密码同排，地址与端口同排。 |
 | 在 700 × 500 窗口切换 SSH 面板 | 保留一侧面板和终端，检查 `stty size` 与实际 PTY 行列数一致。切换面板后继续输入，检查中英文光标、IME 锚点及已输入内容。 |
 
+### 原生 Linux 窗口
+
+在隔离的 Linux 桌面测试容器内准备 Xvfb、Openbox、xauth、xprop、xwininfo、ImageMagick、Python Pillow、Noto CJK 和 Mesa Vulkan 软件渲染器。以普通用户运行以下脚本。它会为每个缩放比例创建独立的虚拟显示器和测试配置，不使用宿主桌面。
+
+```sh
+python3 tests/rune_native_window_e2e.py --exe target/debug/xenterm --output /tmp/rune-native
+```
+
+Openbox 请求 320 × 240 的小窗口。脚本从已映射的 Rune 窗口读取 `WM_NORMAL_HINTS` 和实际客户区尺寸，分别核对 100%、125%、150%、200% 对应的 700 × 500、875 × 625、1050 × 750、1400 × 1000，比较首帧和稳定帧的中文标题与连接按钮，并输出 `x11-sizes.json` 和窗口图。此项独立于 Windows 离屏报告。
+
+### 宽窗口像素基准
+
 宽窗口另保留以下像素基准，作为布局和渲染回归检查。
 
 | 125% 缩放下的部位 | 验证目标 |

@@ -1554,7 +1554,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
 
 pub(crate) fn run() -> Result<()> {
     let store = ConfigStore::load().context("load XenTerm sessions for the Rune shell")?;
-    build_app(store)?.run();
+    let app = build_app(store)?;
+    // A live window can paint before Linux has resolved its first Han
+    // fallback. Shape both weights used on the initial connection page while
+    // Rune still resolves fonts synchronously on this thread.
+    #[cfg(target_os = "linux")]
+    if !is_en() {
+        for weight in [400., 600.] {
+            let _ = rune::text::measure("连接中心", &[], theme::ui(12., weight), None);
+        }
+    }
+    app.run();
     Ok(())
 }
 
