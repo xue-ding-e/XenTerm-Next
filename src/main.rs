@@ -67,6 +67,29 @@ impl StartMode {
     }
 }
 
+// The desktop preview may be opened from an installed shortcut without the
+// launcher script. It must resolve the same isolated profile as the launcher.
+// Never infer that profile for CLI/MCP, probes, or unrecognised arguments.
+#[cfg(feature = "rune-ui")]
+fn bare_rune_window(args: &[String]) -> bool {
+    matches!(args, [_]) || matches!(args, [_, name] if name == "gpui")
+}
+
+#[cfg(feature = "rune-ui")]
+fn pin_rune_window_profile(args: &mut Vec<String>) -> anyhow::Result<()> {
+    if config::has_explicit_data_dir() || !bare_rune_window(args) {
+        return Ok(());
+    }
+    let base = directories::BaseDirs::new()
+        .ok_or_else(|| anyhow::anyhow!("missing local data directory, use --data-dir"))?;
+    let profile = base.data_local_dir().join("XenTerm").join("RunePreview");
+    let path = profile.to_str()
+        .ok_or_else(|| anyhow::anyhow!("invalid local data directory, use --data-dir"))?;
+    args.splice(1..1, ["--data-dir".to_owned(), path.to_owned()]);
+    config::configure_profile(args)?;
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
     let migration_preview = config::configure_profile(&mut args)?;
@@ -75,6 +98,9 @@ fn main() -> anyhow::Result<()> {
         println!("xenterm {}", version::VERSION);
         return Ok(());
     }
+
+    #[cfg(feature = "rune-ui")]
+    pin_rune_window_profile(&mut args)?;
 
     #[cfg(not(feature = "desktop"))]
     anyhow::ensure!(config::has_explicit_data_dir(),
@@ -175,6 +201,22 @@ fn init_tracing(file_logging: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "rune-ui")]
+    #[test]
+    fn only_window_launch_can_choose_a_default_rune_profile() {
+        let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for launch in ["xenterm", "xenterm gpui"] {
+            assert!(bare_rune_window(&args(launch)));
+        }
+        for request in [
+            "xenterm cli help", "xenterm mcp serve", "xenterm mcp serve --http-config demo",
+            "xenterm --config-info", "xenterm --version", "xenterm --unknown",
+            "xenterm gpui --config-info",
+        ] {
+            assert!(!bare_rune_window(&args(request)), "{request}");
+        }
+    }
 
     #[test]
     fn detects_start_mode() {
