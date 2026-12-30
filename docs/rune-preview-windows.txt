@@ -16,6 +16,7 @@ XenTerm Rune · Windows x64 内部测试版
 Ctrl+=、Ctrl+- 和 Ctrl+0 调整或还原单个标签的终端字号。Ctrl+F 在当前终端查找。
 Ctrl+2 向右分屏，Ctrl+3 向下分屏。点击窗格或按 Ctrl+Tab 切换。Ctrl+Shift+W 关闭当前窗格。
 拖动分隔条可以调宽高，双击恢复均分。新增窗格不重复监听已保存的端口，也不重复自动响应。
+在终端右键保存分屏布局。回到单个窗格后可右键恢复，点击恢复才会新开会话。
 文件面板的链条图标用于跟随终端目录，传输测试请使用专用目录。
 每个标签的命令草稿互相独立。请先在测试配置中确认 MCP 权限。
 VNC 服务端要求认证时，未保存密码的会话会弹出仅供本次连接使用的输入框。
@@ -43,6 +44,7 @@ Only the current tree entry is highlighted. Click empty space below the rows
 or press Esc to clear the selection. A blue outline marks a drop destination.
 Ctrl+2 splits right and Ctrl+3 splits down. Click a pane or press Ctrl+Tab to focus it.
 Ctrl+Shift+W closes the active pane. New panes do not replay saved forwards or triggers.
+Right-click to save a pane layout. Restore it from a single connected pane to open the extra sessions.
 VNC supports an explicit SOCKS5, SOCKS5H or HTTP CONNECT proxy or up to 16
 SSH jump hosts. RDP requires a trusted certificate and a direct connection.
 Use only test endpoints and files. Include the version and display scaling in

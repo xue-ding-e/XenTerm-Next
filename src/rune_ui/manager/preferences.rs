@@ -137,7 +137,10 @@ impl State {
         table_state(page, saved)
     }
 
-    fn save_display(&mut self, change: impl FnOnce(&mut ConnectionCenterDisplay)) -> bool {
+    pub(in crate::rune_ui) fn save_display(
+        &mut self,
+        change: impl FnOnce(&mut ConnectionCenterDisplay),
+    ) -> bool {
         let mut store = self.store.borrow_mut();
         let before = store.cache.connection_center.clone();
         change(

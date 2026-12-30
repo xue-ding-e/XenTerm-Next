@@ -1114,6 +1114,9 @@ impl ConfigStore {
         self.cache.session_recent.retain(|s| s != id);
         self.cache.session_favorites.retain(|s| s != id);
         self.cache.connection_counts.remove(id);
+        if let Some(display) = &mut self.cache.connection_center {
+            display.terminal_layouts.remove(id);
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&Session> {

@@ -56,6 +56,13 @@ impl Panes {
     }
 
     pub(super) fn split(&mut self, tab: &str, new_tab: String, axis: Axis) -> bool {
+        self.split_at(tab, new_tab, axis, 0.5)
+    }
+
+    pub(super) fn split_at(&mut self, tab: &str, new_tab: String, axis: Axis, ratio: f32) -> bool {
+        if !ratio.is_finite() || !(0.1..=0.9).contains(&ratio) {
+            return false;
+        }
         if tab == new_tab || self.originals.contains(&new_tab) || self.clones.contains(&new_tab) {
             return false;
         }
@@ -87,7 +94,7 @@ impl Panes {
         self.last_branch = id;
         self.clones.insert(new_tab.clone());
         self.live.insert(new_tab, source);
-        true
+        self.set_ratio(id, ratio)
     }
 
     /// A saved forward explicitly started after closing its original PTY

@@ -326,6 +326,9 @@ fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
         } else {
             s.layout.monitor_width = next
         }
+        if matches!(d.phase, Phase::Up) && !d.cancelled() {
+            tx.focus("terminal-surface", false);
+        }
         tx.instant();
     })
 }

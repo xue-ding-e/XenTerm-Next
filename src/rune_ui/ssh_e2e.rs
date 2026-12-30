@@ -572,6 +572,11 @@ fn check_split_terminals(
     until(rt, "divider resizes both PTYs", |s| {
         s.terminal_sizes[ID].0 > prior && s.terminal_sizes[&right].0 < prior
     });
+    assert!(rt.state.layout.terminal_focus, "dragging the divider lost PTY focus");
+    type_keys(rt, "y");
+    until(rt, "type immediately after a divider drag", |s| line_is(s, "right-onlyy"));
+    rt.key(KeyEvent::from(Key::Backspace));
+    until(rt, "restore the right draft", |s| line_is(s, "right-only"));
     click(rt, &format!("inactive-{ID}"));
     assert_eq!(rt.state.selected.as_deref(), Some(ID));
     assert!(line_is(&rt.state, "pwd"));
@@ -614,6 +619,19 @@ fn check_split_terminals(
         "ssh-e2e-split-down",
         PROMPT.len() + 5,
     );
+    pane_action(rt, "save-pane-layout");
+    let saved = ConfigStore::load()
+        .unwrap()
+        .cache
+        .connection_center
+        .unwrap()
+        .terminal_layouts
+        .remove(ID)
+        .unwrap();
+    assert_eq!(saved.splits.len(), 2);
+    assert!(saved.splits[0].first_per_mille > 500);
+    assert!(saved.splits[1].below);
+    assert_eq!(saved.focus, 2);
     click(rt, &format!("close-pane-{ID}"));
     assert_eq!(rt.state.selected.as_deref(), Some(bottom.as_str()));
     assert!(rt.state.profile_is_open(ID));
@@ -642,7 +660,54 @@ fn check_split_terminals(
     });
     assert_eq!(rt.state.selected_session().unwrap().id, ID);
     assert!(rt.state.layout.terminal_focus);
+    assert_eq!(
+        rt.state.open_tabs.len(),
+        1,
+        "reconnect must not launch additional PTYs"
+    );
+    pane_action(rt, "restore-pane-layout");
+    until(rt, "restored split PTYs", |s| {
+        s.open_tabs.len() == 3
+            && s.open_tabs.iter().all(|tab| {
+                s.session_aux[tab].connected
+                    && s.sftp_handles.contains_key(tab)
+                    && s.visible_terminal_text(tab).contains(PROMPT.trim_end())
+            })
+    });
+    assert_eq!(
+        rt.state.panes.number(rt.state.selected.as_deref().unwrap()),
+        Some(3)
+    );
+    let restored = rt.state.open_tabs.clone();
+    assert_eq!(restored[0], right);
+    assert!(rt.state.terminal_sizes[&restored[0]].0 > rt.state.terminal_sizes[&restored[1]].0);
+    assert!(rt.state.terminal_sizes[&restored[0]].1 > rt.state.terminal_sizes[&restored[1]].1);
+    for id in &restored[1..] {
+        click(rt, &format!("close-pane-{id}"));
+    }
+    assert_eq!(rt.state.selected.as_deref(), Some(right.as_str()));
+    pane_action(rt, "forget-pane-layout");
+    assert!(!ConfigStore::load()
+        .unwrap()
+        .cache
+        .connection_center
+        .unwrap()
+        .terminal_layouts
+        .contains_key(ID));
+    eprintln!("Explicit pane layout save, restore, independent PTYs and forget: OK");
     eprintln!("Split SSH PTYs: input isolation, resize, close owner, refocus and reconnect: OK");
+}
+
+fn pane_action(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find("terminal-surface").expect("active pane");
+    rt.pointer_move(x, y);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+        rt.settle_all();
+    }
+    click(rt, key);
 }
 
 fn check_two_terminals(

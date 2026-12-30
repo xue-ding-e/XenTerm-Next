@@ -114,6 +114,24 @@ pub(crate) struct ConnectionCenterDisplay {
     pub hide_addresses: bool,
     pub expanded_details: bool,
     pub sidebar_width: Option<f32>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub terminal_layouts: std::collections::BTreeMap<String, TerminalLayout>,
+}
+
+/// Display geometry only. The profile key is the sole association with a
+/// connection. No endpoint, authentication material or terminal text here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct TerminalLayout {
+    pub focus: u16,
+    pub splits: Vec<PaneDivision>,
+}
+
+/// Split the given zero-based leaf of the current layout into two.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct PaneDivision {
+    pub leaf: u16,
+    pub below: bool,
+    pub first_per_mille: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

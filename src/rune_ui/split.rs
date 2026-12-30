@@ -1,6 +1,7 @@
 //! A pane is a new PTY with the saved profile's identity and route. Only
 //! runtime handles, view state and input routing use the generated tab ID.
 use super::panes::{Axis, Node};
+mod layout;
 use super::theme::{accent, boundary, icon_button, ink, quiet, ui};
 use super::*;
 use rune_kit::{
@@ -124,7 +125,14 @@ impl State {
         let Some(previous) = self.selected.clone() else {
             return;
         };
-        let source = self.panes.source(&previous);
+        if self.confirm_endpoint(&previous) {
+            self.open_extra(&previous, axis, 0.5);
+            self.reveal_terminal(tx);
+        }
+    }
+
+    fn confirm_endpoint(&mut self, previous: &str) -> bool {
+        let source = self.panes.source(previous);
         let valid = {
             let store = self.store.borrow();
             resolve_ui_session(&store, source)
@@ -143,14 +151,17 @@ impl State {
                 "连接地址、用户或跳板已变更。请核对配置后重新连接。",
                 "The endpoint, account or route changed. Review it and reconnect.",
             ));
-            return;
         }
+        valid
+    }
+
+    fn open_extra(&mut self, previous: &str, axis: Axis, ratio: f32) -> Option<String> {
         let id = format!("pane-{}", uuid::Uuid::new_v4());
         if self.open_tabs.contains(&id)
             || self.store.borrow().get(&id).is_some()
-            || !self.panes.split(&previous, id.clone(), axis)
+            || !self.panes.split_at(previous, id.clone(), axis, ratio)
         {
-            return;
+            return None;
         }
         self.select(id.clone());
         self.layout.reveal_split_dock = false;
@@ -158,14 +169,15 @@ impl State {
         if !self.handles.contains_key(&id) {
             let message = self.status.clone();
             self.panes.close(&id);
-            self.select(previous);
+            self.select(previous.to_owned());
             self.manager.show_notice(message);
-        } else if let Some(at) = self.open_tabs.iter().position(|tab| tab == &previous) {
+            return None;
+        } else if let Some(at) = self.open_tabs.iter().position(|tab| tab == previous) {
             // Each new leaf is next to its source, even in nested layouts.
             self.open_tabs.retain(|tab| tab != &id);
-            self.open_tabs.insert(at + 1, id);
+            self.open_tabs.insert(at + 1, id.clone());
         }
-        self.reveal_terminal(tx);
+        Some(id)
     }
 
     pub(super) fn reveal_terminal(&self, tx: &mut Tx) {
@@ -332,7 +344,7 @@ pub(super) fn menu(state: &State, menu: rune_kit::Menu) -> rune_kit::Menu {
         };
         menu = menu.item(command("pane-zoom", text, icon, State::toggle_pane_size));
     }
-    menu.separator().item(command(
+    layout::commands(state, menu).separator().item(command(
         "pane-close",
         t("关闭当前终端", "Close terminal"),
         &glyphs::CLOSE,
@@ -383,11 +395,18 @@ pub(super) fn view(state: &State, kit: &Kit, node: &Node, scale: f32) -> El {
             .hover_color(accent())
             .active_color(accent())
             .on_change_tx(move |s: &mut State, ratio, tx| {
-                s.panes.set_ratio(branch, ratio);
+                // Pointer drags focus the separator on down. Keep keyboard
+                // resize accessible, but let users immediately type after
+                // moving the handle with the mouse.
+                if s.panes.set_ratio(branch, ratio) && !tx.focus_visible() {
+                    tx.focus("terminal-surface", false);
+                }
                 tx.instant();
             })
             .on_double_press_tx(move |s: &mut State, tx| {
-                s.panes.set_ratio(branch, 0.5);
+                if s.panes.set_ratio(branch, 0.5) {
+                    tx.focus("terminal-surface", false);
+                }
                 tx.instant();
             })
             .build(kit)
@@ -425,6 +444,7 @@ fn pane(state: &State, kit: &Kit, tab: &str, scale: f32) -> El {
                 .h_full()
                 .items_center()
                 .role("button")
+                .key("pane-label")
                 .label(&title)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.activate_pane(&target, tx))
                 .child(
@@ -440,6 +460,7 @@ fn pane(state: &State, kit: &Kit, tab: &str, scale: f32) -> El {
     if state.layout.disconnected.contains_key(tab) {
         head = head.child(
             text(t("断开", "Offline"))
+                .key("pane-offline")
                 .font(ui(10., 450.))
                 .color(kit.c.warning.fg),
         );
