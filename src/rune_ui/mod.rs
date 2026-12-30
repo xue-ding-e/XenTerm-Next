@@ -16,6 +16,7 @@ mod prompts;
 mod quick;
 mod terminal_grid;
 mod theme;
+mod update;
 #[cfg(feature = "remote-desktop")]
 mod viewer;
 mod workspace;
@@ -209,10 +210,7 @@ struct State {
     sftp_handles: HashMap<String, SftpHandle>,
     sftp_views: HashMap<String, SftpTabState>,
     session_aux: HashMap<String, SessionAuxState>,
-    update_status: String,
-    update_offer: Option<Box<crate::updates::Update>>,
-    update_progress: Option<f32>,
-    restart_ready: bool,
+    update: update::Panel,
     prompts: std::collections::VecDeque<prompts::Prompt>,
     ime_preedit: String,
 }
@@ -270,10 +268,7 @@ impl State {
             sftp_handles: HashMap::new(),
             sftp_views: HashMap::new(),
             session_aux: HashMap::new(),
-            update_status: "更新检查未开始".to_string(),
-            update_offer: None,
-            update_progress: None,
-            restart_ready: false,
+            update: update::Panel::new(crate::version::VERSION),
             prompts: std::collections::VecDeque::new(),
             ime_preedit: String::new(),
         };
@@ -816,102 +811,6 @@ impl State {
         true
     }
 
-    fn check_updates(&mut self) {
-        if self.update_status == "正在检查更新" || self.update_status == "正在下载更新"
-        {
-            return;
-        }
-        self.update_offer = None;
-        self.update_progress = None;
-        self.restart_ready = false;
-        self.update_status = "正在检查更新".to_string();
-        let Some(app) = self.app_handle.clone() else {
-            return;
-        };
-        self.runtime.spawn_blocking(move || {
-            let result = crate::updates::check();
-            app.update(move |state, tx| {
-                match result {
-                    Ok(crate::updates::Check::Available(offer)) => {
-                        state.update_status = format!("发现新版 {}", offer.version);
-                        state.update_offer = Some(offer);
-                        state.update_progress = None;
-                    }
-                    Ok(crate::updates::Check::Current) => {
-                        state.update_status = "当前已经是最新版本".to_string();
-                        state.update_progress = None;
-                    }
-                    Ok(crate::updates::Check::Unavailable) => {
-                        state.update_status = "当前版本没有可用更新渠道".to_string();
-                        state.update_progress = None;
-                    }
-                    Err(error) => {
-                        tracing::warn!("Rune update check failed: {error:#}");
-                        state.update_status = "更新检查失败".to_string();
-                        state.update_progress = None;
-                    }
-                }
-                tx.instant();
-            });
-        });
-    }
-
-    fn download_update(&mut self) {
-        let Some(offer) = self.update_offer.clone() else {
-            return;
-        };
-        if self.update_status == "正在下载更新" {
-            return;
-        }
-        self.update_status = "正在下载更新".to_string();
-        self.update_progress = Some(0.0);
-        let Some(app) = self.app_handle.clone() else {
-            return;
-        };
-        let progress_app = app.clone();
-        self.runtime.spawn_blocking(move || {
-            let result = offer.download_with_progress(None, move |done, total| {
-                if total == 0 {
-                    return;
-                }
-                let progress = (done as f32 / total as f32).clamp(0.0, 1.0);
-                progress_app.update_if(move |state, tx| {
-                    state.update_progress = Some(progress);
-                    tx.instant();
-                    true
-                });
-            });
-            app.update(move |state, tx| {
-                match result {
-                    Ok(crate::updates::Download::Saved(path)) => {
-                        state.update_status = format!("更新包已校验并保存到 {}", path.display());
-                        state.update_offer = None;
-                        state.update_progress = None;
-                    }
-                    #[cfg(windows)]
-                    Ok(crate::updates::Download::InstallerStarted) => {
-                        state.update_status = "安装程序已启动".to_string();
-                        state.update_offer = None;
-                        state.update_progress = None;
-                    }
-                    #[cfg(windows)]
-                    Ok(crate::updates::Download::RestartToApply) => {
-                        state.update_status = "更新已就绪，请重启 XenTerm".to_string();
-                        state.update_offer = None;
-                        state.update_progress = None;
-                        state.restart_ready = true;
-                    }
-                    Err(error) => {
-                        tracing::warn!("Rune update download failed: {error:#}");
-                        state.update_status = "更新下载失败".to_string();
-                        state.update_progress = None;
-                    }
-                }
-                tx.instant();
-            });
-        });
-    }
-
     fn apply_session_event(&mut self, tab_id: &str, generation: uuid::Uuid, event: SessionEvent) {
         // A reconnect can reuse a tab id before the previous workers have drained.
         if !self
@@ -1123,7 +1022,7 @@ impl State {
     }
 
     fn restart_after_update(&mut self) {
-        if !self.restart_ready {
+        if !self.update.begin_restart() {
             return;
         }
         for handle in self.handles.values() {
@@ -1136,11 +1035,14 @@ impl State {
         #[cfg(windows)]
         match crate::updates::restart_managed_runtime() {
             Ok(()) => std::process::exit(0),
-            Err(error) => self.update_status = format!("无法自动重启: {error}"),
+            Err(error) => {
+                tracing::warn!("Rune update restart failed: {error:#}");
+                self.update.status = update::Status::RestartFailed;
+            }
         }
         #[cfg(not(windows))]
         {
-            self.update_status = "当前平台不支持一键重启".to_string();
+            self.update.status = update::Status::RestartUnsupported;
         }
     }
 

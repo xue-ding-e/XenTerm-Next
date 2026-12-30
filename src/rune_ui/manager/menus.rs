@@ -61,6 +61,12 @@ pub(in crate::rune_ui) fn trigger(state: &State, kit: &Kit, popup: Popup, button
         .build_trigger(kit)
 }
 
+impl State {
+    pub(in crate::rune_ui) fn open_updates(&mut self) {
+        self.manager.updates = true;
+    }
+}
+
 fn entry(label: impl Into<String>, f: impl Fn(&mut State) + 'static) -> MenuItem {
     MenuItem::new(label).on_select(move |s: &mut State| {
         s.manager.popup = None;
@@ -249,9 +255,10 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                     .checked(is_en()),
             )
             .separator()
-            .item(entry(t("版本与更新", "Version and updates"), |s| {
-                s.manager.updates = true
-            })),
+            .item(
+                entry(t("版本与更新", "Version and updates"), State::open_updates)
+                    .key("settings-updates"),
+            ),
         Popup::Session(id) => {
             let open = id.clone();
             let key = id.clone();
@@ -593,24 +600,33 @@ pub(in crate::rune_ui) fn overlays(
             vec![],
         ));
     } else if m.updates {
-        let mut actions = vec![action(t("检查更新", "Check for updates"))
-            .on_press(State::check_updates)
-            .build(kit)];
-        if state.update_offer.is_some() {
+        let status = &state.update.status;
+        let mut actions = Vec::new();
+        if status.can_check() {
+            actions.push(
+                action(t("检查更新", "Check for updates"))
+                    .on_press(State::check_updates)
+                    .build(kit)
+                    .key("update-check"),
+            );
+        }
+        if status.offer().is_some() {
             actions.push(
                 action(t("下载更新", "Download update"))
                     .on_press(State::download_update)
-                    .build(kit),
+                    .build(kit)
+                    .key("update-download"),
             );
         }
-        if state.restart_ready {
+        if status.can_restart() {
             actions.push(
                 action(t("立即重启", "Restart now"))
                     .on_press(State::restart_after_update)
-                    .build(kit),
+                    .build(kit)
+                    .key("update-restart"),
             );
         }
-        let progress = state.update_progress.map(|p| {
+        let progress = status.progress().map(|p| {
             Progress::new(Some(p))
                 .show_value()
                 .build(kit)
@@ -620,7 +636,7 @@ pub(in crate::rune_ui) fn overlays(
             kit,
             size.0,
             &format!("XenTerm  {}", crate::version::VERSION),
-            state.update_status.clone(),
+            status.message(is_en()),
             progress,
             actions,
         ));

@@ -1073,6 +1073,12 @@ fn render_connection_center() {
         (605, 690, 1.25, "editor-narrow-english"),
         (1350, 880, 1.25, "settings"),
         (1320, 860, 1.25, "settings-english"),
+        (1280, 800, 1.25, "updates"),
+        (1280, 800, 1.25, "updates-english"),
+        (1280, 800, 1.25, "updates-progress"),
+        (590, 756, 1.25, "updates-progress-small-english"),
+        #[cfg(windows)]
+        (1280, 800, 1.25, "updates-restart"),
         (1280, 800, 1.0, "compact"),
         (1024, 700, 1.25, "narrow"),
         (1600, 920, 1.25, "all"),
@@ -1157,6 +1163,15 @@ fn render_connection_center() {
         let mut state = fixture();
         match name {
             "settings" | "settings-english" => state.manager.popup = Some(manager::Popup::Settings),
+            page if page.starts_with("updates") => {
+                state.open_updates();
+                state.update.status = match page {
+                    #[cfg(windows)]
+                    "updates-restart" => update::Status::RestartReady,
+                    p if p.contains("progress") => update::Status::Downloading(0.62),
+                    _ => update::Status::Development,
+                };
+            }
             "editor-english" | "editor-narrow-english" => state.open_connection_editor(),
             "workspace-english" => demo_terminal(&mut state),
             page if page.starts_with("ask-") => {
@@ -1251,6 +1266,17 @@ fn render_connection_center() {
             _ => {}
         }
         let mut rt = layout(state, (w as f32 / scale, h as f32 / scale), scale);
+        if name.starts_with("updates") {
+            let [x, y, mw, mh] = bounds(&rt, "manager-sheet");
+            assert!(x >= 0. && y >= 0. && x + mw <= w as f32 / scale && y + mh <= h as f32 / scale);
+            assert!(rt.find("update-check").is_none() && rt.find("update-download").is_none());
+            assert_eq!(rt.find("update-restart").is_some(), name == "updates-restart");
+            if name.contains("progress") {
+                let [px, py, pw, ph] = bounds(&rt, "update-progress");
+                assert!(pw >= mw * 0.6 && ph > 0. && px >= x && py >= y
+                    && px + pw <= x + mw && py + ph <= y + mh, "progress: {name}");
+            }
+        }
         if name.starts_with("manager-console-hover") {
             let (x, y) = rt.find("menu-terminals-trigger").expect("console");
             rt.pointer_move(x, y);
