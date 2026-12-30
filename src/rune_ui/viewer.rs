@@ -421,6 +421,9 @@ impl State {
         };
         match event {
             Output::Connected(_) => {
+                if !view.connected {
+                    self.store.borrow_mut().record_session_connection(id);
+                }
                 view.connected = true;
                 self.status = t("远程桌面已连接", "Remote desktop connected").into();
             }

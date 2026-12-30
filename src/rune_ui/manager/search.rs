@@ -419,8 +419,7 @@ impl State {
                         return;
                     }
                     self.show_terminal();
-                    self.layout.show_command = true;
-                    self.command_edit.replace_text(snippet.command);
+                    self.fill_command(snippet.command);
                     tx.focus_in("command-input", "input", true);
                 }
             }

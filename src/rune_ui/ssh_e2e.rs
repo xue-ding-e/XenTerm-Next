@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 const ID: &str = "rune-ssh-fixture";
+const SECOND: &str = "rune-ssh-second";
 const PROMPT: &str = "demo@rune-lab:~$ ";
 
 struct Peer(Child);
@@ -124,13 +125,16 @@ fn enter(rt: &mut Runtime<State>) {
 }
 
 fn line_is(s: &State, suffix: &str) -> bool {
-    let Some(screen) = s.terminal_screens.get(ID) else {
+    let Some(id) = s.selected.as_ref() else {
+        return false;
+    };
+    let Some(screen) = s.terminal_screens.get(id) else {
         return false;
     };
     if screen.cursor_row < 0 {
         return false;
     }
-    let Some(buf) = s.term_buffers.get(ID) else {
+    let Some(buf) = s.term_buffers.get(id) else {
         return false;
     };
     buf.lock()
@@ -161,7 +165,7 @@ fn screenshot(
     let (w, h) = ((vw * scale).round() as u32, (vh * scale).round() as u32);
     let [x, y, _, _] = element(rt, "terminal-surface");
     let [cx, cy, cw, ch] = element(rt, "terminal-caret");
-    let screen = &rt.state.terminal_screens[ID];
+    let screen = &rt.state.terminal_screens[rt.state.selected.as_ref().unwrap()];
     assert_eq!(screen.cursor_col, expected_column as i32);
     let pitch = TerminalMetrics::for_store(&rt.state.store.borrow(), scale);
     let px = ((x + expected_column as f32 * pitch.width) * scale).round() as i32;
@@ -241,7 +245,11 @@ fn real_ssh_pty_cursor_and_resize() {
     let (_peer, s) = start_peer(directory.path());
     let mut store = ConfigStore::load().unwrap();
     assert!(store.sessions().is_empty());
+    let mut second = s.clone();
+    second.id = SECOND.into();
+    second.name = "SSH · Second PTY".into();
     store.upsert_and_save(s).unwrap();
+    store.upsert_and_save(second).unwrap();
     drop(store);
     let out = std::path::PathBuf::from(
         std::env::var_os("XT_VISUAL_DIR").unwrap_or_else(|| "target/visual".into()),
@@ -260,6 +268,7 @@ fn real_ssh_pty_cursor_and_resize() {
     click(&mut rt, &format!("connect-{ID}"));
     until(&mut rt, "shell prompt", |s| line_is(s, ""));
     assert!(rt.state.session_aux[ID].connected);
+    assert_eq!(rt.state.store.borrow().session_recent(), [ID]);
     assert!(
         rt.state.layout.terminal_focus,
         "connect action should focus the PTY without another click"
@@ -379,6 +388,7 @@ fn real_ssh_pty_cursor_and_resize() {
         until(&mut rt, "new prompt", |s| line_is(s, ""));
     }
     check_sftp_round_trip(&mut rt);
+    check_two_terminals(&mut rt, &gpu, &mut renderer, &out);
     click(&mut rt, "terminal-surface");
     assert!(rt.state.layout.terminal_focus);
     type_keys(&mut rt, "exit");
@@ -412,6 +422,75 @@ fn real_ssh_pty_cursor_and_resize() {
     eprintln!("SSH reconnect and close: OK");
     #[cfg(windows)]
     check_local_console(&mut rt);
+}
+
+fn check_two_terminals(
+    rt: &mut Runtime<State>,
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    out: &std::path::Path,
+) {
+    let generation = rt.state.session_aux[ID].generation;
+    click(rt, "command-toggle");
+    click(rt, "command-input");
+    type_keys(rt, "alpha draft");
+    click(rt, "find-toggle");
+    click(rt, "terminal-find");
+    type_keys(rt, "fixture");
+    click(rt, "show-manager");
+    click(rt, &format!("connect-{SECOND}"));
+    until(rt, "second terminal and SFTP session", |s| {
+        s.selected.as_deref() == Some(SECOND)
+            && line_is(s, "")
+            && s.sftp_views
+                .get(SECOND)
+                .is_some_and(|v| v.entries.iter().any(|e| e.name == "fixture.txt"))
+    });
+    assert_eq!(rt.state.handles.len(), 2);
+    assert_eq!(rt.state.store.borrow().session_recent(), [SECOND, ID]);
+    assert!(rt.find("command-input").is_none() && rt.find("terminal-find").is_none());
+    assert!(rt.state.sftp_views[ID].entries.is_empty());
+    type_keys(rt, "second-only");
+    until(rt, "independent echo", |s| line_is(s, "second-only"));
+    screenshot(rt, gpu, renderer, out, "ssh-e2e-second", PROMPT.len() + 11);
+    assert!(!rt.state.terminal_outputs[ID].contains("second-only"));
+
+    click(rt, &format!("t-{ID}"));
+    assert_eq!(rt.state.selected.as_deref(), Some(ID));
+    assert_eq!(rt.state.store.borrow().session_recent(), [SECOND, ID]);
+    assert!(rt.state.store.borrow().frequent_sessions().is_empty());
+    assert_eq!(
+        rt.state.active_aux().unwrap().command_edit.text,
+        "alpha draft"
+    );
+    assert_eq!(
+        rt.state
+            .active_aux()
+            .unwrap()
+            .find_edit
+            .as_ref()
+            .unwrap()
+            .text,
+        "fixture"
+    );
+    assert!(rt.find("command-input").is_some() && rt.find("terminal-find").is_some());
+    click(rt, "find-toggle");
+    click(rt, "command-toggle");
+    assert!(line_is(&rt.state, ""));
+    click(rt, &format!("t-{SECOND}"));
+    assert!(line_is(&rt.state, "second-only"));
+    click(rt, "close-current-terminal");
+    assert_eq!(rt.state.selected.as_deref(), Some(ID));
+    assert_eq!(rt.state.session_aux[ID].generation, generation);
+    assert!(rt.state.handles.contains_key(ID) && !rt.state.handles.contains_key(SECOND));
+    assert!(
+        !rt.state.sftp_views.contains_key(SECOND) && rt.state.sftp_views[ID].entries.is_empty()
+    );
+    assert!(
+        rt.state.layout.terminal_focus,
+        "closing the foreground tab must refocus the surviving PTY"
+    );
+    eprintln!("Two SSH PTYs: input, draft, search, caret, SFTP and foreground close: OK");
 }
 
 fn sftp_menu_action(rt: &mut Runtime<State>, path: &str, label: &str) {

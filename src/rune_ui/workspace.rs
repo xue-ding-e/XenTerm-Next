@@ -37,8 +37,6 @@ pub(super) struct Layout {
     pub(super) drag: TabDragState,
     pub(super) terminal_focus: bool,
     pub(super) disconnected: HashMap<String, String>,
-    pub(super) show_command: bool,
-    pub(super) show_find: bool,
 }
 
 impl Default for Layout {
@@ -54,8 +52,6 @@ impl Default for Layout {
             drag: Default::default(),
             terminal_focus: false,
             disconnected: HashMap::new(),
-            show_command: false,
-            show_find: false,
         }
     }
 }
@@ -194,11 +190,12 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
             kit,
             &icons::TERMINAL,
             t("命令输入", "Command input"),
-            s.layout.show_command,
+            s.active_aux().is_some_and(|aux| aux.show_command),
         )
         .on_press(|s: &mut State, tx: &mut Tx| {
-            s.layout.show_command = !s.layout.show_command;
-            if s.layout.show_command {
+            let Some(aux) = s.active_aux_mut() else { return };
+            aux.show_command = !aux.show_command;
+            if aux.show_command {
                 tx.focus_in("command-input", "input", true)
             } else {
                 tx.focus("terminal-surface", false)
@@ -212,7 +209,7 @@ fn left_rail(s: &State, kit: &Kit, visible: bool, ssh: bool) -> El {
             kit,
             &glyphs::SEARCH,
             t("查找终端输出", "Find in terminal"),
-            s.layout.show_find,
+            s.active_aux().is_some_and(|aux| aux.find_edit.is_some()),
         )
         .on_press(|s: &mut State, tx: &mut Tx| s.toggle_find(tx))
         .build(kit)
@@ -310,11 +307,11 @@ fn divider(left: bool, width: f32, other: f32, viewport: f32) -> El {
 
 impl State {
     fn toggle_find(&mut self, tx: &mut Tx) {
-        self.layout.show_find = !self.layout.show_find;
-        if self.layout.show_find {
+        let Some(aux) = self.active_aux_mut() else { return };
+        if aux.find_edit.take().is_none() {
+            aux.find_edit = Some(TextEdit::default());
             tx.focus_in("terminal-find", "input", true);
         } else {
-            self.terminal_find_edit.replace_text("");
             self.find_terminal();
             tx.focus("terminal-surface", false);
         }
@@ -342,9 +339,9 @@ fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
             icon_button(t("关闭当前会话", "Close current session"), &glyphs::CLOSE)
                 .side(17.)
                 .skin_with(|b| b.icon(green()))
-                .on_press(|s: &mut State| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     if let Some(id) = s.selected.clone() {
-                        s.close_tab(id);
+                        s.close_and_refocus(id, tx);
                     }
                 })
                 .build(kit)
@@ -376,8 +373,8 @@ fn secondary_bar(s: &State, kit: &Kit, desktop: bool) -> El {
         )
 }
 
-fn find_box(s: &State, kit: &Kit) -> El {
-    let field = TextInput::new(&s.terminal_find_edit)
+fn find_box(edit: &TextEdit, generation: uuid::Uuid, kit: &Kit) -> El {
+    let field = TextInput::new(edit)
         .plain()
         .height(26.)
         .width(None)
@@ -385,7 +382,10 @@ fn find_box(s: &State, kit: &Kit) -> El {
         .leading_icon(&glyphs::SEARCH)
         .placeholder(t("查找终端输出", "Find in terminal"))
         .text_style(kit.ty.ui)
-        .on_edit(|s: &mut State| &mut s.terminal_find_edit)
+        .on_edit_opt(move |s: &mut State| {
+            s.active_aux_mut().filter(|a| a.generation == generation)
+                .and_then(|a| a.find_edit.as_mut())
+        })
         .on_key_preview(|s: &mut State, e, tx| match e.key {
             Key::Enter => {
                 s.find_terminal();
@@ -402,6 +402,7 @@ fn find_box(s: &State, kit: &Kit) -> El {
         .fill(Color::srgb(0x262626))
         .radius(4.);
     row()
+        .key("terminal-find-bar")
         .w_full()
         .h(36.)
         .items_center()
@@ -428,8 +429,9 @@ fn find_box(s: &State, kit: &Kit) -> El {
         )
 }
 
-fn composer(s: &State, kit: &Kit) -> El {
-    let field = TextInput::new(&s.command_edit)
+fn composer(aux: &SessionAuxState, kit: &Kit) -> El {
+    let generation = aux.generation;
+    let field = TextInput::new(&aux.command_edit)
         .plain()
         .width(None)
         .height(28.)
@@ -439,14 +441,19 @@ fn composer(s: &State, kit: &Kit) -> El {
         ))
         .label(t("命令", "Command"))
         .text_style(kit.ty.mono)
-        .on_edit(|s: &mut State| &mut s.command_edit)
+        .on_edit_opt(move |s: &mut State| {
+            s.active_aux_mut().filter(|a| a.generation == generation)
+                .map(|a| &mut a.command_edit)
+        })
         .on_key_preview(|s: &mut State, e, tx| match e.key {
             Key::Enter => {
                 s.submit_command();
                 true
             }
             Key::Escape => {
-                s.layout.show_command = false;
+                if let Some(aux) = s.active_aux_mut() {
+                    aux.show_command = false;
+                }
                 tx.focus("terminal-surface", false);
                 true
             }
@@ -496,9 +503,12 @@ fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
         .h_full()
         .fill(term_kit.c.bg_deep)
         .child(secondary_bar(state, kit, desktop))
-        .children((state.layout.show_find && !desktop).then(|| find_box(state, kit)))
+        .children(state.active_aux().filter(|_| !desktop).and_then(|a| {
+            a.find_edit.as_ref().map(|edit| find_box(edit, a.generation, kit))
+        }))
         .child(
             col()
+                .key("terminal-viewport")
                 .grow(1.)
                 .min_h(0.)
                 .w_full()
@@ -540,8 +550,8 @@ fn middle(state: &State, kit: &Kit, desktop: bool, scale: f32) -> El {
                         .h(26.),
                 ),
         );
-    } else if !desktop && state.layout.show_command {
-        middle = middle.child(composer(state, kit));
+    } else if let Some(aux) = state.active_aux().filter(|a| !desktop && a.show_command) {
+        middle = middle.child(composer(aux, kit));
     }
     middle
 }

@@ -162,6 +162,11 @@ struct SftpTransferView {
 #[derive(Default)]
 struct SessionAuxState {
     generation: uuid::Uuid,
+    // Keep edit history and selections with the PTY. A new connection,
+    // including a reconnect under the same tab ID, starts with blank inputs.
+    command_edit: TextEdit,
+    show_command: bool,
+    find_edit: Option<TextEdit>,
     monitor: monitor::MonitorData,
     round_trip_ms: Option<u64>,
     tunnels: Vec<RuntimeTunnelInfo>,
@@ -202,8 +207,6 @@ struct State {
     terminal_outputs: HashMap<String, String>,
     terminal_sizes: HashMap<String, (u16, u16)>,
     grid_cache: RefCell<terminal_grid::GridCache>,
-    command_edit: TextEdit,
-    terminal_find_edit: TextEdit,
     session_search: TextEdit,
     editor: editor::Editor,
     term_buffers: HashMap<String, Arc<Mutex<TermBuffer>>>,
@@ -260,8 +263,6 @@ impl State {
             terminal_outputs: HashMap::new(),
             terminal_sizes: HashMap::new(),
             grid_cache: Default::default(),
-            command_edit: TextEdit::default(),
-            terminal_find_edit: TextEdit::default(),
             session_search: TextEdit::default(),
             editor: editor::Editor::default(),
             term_buffers: HashMap::new(),
@@ -340,6 +341,17 @@ impl State {
         self.selected
             .as_deref()
             .and_then(|id| self.session_aux.get(id))
+    }
+
+    fn active_aux_mut(&mut self) -> Option<&mut SessionAuxState> {
+        self.session_aux.get_mut(self.selected.as_deref()?)
+    }
+
+    fn fill_command(&mut self, command: String) {
+        let Some(aux) = self.active_aux_mut() else { return };
+        aux.show_command = true;
+        aux.command_edit.replace_text(command);
+        self.layout.terminal_focus = false;
     }
 
     fn navigate_sftp(&mut self, path: String) {
@@ -488,7 +500,6 @@ impl State {
             return;
         };
         self.layout.disconnected.remove(&session_id);
-        let _ = self.store.borrow_mut().mark_session_recent(&session_id);
 
         // Clicking an already opened connection focuses its existing tab. This
         // keeps the SSH PTY alive and matches Xterminal's default single-tab
@@ -625,8 +636,13 @@ impl State {
     }
 
     fn submit_command(&mut self) {
-        let command = self.command_edit.text.trim().to_string();
-        if command.is_empty() {
+        let Some(aux) = self.active_aux() else { return };
+        if !aux.connected {
+            self.status = t("连接尚未就绪", "Connection is not ready").into();
+            return;
+        }
+        let command = &aux.command_edit.text;
+        if command.trim().is_empty() {
             return;
         }
         let Some(session_id) = self.selected.clone() else {
@@ -638,7 +654,9 @@ impl State {
             return;
         };
         handle.send_raw(format!("{command}\r").into_bytes());
-        self.command_edit.replace_text("");
+        if let Some(aux) = self.active_aux_mut() {
+            aux.command_edit.replace_text("");
+        }
         self.status = t("已发送输入", "Input sent").to_owned();
     }
 
@@ -646,7 +664,10 @@ impl State {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        let query = self.terminal_find_edit.text.trim().to_string();
+        let query = self.active_aux()
+            .and_then(|aux| aux.find_edit.as_ref())
+            .map(|edit| edit.text.trim().to_owned())
+            .unwrap_or_default();
         let Some(buffer) = self.term_buffers.get(&id) else {
             return;
         };
@@ -838,6 +859,9 @@ impl State {
             }
             SessionEvent::Connected => {
                 if let Some(aux) = self.session_aux.get_mut(tab_id) {
+                    if !aux.connected {
+                        self.store.borrow_mut().record_session_connection(tab_id);
+                    }
                     aux.connected = true;
                 }
                 self.status = t("已连接", "Connected").to_string();
@@ -1048,6 +1072,15 @@ impl State {
         }
     }
 
+    fn close_and_refocus(&mut self, id: String, tx: &mut Tx) {
+        let was_active = self.workspace == Workspace::Terminal && self.selected.as_ref() == Some(&id);
+        self.close_tab(id);
+        if was_active && self.workspace == Workspace::Terminal {
+            tx.instant();
+            tx.focus("terminal-surface", false);
+        }
+    }
+
     fn close_tab(&mut self, id: String) {
         self.cancel_prompts_for(&id);
         if let Some(handle) = self.handles.remove(&id) {
@@ -1073,6 +1106,7 @@ impl State {
         #[cfg(feature = "remote-desktop")]
         self.desktops.remove(&id);
         if self.selected.as_deref() == Some(id.as_str()) {
+            self.ime_preedit.clear();
             self.selected = self.open_tabs.last().cloned();
         }
         if self.open_tabs.is_empty() {
@@ -1274,7 +1308,7 @@ fn tab_strip(state: &State, kit: &Kit, width: f32) -> El {
             state.show_terminal();
             tx.focus("terminal-surface", false);
         })
-        .on_close(|state: &mut State, id, _| state.close_tab(id.to_string()))
+        .on_close(|state: &mut State, id, tx| state.close_and_refocus(id.to_string(), tx))
         .on_double_click(|state: &mut State, id, _| state.select(id.to_string()))
         .build(kit)
         .key("tab-strip")

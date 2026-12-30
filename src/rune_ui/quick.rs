@@ -254,13 +254,11 @@ fn fill(s: &mut State, tx: &mut Tx, i: usize) {
     if !can_fill(s) {
         return;
     }
-    let store = s.store.borrow();
-    if let Some(c) = store.quick_commands().get(i) {
+    let command = s.store.borrow().quick_commands().get(i).map(|c| c.command.clone());
+    if let Some(command) = command {
         // Even legacy entries with send_enter set only populate the editable field.
         s.quick.managing = false;
-        s.layout.terminal_focus = false;
-        s.layout.show_command = true;
-        s.command_edit.replace_text(c.command.clone());
+        s.fill_command(command);
         tx.focus_in("command-input", "input", true);
     }
 }

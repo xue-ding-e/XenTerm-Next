@@ -1140,12 +1140,12 @@ impl ConfigStore {
         self.save()
     }
 
-    pub fn mark_session_recent(&mut self, id: &str) -> Result<()> {
+    /// A confirmed connection is a usage hint. Don't block the first frame or
+    /// PTY input on disk I/O. The ordered writer coalesces with later edits.
+    pub(crate) fn record_session_connection(&mut self, id: &str) {
         if self.get(id).is_none() {
-            return Ok(());
+            return;
         }
-        let previous = self.cache.session_recent.clone();
-        let counts = self.cache.connection_counts.clone();
         let day = chrono::Utc::now().timestamp().div_euclid(86400);
         self.cache.connection_counts.retain(|_, days| {
             days.retain(|(d, _)| (day - 9..=day).contains(d));
@@ -1160,12 +1160,7 @@ impl ConfigStore {
         self.cache.session_recent.retain(|saved| saved != id);
         self.cache.session_recent.insert(0, id.to_string());
         self.cache.session_recent.truncate(50);
-        if let Err(error) = self.save() {
-            self.cache.session_recent = previous;
-            self.cache.connection_counts = counts;
-            return Err(error);
-        }
-        Ok(())
+        self.save_in_background();
     }
 
     pub fn frequent_sessions(&self) -> Vec<String> {

@@ -153,9 +153,10 @@ fn actions(state: &State, popup: &Popup, kit: &Kit) -> Menu {
                         else {
                             return;
                         };
-                        s.layout.show_command = true;
-                        s.command_edit.replace_text(command.command);
                         s.show_terminal();
+                        if s.selected.as_ref().is_some_and(|id| s.handles.contains_key(id)) {
+                            s.fill_command(command.command);
+                        }
                     })
                     .aria_disabled(state.open_tabs.is_empty()),
                 );

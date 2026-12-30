@@ -170,6 +170,70 @@ fn long_press_drags_a_real_tree_item_into_another_group() {
 }
 
 #[test]
+fn session_tabs_keep_command_and_find_drafts_with_their_terminal() {
+    let mut s = fixture();
+    demo_terminal(&mut s);
+    for key in ["demo-0", "demo-1"] {
+        s.session_aux.entry(key.to_string()).or_default().generation = uuid::Uuid::new_v4();
+    }
+    let mut rt = layout(s, (1480., 860.), 1.25);
+    let type_into = |rt: &mut Runtime<State>, id, input: &str| {
+        click(rt, id);
+        for c in input.chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        frames(rt);
+    };
+    click(&mut rt, "command-toggle");
+    type_into(&mut rt, "command-input", "echo alpha");
+    click(&mut rt, "find-toggle");
+    type_into(&mut rt, "terminal-find", "README");
+    assert_eq!(
+        rt.state.active_aux().unwrap().command_edit.text,
+        "echo alpha"
+    );
+    assert_eq!(
+        rt.state
+            .active_aux()
+            .unwrap()
+            .find_edit
+            .as_ref()
+            .unwrap()
+            .text,
+        "README"
+    );
+    click(&mut rt, "t-demo-1");
+    assert_eq!(rt.state.selected.as_deref(), Some("demo-1"));
+    assert!(rt.find("command-input").is_none());
+    assert!(rt.find("terminal-find").is_none());
+    click(&mut rt, "command-toggle");
+    type_into(&mut rt, "command-input", "echo beta");
+    click(&mut rt, "t-demo-0");
+    assert!(rt.find("terminal-find").is_some() && rt.find("command-input").is_some());
+    assert_eq!(
+        rt.state.active_aux().unwrap().command_edit.text,
+        "echo alpha"
+    );
+    assert_eq!(
+        rt.state
+            .active_aux()
+            .unwrap()
+            .find_edit
+            .as_ref()
+            .unwrap()
+            .text,
+        "README"
+    );
+    click(&mut rt, "close-current-terminal");
+    assert_eq!(
+        rt.state.active_aux().unwrap().command_edit.text,
+        "echo beta"
+    );
+    assert!(rt.find("terminal-find").is_none());
+    assert!(!rt.state.session_aux.contains_key("demo-0"));
+}
+
+#[test]
 fn quick_command_manager_shows_entries_and_returns_from_edit() {
     let mut s = fixture();
     demo_terminal(&mut s);
